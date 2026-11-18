@@ -20,6 +20,7 @@ use lee_core::{
     account::{AccountId, Actor},
     program::PdaSeed,
 };
+use risk_core::math::mul_div_floor;
 
 /// Tag of an encoded [`Params`].
 pub const TAG_PARAMS: [u8; 8] = *b"MCKPAR01";
@@ -56,12 +57,19 @@ pub enum HostMsg {
     /// owner (accumulator = 1, so nominal = normalized).
     GenerateDebt { normalized_debt: u128 },
     /// At `P`, only from exactly the bound engine actor. Reads the oracle; if the position is
-    /// unsafe at `min_cr_ray`, sweeps the whole vault to `(custody, T)`, zeroes the position and
-    /// then reports [`Seized`] to `reply_to`.
+    /// unsafe at `min_cr_ray`, moves the collateral of [`seize_parts`] from the vault to
+    /// `(custody, T)`, takes that part of the position's debt (all of it, zeroing the position,
+    /// unless `max_debt` and `min_remainder` leave a remainder) and then reports [`Seized`] to
+    /// `reply_to`.
     LiquidatePosition {
         position: AccountId,
         custody: AccountId,
         reply_to: Actor,
+        /// The most normalized debt to seize; nonzero. `u128::MAX` seizes the whole position.
+        max_debt: u128,
+        /// The smallest normalized debt the position may keep: a remainder below it is seized
+        /// too, so a seizure never leaves dust.
+        min_remainder: u128,
     },
     /// At any host actor; replies `StateReply` to `from`.
     ReadState,
@@ -90,7 +98,8 @@ pub enum HostMsg {
     EngineFreezeNewDebt,
 }
 
-/// What `P` tells a position to seize: where to, whom to report to, and the reading to judge by.
+/// What `P` tells a position to seize: where to, whom to report to, the reading to judge by and
+/// how much of the position to take.
 #[derive(Debug, Clone, PartialEq, Eq, BorshSerialize, BorshDeserialize)]
 pub struct SeizeOrder {
     pub custody: AccountId,
@@ -99,6 +108,8 @@ pub struct SeizeOrder {
     pub collateral_def: AccountId,
     pub price_ray: u128,
     pub min_cr_ray: u128,
+    pub max_debt: u128,
+    pub min_remainder: u128,
 }
 
 /// A liquidation waiting for the oracle's `StateReply` (Read block scratch).
@@ -107,6 +118,8 @@ pub struct PendingLiquidation {
     pub position: AccountId,
     pub custody: AccountId,
     pub reply_to: Actor,
+    pub max_debt: u128,
+    pub min_remainder: u128,
 }
 
 /// The host's parameters, at `P`. The redemption price is read by the engine via `ReadState`.
@@ -205,6 +218,41 @@ pub fn position_id(host: AccountId, owner: AccountId) -> AccountId {
 /// `owner`'s vault account under host program `host` (its holding lives under the token program).
 pub fn vault_id(host: AccountId, owner: AccountId) -> AccountId {
     AccountId::for_public_pda(&host, &vault_seed(owner))
+}
+
+/// The part of a position one seizure takes.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct SeizeParts {
+    pub collateral: u128,
+    pub debt: u128,
+}
+
+/// What a seizure of at most `max_debt` takes from a position of `collateral` and `debt`: all of
+/// it when `debt <= max_debt` or the remainder `debt - max_debt` would be below `min_remainder`;
+/// otherwise `max_debt` of the debt with the proportional collateral, rounded down (the owner
+/// keeps the rounding, so the rest is never less collateralised than the whole was).
+pub fn seize_parts(
+    collateral: u128,
+    debt: u128,
+    max_debt: u128,
+    min_remainder: u128,
+) -> SeizeParts {
+    let all = SeizeParts { collateral, debt };
+    let Some(remainder) = debt.checked_sub(max_debt) else {
+        return all;
+    };
+    if remainder < min_remainder {
+        return all;
+    }
+    // `max_debt < debt` here, so the quotient is below `collateral` and cannot overflow; a zero
+    // `debt` is the only way to divide by zero, and then `debt <= max_debt` returned above.
+    match mul_div_floor(collateral, max_debt, debt) {
+        Ok(part) => SeizeParts {
+            collateral: part,
+            debt: max_debt,
+        },
+        Err(_) => all,
+    }
 }
 
 /// 1e27, the fixed-point unit of every ratio and price.
@@ -392,12 +440,8 @@ mod tests {
 
     #[test]
     fn mul3_wide_matches_a_schoolbook_reference_including_the_middle_carry() {
-        // A fixed triple whose middle limbs overflow: both partial sums are near 2^128.
-        let (a, b, c) = (
-            u128::MAX,
-            0xFFFF_FFFF_FFFF_FFFF_u128 << 64 | 0xFFFF_FFFF_FFFF_FFFF,
-            3,
-        );
+        // A fixed full-width triple; the carry into the top limb is exercised by the spread below.
+        let (a, b, c) = (u128::MAX, u128::MAX, 3);
         assert_eq!(mul3_wide(a, b, c), reference_mul3(a, b, c));
         // A deterministic spread of full-width triples (an LCG): about a quarter of them carry.
         let mut state: u128 = 0x9E37_79B9_7F4A_7C15_F39C_C060_5CED_C834;
@@ -414,7 +458,7 @@ mod tests {
             assert_eq!(mul3_wide(a, b, c), expected, "{a} * {b} * {c}");
             let (low_high, _) = mul_wide(mul_wide(a, b).1, c);
             let (_, high_low) = mul_wide(mul_wide(a, b).0, c);
-            carries += u32::from(low_high.checked_add(high_low).is_none());
+            carries = carries.saturating_add(u32::from(low_high.checked_add(high_low).is_none()));
         }
         assert!(
             carries > 100,
@@ -439,6 +483,69 @@ mod tests {
             u128::MAX
         ));
         assert!(!is_unsafe(u128::MAX, 1, 1, u128::MAX));
+    }
+
+    #[test]
+    fn partial_seize_is_proportional() {
+        assert_eq!(
+            seize_parts(1_000_000, 600_000, 200_000, 50_000),
+            SeizeParts {
+                collateral: 333_333,
+                debt: 200_000
+            }
+        );
+    }
+
+    #[test]
+    fn dust_remainder_seizes_fully() {
+        assert_eq!(
+            seize_parts(1_000_000, 600_000, 580_000, 50_000),
+            SeizeParts {
+                collateral: 1_000_000,
+                debt: 600_000
+            }
+        );
+    }
+
+    #[test]
+    fn max_debt_max_reproduces_full_seizure() {
+        assert_eq!(
+            seize_parts(7, 3, u128::MAX, 0),
+            SeizeParts {
+                collateral: 7,
+                debt: 3
+            }
+        );
+    }
+
+    #[test]
+    fn rounding_favours_the_owner() {
+        assert_eq!(
+            seize_parts(10, 3, 1, 1),
+            SeizeParts {
+                collateral: 3,
+                debt: 1
+            }
+        );
+    }
+
+    proptest::proptest! {
+        #[test]
+        fn the_rest_is_never_less_collateralised(
+            c in 0_u128..(1 << 60),
+            d in 2_u128..(1 << 60),
+            cut in 1_u128..(1 << 60),
+            min_remainder in 0_u128..(1 << 60),
+        ) {
+            // Every operand is below 2^60, so no operation here can wrap (products below 2^120).
+            let max_debt = cut.checked_rem(d.wrapping_sub(1)).expect("d >= 2").wrapping_add(1); // in 1..d
+            let part = seize_parts(c, d, max_debt, min_remainder);
+            proptest::prop_assert!(part.collateral <= c && part.debt <= d);
+            // (c - part.collateral) / (d - part.debt) >= c / d, cross-multiplied (< 2^120).
+            let kept = c.wrapping_sub(part.collateral).wrapping_mul(d);
+            let owed = c.wrapping_mul(d.wrapping_sub(part.debt));
+            proptest::prop_assert!(kept >= owed);
+        }
     }
 
     #[test]

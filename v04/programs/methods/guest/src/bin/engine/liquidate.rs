@@ -84,6 +84,8 @@ pub fn on_liq_ctx(input: &ReceiveInput, c: &LiqCtx, collateral: CollateralState)
         position: c.position,
         custody: vault.account_id,
         reply_to: auction,
+        max_debt: u128::MAX,
+        min_remainder: 0,
     };
     Response::keep_state()
         .send(bump)

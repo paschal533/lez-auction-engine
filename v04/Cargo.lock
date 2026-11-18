@@ -5175,6 +5175,8 @@ dependencies = [
  "auction_engine_params",
  "borsh",
  "lee_core",
+ "proptest",
+ "risk_core",
 ]
 
 [[package]]

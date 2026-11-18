@@ -231,11 +231,24 @@ impl World {
 
     /// `from` (a relay actor) sends `LiquidatePosition` to `P` with itself as `reply_to`.
     fn liquidate(&mut self, from: Actor) -> Result<Vec<TransactionEvent>, LeeError> {
+        self.liquidate_up_to(from, u128::MAX, 0)
+    }
+
+    /// As [`Self::liquidate`], seizing at most `max_debt` and leaving no remainder below
+    /// `min_remainder`.
+    fn liquidate_up_to(
+        &mut self,
+        from: Actor,
+        max_debt: u128,
+        min_remainder: u128,
+    ) -> Result<Vec<TransactionEvent>, LeeError> {
         let params = self.params;
         let msg = HostMsg::LiquidatePosition {
             position: self.position.account_id,
             custody: self.custody.account_id,
             reply_to: from,
+            max_debt,
+            min_remainder,
         };
         let actors = [
             from,
@@ -356,6 +369,8 @@ fn liquidate_refused_before_binding_and_from_any_other_actor() {
         position: w.position.account_id,
         custody: w.custody.account_id,
         reply_to: engine,
+        max_debt: u128::MAX,
+        min_remainder: 0,
     };
     expect_revert(
         w.chain.send(params, &[params], &[], &root),
@@ -446,6 +461,55 @@ fn liquidate_sweeps_to_custody_then_reports_seized() {
     expect_revert(w.liquidate(engine), "host: PositionSafe");
 }
 
+/// A seizure limited by `max_debt` takes the proportional part of the collateral (rounded down)
+/// and that much debt; the rest stays in the position and the vault, and `Seized` reports the part.
+#[test]
+fn a_partial_seizure_leaves_the_rest_of_the_position() {
+    let mut w = World::new(true);
+    let owner = w.owner;
+    w.open(owner, 1_000_000, true).expect("the position opens");
+    w.generate_debt(600_000).expect("debt is generated");
+    w.set_price(UNSAFE_PRICE); // ratio 0.83 against the 150 % minimum
+    let engine = w.engine;
+    w.liquidate_up_to(engine, 200_000, 50_000)
+        .expect("the position is partly liquidated");
+
+    assert_eq!(w.balance(w.custody, w.collateral_def), 333_333);
+    assert_eq!(w.balance(w.vault, w.collateral_def), 666_667);
+    assert_eq!(
+        w.position_state(),
+        Some(w.expected_position(666_667, 400_000))
+    );
+    assert_eq!(w.params_state().pending, None);
+    let report = w.chain.raw_state(engine).expect("the engine got a report");
+    assert_eq!(
+        Seized::decode(&report),
+        Some(Seized {
+            position: w.position.account_id,
+            owner: w.owner,
+            collateral: 333_333,
+            normalized_debt: 200_000,
+            nominal_debt: 200_000,
+        })
+    );
+}
+
+/// A zero `max_debt` would seize nothing; the host refuses it before reading the oracle.
+#[test]
+fn a_zero_max_debt_is_refused() {
+    let mut w = World::with_position(true);
+    w.set_price(UNSAFE_PRICE);
+    let engine = w.engine;
+    expect_revert(w.liquidate_up_to(engine, 0, 0), "host: BadMaxDebt");
+    assert_eq!(
+        w.position_state(),
+        Some(w.expected_position(COLLATERAL, DEBT))
+    );
+    assert_eq!(w.balance(w.vault, w.collateral_def), COLLATERAL);
+    assert_eq!(w.params_state().pending, None);
+    assert_eq!(w.chain.raw_state(engine), None, "no report was sent");
+}
+
 /// An attacker's own params actor `P'` under the same host program: its own oracle (with its own
 /// publisher) and its own relay bound as `P'`'s engine.
 struct RogueParams {
@@ -532,6 +596,8 @@ fn seize_from_another_params_actor_reverts() {
         position: w.position.account_id,
         custody: w.custody.account_id,
         reply_to: rogue.engine,
+        max_debt: u128::MAX,
+        min_remainder: 0,
     };
     let actors = [
         rogue.engine,

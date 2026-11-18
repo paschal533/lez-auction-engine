@@ -22,7 +22,7 @@ use lee_core::{
 };
 use mock_host_core::{
     HostMsg, Params, PendingLiquidation, Position, SeizeOrder, Seized, TAG_PARAMS, TAG_POSITION,
-    is_unsafe, position_id, position_seed, vault_id, vault_seed,
+    is_unsafe, position_id, position_seed, seize_parts, vault_id, vault_seed,
 };
 use oracle_core::{OracleMsg, OracleState};
 use token_core::TokenMsg;
@@ -96,7 +96,18 @@ fn handle_message(input: &ReceiveInput) -> Response {
             position,
             custody,
             reply_to,
-        } => liquidate(input, position, custody, reply_to),
+            max_debt,
+            min_remainder,
+        } => liquidate(
+            input,
+            PendingLiquidation {
+                position,
+                custody,
+                reply_to,
+                max_debt,
+                min_remainder,
+            },
+        ),
         HostMsg::ReadState => {
             let reader = input.from.expect("host: Unroutable");
             Response::keep_state().send_sync(reader, &StateReply::from(input))
@@ -233,23 +244,15 @@ fn engine_freeze(input: &ReceiveInput) -> Response {
 
 /// Read block, first half: only the bound engine actor; store the request, read the oracle,
 /// then the Sentinel.
-fn liquidate(
-    input: &ReceiveInput,
-    position: AccountId,
-    custody: AccountId,
-    reply_to: Actor,
-) -> Response {
+fn liquidate(input: &ReceiveInput, request: PendingLiquidation) -> Response {
     let mut params = load_params(input);
     assert!(
         params.engine_actor.is_some() && input.from == params.engine_actor,
         "host: NotEngine"
     );
     assert!(params.pending.is_none(), "host: Busy");
-    params.pending = Some(PendingLiquidation {
-        position,
-        custody,
-        reply_to,
-    });
+    assert!(request.max_debt > 0, "host: BadMaxDebt");
+    params.pending = Some(request);
     let oracle = params.oracle;
     Response::set_state(encode(&params))
         .send_sync(oracle, &OracleMsg::ReadState)
@@ -269,13 +272,16 @@ fn on_oracle_reply(input: &ReceiveInput, mut params: Params) -> Response {
         collateral_def: params.collateral_def,
         price_ray: oracle.price_ray,
         min_cr_ray: params.min_cr_ray,
+        max_debt: pending.max_debt,
+        min_remainder: pending.min_remainder,
     });
     let position = host_actor(input, pending.position);
     Response::set_state(encode(&params)).send_sync(position, &seize)
 }
 
-/// At the position: refuse a safe position; sweep the whole vault to custody first, zero the
-/// position, then report `Seized` to `reply_to` (Transfer first, then Seized).
+/// At the position: refuse a safe position; move the seized part of the vault to custody first
+/// (a whole seizure sweeps it), take the part's debt, then report `Seized` to `reply_to`
+/// (Transfer first, then Seized).
 fn seize(input: &ReceiveInput, order: &SeizeOrder) -> Response {
     let position = load_position(input);
     assert_eq!(input.from, Some(position.params), "host: NotItsParams");
@@ -288,28 +294,49 @@ fn seize(input: &ReceiveInput, order: &SeizeOrder) -> Response {
         ),
         "host: PositionSafe"
     );
+    let parts = seize_parts(
+        position.collateral,
+        position.normalized_debt,
+        order.max_debt,
+        order.min_remainder,
+    );
+    let is_whole = parts.debt == position.normalized_debt;
     let seized = Seized {
         position: input.receiver.account_id,
         owner: position.owner,
-        collateral: position.collateral,
-        normalized_debt: position.normalized_debt,
-        nominal_debt: position.normalized_debt,
+        collateral: parts.collateral,
+        normalized_debt: parts.debt,
+        nominal_debt: parts.debt,
     };
-    let sweep = TokenMsg::Sweep {
-        definition: order.collateral_def,
-        to: order.custody,
-        at_least: position.collateral,
-    };
-    let emptied = Position {
-        collateral: 0,
-        normalized_debt: 0,
+    let remaining = Position {
+        collateral: position
+            .collateral
+            .checked_sub(parts.collateral)
+            .expect("host: SeizeExceedsCollateral"),
+        normalized_debt: position
+            .normalized_debt
+            .checked_sub(parts.debt)
+            .expect("host: SeizeExceedsDebt"),
         ..position
     };
-    Response::set_state(encode(&emptied))
-        .send(
-            SyncMessage::new(Actor::new(position.vault, order.token), &sweep)
-                .with_pda_seeds([vault_seed(position.owner)]),
-        )
+    let vault = Actor::new(position.vault, order.token);
+    let to_custody = if is_whole {
+        let sweep = TokenMsg::Sweep {
+            definition: order.collateral_def,
+            to: order.custody,
+            at_least: position.collateral,
+        };
+        SyncMessage::new(vault, &sweep)
+    } else {
+        let part = TokenMsg::Transfer {
+            definition: order.collateral_def,
+            to: order.custody,
+            amount: parts.collateral,
+        };
+        SyncMessage::new(vault, &part)
+    };
+    Response::set_state(encode(&remaining))
+        .send(to_custody.with_pda_seeds([vault_seed(position.owner)]))
         .send(SyncMessage {
             to: order.reply_to,
             message: seized.encode(),

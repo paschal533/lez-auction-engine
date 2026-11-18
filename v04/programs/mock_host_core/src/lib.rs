@@ -354,6 +354,74 @@ mod tests {
         );
     }
 
+    /// The product `a × b × c` by 64-bit-limb schoolbook multiplication, as three 128-bit limbs
+    /// (most significant first). Independent of `mul_wide`/`mul3_wide`.
+    fn reference_mul3(a: u128, b: u128, c: u128) -> [u128; 3] {
+        const LOW: u128 = 0xFFFF_FFFF_FFFF_FFFF;
+        fn limbs(x: u128) -> [u128; 2] {
+            [x & LOW, x.wrapping_shr(64)]
+        }
+        fn mul(x: &[u128], y: &[u128]) -> Vec<u128> {
+            let mut out = vec![0u128; x.len().wrapping_add(y.len())];
+            for (i, xi) in x.iter().enumerate() {
+                let mut carry = 0u128;
+                for (j, yj) in y.iter().enumerate() {
+                    // xi * yj + out + carry < 2^128, so nothing wraps.
+                    let slot = i.wrapping_add(j);
+                    let cell = out.get_mut(slot).expect("in range");
+                    let total = xi.wrapping_mul(*yj).wrapping_add(*cell).wrapping_add(carry);
+                    *cell = total & LOW;
+                    carry = total.wrapping_shr(64);
+                }
+                *out.get_mut(i.wrapping_add(y.len())).expect("in range") = carry;
+            }
+            out
+        }
+        let ab = mul(&limbs(a), &limbs(b));
+        let abc = mul(&ab, &limbs(c));
+        let pair = |lo: usize| {
+            abc.get(lo).copied().unwrap_or(0)
+                | abc
+                    .get(lo.wrapping_add(1))
+                    .copied()
+                    .unwrap_or(0)
+                    .wrapping_shl(64)
+        };
+        [pair(4), pair(2), pair(0)]
+    }
+
+    #[test]
+    fn mul3_wide_matches_a_schoolbook_reference_including_the_middle_carry() {
+        // A fixed triple whose middle limbs overflow: both partial sums are near 2^128.
+        let (a, b, c) = (
+            u128::MAX,
+            0xFFFF_FFFF_FFFF_FFFF_u128 << 64 | 0xFFFF_FFFF_FFFF_FFFF,
+            3,
+        );
+        assert_eq!(mul3_wide(a, b, c), reference_mul3(a, b, c));
+        // A deterministic spread of full-width triples (an LCG): about a quarter of them carry.
+        let mut state: u128 = 0x9E37_79B9_7F4A_7C15_F39C_C060_5CED_C834;
+        let mut next = || {
+            state = state
+                .wrapping_mul(0x2360_ED05_1FC6_5DA4_4385_DF64_9FCC_F645)
+                .wrapping_add(0x5851_F42D_4C95_7F2D_1405_7B7E_F767_814F);
+            state
+        };
+        let mut carries = 0u32;
+        for _ in 0..4_000 {
+            let (a, b, c) = (next(), next(), next());
+            let expected = reference_mul3(a, b, c);
+            assert_eq!(mul3_wide(a, b, c), expected, "{a} * {b} * {c}");
+            let (low_high, _) = mul_wide(mul_wide(a, b).1, c);
+            let (_, high_low) = mul_wide(mul_wide(a, b).0, c);
+            carries += u32::from(low_high.checked_add(high_low).is_none());
+        }
+        assert!(
+            carries > 100,
+            "the sample must exercise the carry: {carries}"
+        );
+    }
+
     #[test]
     fn unsafe_reads_the_price_as_collateral_per_coin() {
         let min = RAY * 3 / 2;

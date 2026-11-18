@@ -599,6 +599,9 @@ fn fresh_collateral(
             feed_max_raw: u128::MAX,
             grace_ms: 0,
             grace_min_gap_ms: 0,
+            health_slope_bps: 0,
+            health_floor_bps: 0,
+            max_liquidation_debt: 0,
         }),
     }
 }

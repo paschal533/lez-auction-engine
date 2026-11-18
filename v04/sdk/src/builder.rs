@@ -361,6 +361,33 @@ pub const fn recommended_risk(bounds: OracleBounds) -> RiskArgs {
     }
 }
 
+/// Basis points in one whole.
+const BPS: u128 = 10_000;
+
+/// [`recommended_risk`] with the chunk size for one collateral type (Plan 11, R11-7): half the
+/// collateral value-in-debt the type's cap can hold once the penalty is added,
+/// `floor(type_cap * 10_000 / (10_000 + penalty_bps) / 2)`, or 0 (chunking off) when that is below
+/// `debt_floor`.
+#[must_use]
+pub fn recommended_risk_for(
+    bounds: OracleBounds,
+    type_cap: u128,
+    penalty_bps: u16,
+    debt_floor: u128,
+) -> RiskArgs {
+    let divisor = BPS.saturating_add(u128::from(penalty_bps));
+    let scaled = type_cap.saturating_mul(BPS);
+    let half = scaled
+        .checked_div(divisor)
+        .and_then(|debt| debt.checked_div(2))
+        .unwrap_or(0);
+    let chunk = if half < debt_floor { 0 } else { half };
+    RiskArgs {
+        max_liquidation_debt: chunk,
+        ..recommended_risk(bounds)
+    }
+}
+
 /// The actors of an admin message the collateral actor observes after: the admin's proxy, the
 /// config, the collateral actor, and what it observes (host params, oracle, clock).
 fn admin_observe_actors(d: &Deployment, collateral_def: AccountId) -> Vec<Actor> {

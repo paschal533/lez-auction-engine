@@ -44,12 +44,17 @@ impl RiskArgs {
             feed_max_raw: u128::MAX,
             grace_ms: 0,
             grace_min_gap_ms: 0,
+            health_slope_bps: 0,
+            health_floor_bps: 0,
+            max_liquidation_debt: 0,
         }
     }
 
     /// The production proposal (`f8-parameters.md`): a 30 min TWAP of 5 min samples, at least 3
     /// of them, a ±20 % spot-vs-TWAP band, and stale bids for up to 1 h after the newest sample, a 30 min grace after an outage of at least 10
-    /// min. The pin bounds are off: they belong to the feed (`OracleBounds` in the SDK).
+    /// min. The pin bounds are off: they belong to the feed (`OracleBounds` in the SDK). The health cap
+    /// is on (slope 10_000, floor 500); chunking is off because the chunk size depends on the type
+    /// (the SDK's `recommended_risk_for` fills it).
     #[must_use]
     pub const fn recommended() -> Self {
         Self {
@@ -64,6 +69,9 @@ impl RiskArgs {
             feed_max_raw: u128::MAX,
             grace_ms: 1_800_000,
             grace_min_gap_ms: 600_000,
+            health_slope_bps: 10_000,
+            health_floor_bps: 500,
+            max_liquidation_debt: 0,
         }
     }
 }

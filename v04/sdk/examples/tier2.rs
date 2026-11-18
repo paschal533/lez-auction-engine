@@ -519,7 +519,12 @@ async fn scenario(run: &mut Run) -> Res<()> {
 async fn main() -> Res<()> {
     let bands = collateral_args();
     risk_args()
-        .validate(MAX_AGE_MS, bands.band_lo_bps, bands.band_hi_bps)
+        .validate(
+            MAX_AGE_MS,
+            bands.band_lo_bps,
+            bands.band_hi_bps,
+            bands.debt_floor,
+        )
         .map_err(|err| format!("R9-3 refuses the stage's RiskArgs at {}", err.field))?;
     let programs = Programs::from_env()?;
     let slack_ms = sdk::session::slack_ms_from_env()?;

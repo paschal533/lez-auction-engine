@@ -6,6 +6,8 @@
 extern crate alloc;
 
 pub mod args;
+#[cfg(all(test, feature = "presets"))]
+mod args_health_tests;
 pub mod engine_ext;
 pub mod error;
 pub mod feed;
@@ -20,8 +22,8 @@ pub mod stale;
 pub mod twap;
 
 pub use args::{
-    DEV_MAX_BPS, DEV_MIN_BPS, RiskArgs, RiskArgsError, TWAP_MIN_OBS_MAX, TWAP_SPACING_MIN_MS,
-    TWAP_WINDOW_MAX_MS, TWAP_WINDOW_MIN_MS,
+    DEV_MAX_BPS, DEV_MIN_BPS, HEALTH_SLOPE_MAX_BPS, RiskArgs, RiskArgsError, TWAP_MIN_OBS_MAX,
+    TWAP_SPACING_MIN_MS, TWAP_WINDOW_MAX_MS, TWAP_WINDOW_MIN_MS,
 };
 pub use engine_ext::{
     EngineExtArgs, REF_CLAMP_MAX_BPS, REF_CONF_MAX_BPS, RELIST_DELAY_MAX_MS, RELIST_DELAY_MIN_MS,

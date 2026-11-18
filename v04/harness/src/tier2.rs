@@ -41,6 +41,17 @@ pub fn recommended_no_grace() -> RiskArgs {
     }
 }
 
+/// The recommended preset with the health cap off, for Tier 2 fixtures whose discount must stay
+/// the schedule's own (Plan 11, R11-8).
+#[must_use]
+pub fn recommended_no_health() -> RiskArgs {
+    RiskArgs {
+        health_slope_bps: 0,
+        health_floor_bps: 0,
+        ..RiskArgs::recommended()
+    }
+}
+
 impl World {
     /// [`World::new_tier2`] whose feed is valid from its first observation: the oracle publishes
     /// `RAY / 2` (inside the sanity window) at t = 0 before `SetCollateral` observes it. With

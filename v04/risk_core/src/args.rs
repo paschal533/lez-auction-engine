@@ -3,6 +3,7 @@
 //! [`crate::presets`], behind the `presets` feature, so no production value is on chain.
 
 use auction_core::price::MAX_ORACLE_AGE_MS;
+use auction_core::schedule::MAX_DISCOUNT_BPS;
 
 use crate::engine_ext::{SANITY_HI_MAX_BPS, SANITY_LO_MIN_BPS};
 
@@ -20,11 +21,15 @@ pub const DEV_MIN_BPS: u16 = 100;
 pub const DEV_MAX_BPS: u16 = 5_000;
 /// Longest grace period and longest minimum outage gap, ms (24 h).
 pub const GRACE_MAX_MS: u64 = 86_400_000;
+/// Steepest health slope, bps of discount per 10_000 bps of undercollateralisation (Plan 11, R11-5).
+pub const HEALTH_SLOPE_MAX_BPS: u16 = 50_000;
 
-/// Per-type TWAP, deviation-breaker, D4, feed-window and grace parameters. `twap_window_ms = 0`
+/// Per-type TWAP, deviation-breaker, D4, feed-window, grace, health-cap and chunk parameters. `twap_window_ms = 0`
 /// turns the TWAP off, `max_spot_twap_dev_bps = 0` the breaker, `stale_bid_max_age_ms = 0` D4,
 /// `grace_ms = 0` the grace period. `sanity_*_bps` is the feed's sanity window around the
 /// redemption price and `feed_min_raw..feed_max_raw` the feed's own answer bounds (Plan 10, R10-7).
+/// `health_slope_bps = 0` turns the health cap off (`health_floor_bps` is then 0 too) and
+/// `max_liquidation_debt = 0` turns chunked liquidation off (Plan 11, R11-3, R11-5).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[cfg_attr(
     feature = "borsh",
@@ -42,6 +47,9 @@ pub struct RiskArgs {
     pub feed_max_raw: u128,
     pub grace_ms: u64,
     pub grace_min_gap_ms: u64,
+    pub health_slope_bps: u16,
+    pub health_floor_bps: u16,
+    pub max_liquidation_debt: u128,
 }
 
 /// The first field [`RiskArgs::validate`] refused.
@@ -63,18 +71,38 @@ impl RiskArgs {
     }
 
     /// Checks the §3.1.6 and §3.2.4 ranges, then the Plan 9 ruling R9-3 bounds, then the Plan 10
-    /// feed-window and grace bounds (R10-7), in that fixed order; the first failure is returned.
-    /// `max_oracle_age_ms` and the two band edges are the type's own.
+    /// feed-window and grace bounds (R10-7), then the Plan 11 health and chunk bounds (R11-5), in
+    /// that fixed order; the first failure is returned. `max_oracle_age_ms`, the two band edges
+    /// and `debt_floor` are the type's own.
     pub fn validate(
         &self,
         max_oracle_age_ms: u64,
         band_lo_bps: u32,
         band_hi_bps: u32,
+        debt_floor: u128,
     ) -> Result<(), RiskArgsError> {
         self.check_ranges()?;
         self.check_reachable(max_oracle_age_ms)?;
         self.check_off()?;
-        self.check_feed_and_grace(band_lo_bps, band_hi_bps)
+        self.check_feed_and_grace(band_lo_bps, band_hi_bps)?;
+        self.check_health_and_chunk(debt_floor)
+    }
+
+    /// R11-5: a bounded slope, a floor within the schedule's own maximum and only with a slope,
+    /// and a chunk size that is off or at least the type's `debt_floor`.
+    fn check_health_and_chunk(&self, debt_floor: u128) -> Result<(), RiskArgsError> {
+        if self.health_slope_bps > HEALTH_SLOPE_MAX_BPS {
+            return refuse("health_slope_bps");
+        }
+        if self.health_floor_bps > MAX_DISCOUNT_BPS
+            || (self.health_slope_bps == 0 && self.health_floor_bps > 0)
+        {
+            return refuse("health_floor_bps");
+        }
+        if self.max_liquidation_debt != 0 && self.max_liquidation_debt < debt_floor {
+            return refuse("max_liquidation_debt");
+        }
+        Ok(())
     }
 
     /// R10-7: the sanity window must contain the type's band, the pin bounds must be ordered,
@@ -188,6 +216,7 @@ mod tests {
     const MAX_AGE: u64 = 86_400_000;
     const BAND_LO: u32 = 9_000;
     const BAND_HI: u32 = 11_000;
+    const DEBT_FLOOR: u128 = 1_000;
 
     /// The six Plan 10 fields at their legacy values (the presets are behind a feature).
     const OFF_FEED: RiskArgs = RiskArgs {
@@ -202,6 +231,9 @@ mod tests {
         feed_max_raw: u128::MAX,
         grace_ms: 0,
         grace_min_gap_ms: 0,
+        health_slope_bps: 0,
+        health_floor_bps: 0,
+        max_liquidation_debt: 0,
     };
 
     /// TWAP on at the minimum window with 6 spacings in it, the other fields at their lowest
@@ -218,7 +250,8 @@ mod tests {
     }
 
     fn field(r: RiskArgs) -> Result<(), &'static str> {
-        r.validate(MAX_AGE, BAND_LO, BAND_HI).map_err(|e| e.field)
+        r.validate(MAX_AGE, BAND_LO, BAND_HI, DEBT_FLOOR)
+            .map_err(|e| e.field)
     }
 
     #[test]
@@ -240,11 +273,11 @@ mod tests {
     #[test]
     fn legacy_and_recommended_presets_validate() {
         assert_eq!(
-            RiskArgs::legacy().validate(3_600_000, BAND_LO, BAND_HI),
+            RiskArgs::legacy().validate(3_600_000, BAND_LO, BAND_HI, DEBT_FLOOR),
             Ok(())
         );
         assert_eq!(
-            RiskArgs::recommended().validate(600_000, BAND_LO, BAND_HI),
+            RiskArgs::recommended().validate(600_000, BAND_LO, BAND_HI, DEBT_FLOOR),
             Ok(())
         );
     }
@@ -348,13 +381,16 @@ mod tests {
             ..b
         };
         assert_eq!(MAX_ORACLE_AGE_MS, 86_400_000);
-        assert_eq!(d4.validate(10_800_000, BAND_LO, BAND_HI), Ok(()));
+        assert_eq!(
+            d4.validate(10_800_000, BAND_LO, BAND_HI, DEBT_FLOOR),
+            Ok(())
+        );
         assert_eq!(
             RiskArgs {
                 stale_bid_max_age_ms: MAX_ORACLE_AGE_MS.checked_add(1).expect("fits"),
                 ..d4
             }
-            .validate(10_800_000, BAND_LO, BAND_HI)
+            .validate(10_800_000, BAND_LO, BAND_HI, DEBT_FLOOR)
             .map_err(|e| e.field),
             Err("stale_bid_max_age_ms")
         );
@@ -418,7 +454,8 @@ mod tests {
     fn risk_args_reject_unreachable_twap_and_dead_d4() {
         let r = RiskArgs::recommended();
         assert_eq!(
-            r.validate(299_999, BAND_LO, BAND_HI).map_err(|e| e.field),
+            r.validate(299_999, BAND_LO, BAND_HI, DEBT_FLOOR)
+                .map_err(|e| e.field),
             Err("twap_min_spacing_ms")
         );
         assert_eq!(
@@ -426,7 +463,7 @@ mod tests {
                 twap_min_obs: 7,
                 ..r
             }
-            .validate(600_000, BAND_LO, BAND_HI)
+            .validate(600_000, BAND_LO, BAND_HI, DEBT_FLOOR)
             .map_err(|e| e.field),
             Err("twap_min_obs")
         );
@@ -435,7 +472,7 @@ mod tests {
                 stale_bid_max_age_ms: 600_000,
                 ..r
             }
-            .validate(600_000, BAND_LO, BAND_HI)
+            .validate(600_000, BAND_LO, BAND_HI, DEBT_FLOOR)
             .map_err(|e| e.field),
             Err("stale_bid_max_age_ms")
         );
@@ -445,7 +482,7 @@ mod tests {
                 twap_window_ms: 900_000,
                 ..r
             }
-            .validate(600_000, BAND_LO, BAND_HI)
+            .validate(600_000, BAND_LO, BAND_HI, DEBT_FLOOR)
             .map_err(|e| e.field),
             Err("twap_window_ms")
         );
@@ -454,7 +491,7 @@ mod tests {
                 twap_window_ms: 900_001,
                 ..r
             }
-            .validate(600_000, BAND_LO, BAND_HI),
+            .validate(600_000, BAND_LO, BAND_HI, DEBT_FLOOR),
             Ok(())
         );
         assert_eq!(
@@ -463,7 +500,7 @@ mod tests {
                 stale_bid_max_age_ms: 0,
                 ..r
             }
-            .validate(600_000, BAND_LO, BAND_HI),
+            .validate(600_000, BAND_LO, BAND_HI, DEBT_FLOOR),
             Ok(())
         );
         assert_eq!(
@@ -471,7 +508,7 @@ mod tests {
                 max_spot_twap_dev_bps: 2_000,
                 ..RiskArgs::legacy()
             }
-            .validate(600_000, BAND_LO, BAND_HI)
+            .validate(600_000, BAND_LO, BAND_HI, DEBT_FLOOR)
             .map_err(|e| e.field),
             Err("max_spot_twap_dev_bps")
         );

@@ -28,8 +28,8 @@ pub type Res<T> = Result<T, Box<dyn Error + Send + Sync>>;
 
 /// 1e27.
 pub const RAY: u128 = 1_000_000_000_000_000_000_000_000_000;
-/// The mock host's minimum collateral ratio, 150 %.
-pub const MIN_CR_RAY: u128 = RAY * 3 / 2;
+/// The mock host's minimum collateral ratio, 200 %.
+pub const MIN_CR_RAY: u128 = RAY * 2;
 /// The mock host's redemption price, 0.5 (`World::bare_at(RAY / 2)`).
 pub const REDEMPTION_PRICE_RAY: u128 = RAY / 2;
 /// The collateral supply, all minted to the whale that funds position owners.

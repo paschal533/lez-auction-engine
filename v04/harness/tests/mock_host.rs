@@ -12,13 +12,14 @@ use token_core::{Definition, Holding, TokenMsg, holding_actor};
 
 const RAY: u128 = 1_000_000_000_000_000_000_000_000_000;
 const MIN_CR_RAY: u128 = RAY * 3 / 2;
-const OWNER_COLLATERAL: u128 = 10_000;
+const OWNER_COLLATERAL: u128 = 1_000_000;
 const COLLATERAL: u128 = 1_000;
 const DEBT: u128 = 600;
-/// At price 2, 1_000 collateral is worth 2_000 against 1.5 × 600 = 900: safe.
-const SAFE_PRICE: u128 = 2 * RAY;
-/// At price 0.5, 1_000 collateral is worth 500 against 900: unsafe.
-const UNSAFE_PRICE: u128 = RAY / 2;
+/// The oracle price is collateral per coin: at 0.5, 600 debt is worth 300 collateral, against
+/// 1_000 held (ratio 3.33): safe.
+const SAFE_PRICE: u128 = RAY / 2;
+/// At price 2, 600 debt is worth 1_200 collateral, against 1_000 held (ratio 0.83): unsafe.
+const UNSAFE_PRICE: u128 = 2 * RAY;
 
 /// The relay guests' root message: forward `message` to `to` as a sync message.
 #[derive(BorshSerialize)]
@@ -390,6 +391,27 @@ fn liquidate_refused_while_safe() {
     assert_eq!(w.chain.raw_state(engine), None, "no report was sent");
 }
 
+/// The oracle number is collateral per coin, the engine's convention: `(500_000, 600_000)` at
+/// 0.5 has a collateral ratio of 1.67, above the host's 150 %, so it is not seized.
+#[test]
+fn a_position_safe_at_collateral_per_coin_is_not_seized() {
+    let mut w = World::new(true);
+    let owner = w.owner;
+    w.open(owner, 500_000, true).expect("the position opens");
+    w.generate_debt(600_000).expect("debt is generated");
+    w.set_price(RAY / 2);
+    let (engine, before) = (w.engine, w.position_state());
+    expect_revert(w.liquidate(engine), "host: PositionSafe");
+    assert_eq!(w.position_state(), before);
+    assert_eq!(
+        w.position_state(),
+        Some(w.expected_position(500_000, 600_000))
+    );
+    assert_eq!(w.balance(w.vault, w.collateral_def), 500_000);
+    assert_eq!(w.balance(w.custody, w.collateral_def), 0);
+    assert_eq!(w.chain.raw_state(engine), None, "no report was sent");
+}
+
 /// The bound engine (a relay sink that stores what it receives) liquidates an unsafe position:
 /// custody holds the whole vault, the position is zeroed and the stored report is the `Seized`
 /// of the position. This checks content and final balances only; the Transfer-before-`Seized`
@@ -505,7 +527,7 @@ impl RogueParams {
 fn seize_from_another_params_actor_reverts() {
     let mut w = World::with_position(true);
     // Safe under P's oracle; P' reads its own oracle, which calls it unsafe.
-    let rogue = RogueParams::new(&mut w, 1);
+    let rogue = RogueParams::new(&mut w, UNSAFE_PRICE);
     let msg = HostMsg::LiquidatePosition {
         position: w.position.account_id,
         custody: w.custody.account_id,

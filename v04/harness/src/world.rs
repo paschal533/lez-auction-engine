@@ -24,9 +24,14 @@ use crate::Chain;
 
 /// 1e27.
 pub const RAY: u128 = 1_000_000_000_000_000_000_000_000_000;
-/// The mock host's minimum collateral ratio, 150 %.
-pub const MIN_CR_RAY: u128 = RAY * 3 / 2;
-/// The oracle price the world starts at.
+/// The mock host's minimum collateral ratio, 200 %. At 200 % the standard scenario
+/// `(500_000, 600_000)` is unsafe at both prices the tests use (0.9 and 0.5).
+pub const MIN_CR_RAY: u128 = RAY * 2;
+/// The factor of `debt / collateral` that `open_unsafe_position` publishes as the price: the
+/// value it has always published, so the scenario's quotes keep their numbers.
+pub const SCENARIO_PRICE_FACTOR_RAY: u128 = RAY * 3 / 4;
+/// The oracle price the world starts at. The name is historical: the oracle number is collateral
+/// per coin, and at 2 a position of `(1_000, 600)` is below the host's ratio.
 pub const SAFE_PRICE_RAY: u128 = 2 * RAY;
 /// The config salt of the world's admin.
 pub const SALT: u64 = 1;
@@ -526,16 +531,12 @@ impl World {
 
     /// A fresh owner gets `collateral` from the whale, opens a position with it through the
     /// host's proxy and generates `debt`; then the oracle publishes a price at which the position
-    /// is unsafe at [`MIN_CR_RAY`] (half the price it would need). Returns the position account.
+    /// is unsafe at [`MIN_CR_RAY`]: `debt * SCENARIO_PRICE_FACTOR_RAY / collateral`, or, if that
+    /// leaves the position safe, a price 25 % past the threshold. Returns the position account.
     pub fn open_unsafe_position(&mut self, collateral: u128, debt: u128) -> AccountId {
         let label = format!("owner-{}", self.owners.len());
         let (key, owner, position) = self.open_position(&label, collateral, debt);
-        let price = debt
-            .checked_mul(MIN_CR_RAY)
-            .and_then(|needed| needed.checked_div(collateral))
-            .and_then(|at_ratio| at_ratio.checked_div(2))
-            .expect("collateral is non-zero and the debt small enough")
-            .max(1);
+        let price = unsafe_price(collateral, debt);
         assert!(
             is_unsafe(collateral, debt, price, MIN_CR_RAY),
             "the position must be unsafe at the published price"
@@ -735,4 +736,29 @@ impl Default for World {
     fn default() -> Self {
         Self::new()
     }
+}
+
+/// The price `open_unsafe_position` publishes for `(collateral, debt)`.
+fn unsafe_price(collateral: u128, debt: u128) -> u128 {
+    let scenario = debt
+        .checked_mul(SCENARIO_PRICE_FACTOR_RAY)
+        .and_then(|scaled| scaled.checked_div(collateral))
+        .expect("collateral is non-zero and the debt small enough")
+        .max(1);
+    if is_unsafe(collateral, debt, scenario, MIN_CR_RAY) {
+        return scenario;
+    }
+    // Past the threshold `collateral * RAY / (debt * MIN_CR_RAY / RAY)`, by a quarter.
+    let required = debt
+        .checked_mul(MIN_CR_RAY)
+        .and_then(|needed| needed.checked_div(RAY))
+        .filter(|required| *required > 0)
+        .expect("the debt is non-zero and small enough");
+    collateral
+        .checked_mul(RAY)
+        .map(|scaled| scaled.div_ceil(required))
+        .and_then(|threshold| threshold.checked_mul(5))
+        .and_then(|raised| raised.checked_div(4))
+        .and_then(|raised| raised.checked_add(1))
+        .expect("the collateral is small enough")
 }

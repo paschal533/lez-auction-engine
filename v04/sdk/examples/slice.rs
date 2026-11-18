@@ -42,14 +42,34 @@ const PARTIAL: u128 = 100_000;
 const TARGET: u128 = 660_000;
 const FUNDS: u128 = 1_000_000;
 
-/// Half the price at which the position would sit exactly at the minimum ratio.
+/// The factor of `debt / collateral` published as the unsafe price (the harness's
+/// `SCENARIO_PRICE_FACTOR_RAY`).
+const SCENARIO_PRICE_FACTOR_RAY: u128 = RAY * 3 / 4;
+
+/// The price at which `(collateral, debt)` is unsafe at [`MIN_CR_RAY`]: the scenario factor, or,
+/// if that leaves the position safe, a price 25 % past the threshold.
 fn unsafe_price(collateral: u128, debt: u128) -> Res<u128> {
-    let price = debt
-        .checked_mul(MIN_CR_RAY)
-        .and_then(|needed| needed.checked_div(collateral))
-        .and_then(|at_ratio| at_ratio.checked_div(2))
+    let scenario = debt
+        .checked_mul(SCENARIO_PRICE_FACTOR_RAY)
+        .and_then(|scaled| scaled.checked_div(collateral))
         .ok_or("unsafe price overflows")?
         .max(1);
+    let price = if is_unsafe(collateral, debt, scenario, MIN_CR_RAY) {
+        scenario
+    } else {
+        let required = debt
+            .checked_mul(MIN_CR_RAY)
+            .and_then(|needed| needed.checked_div(RAY))
+            .filter(|required| *required > 0)
+            .ok_or("unsafe price overflows")?;
+        collateral
+            .checked_mul(RAY)
+            .map(|scaled| scaled.div_ceil(required))
+            .and_then(|threshold| threshold.checked_mul(5))
+            .and_then(|raised| raised.checked_div(4))
+            .and_then(|raised| raised.checked_add(1))
+            .ok_or("unsafe price overflows")?
+    };
     if !is_unsafe(collateral, debt, price, MIN_CR_RAY) {
         return Err("the position is not unsafe at the published price".into());
     }

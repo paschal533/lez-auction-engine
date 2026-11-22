@@ -26,6 +26,7 @@ use lee_core::{
     program::{ReceiveInput, Response, SyncMessage},
 };
 use mock_host_core::HostMsg;
+use risk_core::{ChunkLimit, NoRoom, Room, chunk_limit};
 
 use crate::admin::{engine, engine_sender};
 
@@ -52,8 +53,26 @@ pub fn on_liq_ctx(input: &ReceiveInput, c: &LiqCtx, collateral: CollateralState)
     if cfg.pending_read.is_some() || collateral.config != k.account_id {
         fail(EngineError::WrongAccount("config"));
     }
+    let room = Room {
+        type_cap: collateral.type_cap,
+        type_reserved: collateral.type_reserved,
+        global_cap: cfg.global_cap,
+        global_reserved: cfg.global_reserved,
+    };
+    // Before any message: a full cap refuses as the quote's cap check does, and nothing moves.
+    let max_debt = match chunk_limit(
+        &room,
+        collateral.penalty_bps,
+        collateral.ext.risk.max_liquidation_debt,
+        collateral.debt_floor,
+    ) {
+        Ok(ChunkLimit::Unlimited) => u128::MAX,
+        Ok(ChunkLimit::Debt(chunk)) => chunk,
+        Err(NoRoom) => fail(EngineError::CapacityExhausted),
+    };
     let auction = auction_actor(e, k.account_id, c.position, c.nonce);
     let vault = vault_holding(e, cfg.token, auction.account_id);
+    let collateral_debt_floor = collateral.debt_floor;
     let bump = SyncMessage::new(
         record_actor(e, k.account_id, c.position),
         &EngineMsg::Bump {
@@ -84,8 +103,8 @@ pub fn on_liq_ctx(input: &ReceiveInput, c: &LiqCtx, collateral: CollateralState)
         position: c.position,
         custody: vault.account_id,
         reply_to: auction,
-        max_debt: u128::MAX,
-        min_remainder: 0,
+        max_debt,
+        min_remainder: collateral_debt_floor,
     };
     Response::keep_state()
         .send(bump)

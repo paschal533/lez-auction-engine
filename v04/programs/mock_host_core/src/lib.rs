@@ -230,7 +230,9 @@ pub struct SeizeParts {
 /// What a seizure of at most `max_debt` takes from a position of `collateral` and `debt`: all of
 /// it when `debt <= max_debt` or the remainder `debt - max_debt` would be below `min_remainder`;
 /// otherwise `max_debt` of the debt with the proportional collateral, rounded down (the owner
-/// keeps the rounding, so the rest is never less collateralised than the whole was).
+/// keeps the rounding, so the rest is never less collateralised than the whole was). A part
+/// whose collateral floors to 0 would be a debt with no collateral, a pure shortfall auction, so
+/// that too seizes the whole position.
 pub fn seize_parts(
     collateral: u128,
     debt: u128,
@@ -246,12 +248,13 @@ pub fn seize_parts(
     }
     // `max_debt < debt` here, so the quotient is below `collateral` and cannot overflow; a zero
     // `debt` is the only way to divide by zero, and then `debt <= max_debt` returned above.
-    match mul_div_floor(collateral, max_debt, debt) {
-        Ok(part) => SeizeParts {
-            collateral: part,
-            debt: max_debt,
-        },
-        Err(_) => all,
+    let part = mul_div_floor(collateral, max_debt, debt).expect("host: SeizeMath");
+    if part == 0 {
+        return all;
+    }
+    SeizeParts {
+        collateral: part,
+        debt: max_debt,
     }
 }
 
@@ -508,6 +511,44 @@ mod tests {
     }
 
     #[test]
+    fn the_remainder_at_min_remainder_exactly_stays_partial() {
+        // remainder 50_000 == min_remainder: partial; one less (49_999) is dust: whole
+        assert_eq!(
+            seize_parts(1_000_000, 600_000, 550_000, 50_000),
+            SeizeParts {
+                collateral: 916_666,
+                debt: 550_000
+            }
+        );
+        assert_eq!(
+            seize_parts(1_000_000, 600_000, 550_001, 50_000),
+            SeizeParts {
+                collateral: 1_000_000,
+                debt: 600_000
+            }
+        );
+    }
+
+    #[test]
+    fn a_part_with_no_collateral_seizes_fully() {
+        // floor(2 * 1 / 3) = 0: a chunk of debt with no collateral is not seized
+        assert_eq!(
+            seize_parts(2, 3, 1, 0),
+            SeizeParts {
+                collateral: 2,
+                debt: 3
+            }
+        );
+        assert_eq!(
+            seize_parts(0, 5, 2, 0),
+            SeizeParts {
+                collateral: 0,
+                debt: 5
+            }
+        );
+    }
+
+    #[test]
     fn max_debt_max_reproduces_full_seizure() {
         assert_eq!(
             seize_parts(7, 3, u128::MAX, 0),
@@ -535,8 +576,9 @@ mod tests {
             c in 0_u128..(1 << 60),
             d in 2_u128..(1 << 60),
             cut in 1_u128..(1 << 60),
-            min_remainder in 0_u128..(1 << 60),
+            min_seed in 0_u128..(1 << 60),
         ) {
+            let min_remainder = min_seed.checked_rem(d).expect("d >= 2"); // in 0..d
             // Every operand is below 2^60, so no operation here can wrap (products below 2^120).
             let max_debt = cut.checked_rem(d.wrapping_sub(1)).expect("d >= 2").wrapping_add(1); // in 1..d
             let part = seize_parts(c, d, max_debt, min_remainder);

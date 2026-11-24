@@ -13,6 +13,7 @@ pub mod engine_ext;
 pub mod error;
 pub mod feed;
 pub mod grace;
+pub mod health;
 mod kani_proofs;
 pub mod math;
 pub mod pause;
@@ -37,6 +38,7 @@ pub use feed::{
     validate_feed_ext,
 };
 pub use grace::{GraceObservation, GraceState, in_grace, observed};
+pub use health::{HealthInput, cap_schedule, discount_cap_bps, under_bps};
 pub use pause::{FeedCase, Gate, Level, Op, allowed};
 pub use price::{conf_bps, edge, fallback_bid_price, liq_price, live_bid_price, within_deviation};
 pub use stale::{fallback_twap, floored_price, stale_cap};

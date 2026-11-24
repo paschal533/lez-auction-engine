@@ -37,6 +37,8 @@ pub struct PendingObserve {
     /// The oracle's publication, once its reply is in.
     pub reading: Option<OracleReadingRec>,
     pub then: ObserveThen,
+    /// The host's minimum collateral ratio, once its reply is in (Plan 11, appended last).
+    pub min_cr_ray: Option<u128>,
 }
 
 /// What the collateral actor does once an observation is complete.
@@ -89,4 +91,6 @@ pub struct QuoteCtx {
     pub global_cap: u128,
     pub global_reserved: u128,
     pub collateral: CollateralState,
+    /// The host's minimum collateral ratio, in RAY, as observed with the price (Plan 11).
+    pub min_cr_ray: u128,
 }

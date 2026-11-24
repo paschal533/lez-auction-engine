@@ -40,6 +40,7 @@ pub struct OpenArgs {
     pub price_ray: u128,
     pub global_cap: u128,
     pub global_reserved: u128,
+    pub min_cr_ray: u128,
 }
 
 /// At `auction_actor(E, K, position, nonce)`, from its config `K` with the AUCTION seed: creates
@@ -67,6 +68,7 @@ pub fn on_open(input: &ReceiveInput, o: &OpenArgs, collateral: CollateralState) 
         global_cap: o.global_cap,
         global_reserved: o.global_reserved,
         collateral,
+        min_cr_ray: o.min_cr_ray,
     };
     Response::set_state(awaiting_seize(&id, ctx).encode())
 }

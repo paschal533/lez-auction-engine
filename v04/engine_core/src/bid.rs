@@ -180,6 +180,7 @@ mod tests {
             global_cap: 10_000_000,
             global_reserved: 0,
             collateral,
+            min_cr_ray: 2 * RAY,
         };
         let id = AuctionIdentity {
             config: fixtures::id(1),

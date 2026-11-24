@@ -13,7 +13,7 @@ use auction_core::{
 };
 use auction_engine_params::EngineError;
 use lee_core::account::{AccountId, Actor};
-use risk_core::stale_cap;
+use risk_core::{HealthInput, cap_schedule, stale_cap};
 
 use crate::state::{AuctionPhase, AuctionScratch, AuctionState, QuoteCtx, TAG_AUCTION};
 
@@ -92,7 +92,22 @@ pub fn quote_seized(
     ctx: &QuoteCtx,
     report: &SeizeReport,
 ) -> Result<(AuctionState, LiquidationQuote), EngineError> {
-    let params = ctx.collateral.collateral_params()?;
+    let mut params = ctx.collateral.collateral_params()?;
+    // ADR-077: the discount cap is written into the schedule the auction keeps, from the
+    // position's health at the liquidation price; a later setting change cannot alter it.
+    let risk = &ctx.collateral.ext.risk;
+    params.schedule = cap_schedule(
+        &params.schedule,
+        &HealthInput {
+            collateral: report.collateral,
+            debt: report.nominal_debt,
+            p_liq_ray: ctx.price_ray,
+            min_cr_ray: ctx.min_cr_ray,
+        },
+        risk.health_slope_bps,
+        risk.health_floor_bps,
+    )
+    .ok_or(EngineError::Math)?;
     let caps = CapState {
         type_cap: ctx.collateral.type_cap,
         type_reserved: ctx.collateral.type_reserved,
@@ -142,6 +157,7 @@ mod tests {
                 paused_total_ms: 0,
                 ..coll()
             },
+            min_cr_ray: 2 * RAY,
         }
     }
 

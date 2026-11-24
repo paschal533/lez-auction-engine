@@ -37,6 +37,7 @@ pub struct LiqCtx {
     pub keeper: AccountId,
     pub now_ms: u64,
     pub price_ray: u128,
+    pub min_cr_ray: u128,
 }
 
 /// At the config: the observed liquidation from exactly `collateral_actor(E, K, def)`.
@@ -93,6 +94,7 @@ pub fn on_liq_ctx(input: &ReceiveInput, c: &LiqCtx, collateral: CollateralState)
         collateral: Box::new(collateral),
         global_cap: cfg.global_cap,
         global_reserved: cfg.global_reserved,
+        min_cr_ray: c.min_cr_ray,
     };
     let open = SyncMessage::new(auction, &open).with_pda_seeds([auction_seed(
         k.account_id,

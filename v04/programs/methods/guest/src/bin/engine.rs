@@ -122,6 +122,7 @@ fn handle_message(input: &ReceiveInput) -> Response {
             now_ms,
             price_ray,
             collateral,
+            min_cr_ray,
         } => liquidate::on_liq_ctx(
             input,
             &liquidate::LiqCtx {
@@ -130,6 +131,7 @@ fn handle_message(input: &ReceiveInput) -> Response {
                 keeper,
                 now_ms,
                 price_ray,
+                min_cr_ray,
             },
             *collateral,
         ),
@@ -166,6 +168,7 @@ fn handle_message(input: &ReceiveInput) -> Response {
             collateral,
             global_cap,
             global_reserved,
+            min_cr_ray,
         } => auction::on_open(
             input,
             &auction::OpenArgs {
@@ -179,6 +182,7 @@ fn handle_message(input: &ReceiveInput) -> Response {
                 price_ray,
                 global_cap,
                 global_reserved,
+                min_cr_ray,
             },
             *collateral,
         ),

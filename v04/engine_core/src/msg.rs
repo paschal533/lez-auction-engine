@@ -96,6 +96,8 @@ pub enum EngineMsg {
         price_ray: u128,
         /// The collateral actor's state after this observation.
         collateral: Box<CollateralState>,
+        /// The host's minimum collateral ratio, in RAY, of this observation (Plan 11).
+        min_cr_ray: u128,
     },
     /// 7. Config to `position`'s record: auction number `nonce`; the record asserts
     ///    `nonce == count`, then increments.
@@ -114,6 +116,8 @@ pub enum EngineMsg {
         collateral: Box<CollateralState>,
         global_cap: u128,
         global_reserved: u128,
+        /// The host's minimum collateral ratio, in RAY, of this observation (Plan 11).
+        min_cr_ray: u128,
     },
     /// 9. Auction to collateral actor and config: reserve `amount` of cap for the auction.
     Reserve {

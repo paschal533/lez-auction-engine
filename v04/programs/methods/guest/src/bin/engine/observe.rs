@@ -110,6 +110,7 @@ pub fn start(
         redemption_ray: None,
         reading: None,
         then,
+        min_cr_ray: None,
     };
     let next = CollateralState {
         pending: Some(pending),
@@ -143,6 +144,7 @@ pub fn on_reply(input: &ReceiveInput) -> Option<Response> {
             fail(EngineError::OracleMismatch);
         }
         pending.redemption_ray = Some(params.redemption_price_ray);
+        pending.min_cr_ray = Some(params.min_cr_ray);
     } else if from == coll.ctx.oracle && pending.reading.is_none() {
         let oracle = reply_state(input, OracleState::decode, EngineError::OracleMismatch);
         pending.reading = Some(OracleReadingRec {
@@ -176,6 +178,10 @@ pub fn proceed(input: &ReceiveInput, coll: CollateralState) -> Response {
     let r_ray = pending
         .redemption_ray
         .unwrap_or_else(|| fail(EngineError::HostMismatch));
+    // The host's reply sets both fields together; a missing ratio is the same refusal.
+    let min_cr_ray = pending
+        .min_cr_ray
+        .unwrap_or_else(|| fail(EngineError::HostMismatch));
     let reading = pending
         .reading
         .unwrap_or_else(|| fail(EngineError::OracleMismatch))
@@ -191,6 +197,7 @@ pub fn proceed(input: &ReceiveInput, coll: CollateralState) -> Response {
         observed: feed::record(&cleared, &reading, &obs, now_ms),
         obs,
         r_ray,
+        min_cr_ray,
         now_ms,
     };
     let response = Response::set_state(seen.observed.encode());
@@ -206,11 +213,12 @@ pub fn proceed(input: &ReceiveInput, coll: CollateralState) -> Response {
 }
 
 /// What `proceed` observed: the state it writes (pause clock and ring updated, scratch cleared),
-/// the observation, the redemption price and the clock claim.
+/// the observation, the redemption price, the host's minimum ratio and the clock claim.
 struct Seen {
     observed: CollateralState,
     obs: feed::Observed,
     r_ray: u128,
+    min_cr_ray: u128,
     now_ms: u64,
 }
 
@@ -247,6 +255,7 @@ fn liquidate_then(
         now_ms: seen.now_ms,
         price_ray,
         collateral: Box::new(seen.observed.for_quote()),
+        min_cr_ray: seen.min_cr_ray,
     };
     response.send_sync(config, &ctx)
 }

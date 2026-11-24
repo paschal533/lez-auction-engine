@@ -90,6 +90,7 @@ fn internal_variant_indices_are_fixed() {
             now_ms: 4,
             price_ray: 5,
             collateral: Box::new(coll()),
+            min_cr_ray: 6,
         },
         EngineMsg::Bump { position, nonce },
         EngineMsg::Open {
@@ -104,6 +105,7 @@ fn internal_variant_indices_are_fixed() {
             collateral: Box::new(coll()),
             global_cap: 10,
             global_reserved: 11,
+            min_cr_ray: 12,
         },
         EngineMsg::Reserve {
             position,

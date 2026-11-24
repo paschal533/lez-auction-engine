@@ -1,8 +1,78 @@
 //! The two named `RiskArgs` presets (ADR-082, Plan 9 ruling R9-1). Behind the `presets` feature,
 //! which only the SDK and the harness enable: on-chain code carries no production values (F8).
 
+use alloc::vec::Vec;
+
+use auction_core::{
+    error::ConfigError,
+    schedule::{Schedule, SchedulePoint},
+};
+
 use crate::args::RiskArgs;
 use crate::engine_ext::EngineExtArgs;
+
+/// Proving time of a non-final bid's three executions, ms (`docs/design-log.md:811`; re-measured
+/// in M4).
+pub const PRIVATE_BID_PROVE_MS: u64 = 938_200;
+
+/// The most levels a stairstep has: `2 * levels - 1` points must fit the schedule's eight.
+const MAX_LEVELS: u8 = 4;
+
+/// `levels` flat steps of `step_ms`, joined by 1 ms risers; point `k` is
+/// `start_bps + k * rise_bps` (ADR-079). A bid priced inside a step keeps its quote while it is
+/// proved; the quote only moves at a riser.
+///
+/// # Errors
+/// `levels == 0` is [`ConfigError::EmptySchedule`], `levels > 4` is
+/// [`ConfigError::TooManyPoints`], a discount past `u16` is [`ConfigError::DiscountAboveMax`], a
+/// step too short for its riser (or a time past `u64`) is [`ConfigError::TimeNotIncreasing`], and
+/// anything else is [`Schedule::new`]'s verdict.
+pub fn stairstep(
+    start_bps: u16,
+    rise_bps: u16,
+    levels: u8,
+    step_ms: u64,
+) -> Result<Schedule, ConfigError> {
+    if levels == 0 {
+        return Err(ConfigError::EmptySchedule);
+    }
+    if levels > MAX_LEVELS {
+        return Err(ConfigError::TooManyPoints);
+    }
+    let mut points = Vec::new();
+    for k in 0..levels {
+        let start_ms = u64::from(k)
+            .checked_mul(step_ms)
+            .ok_or(ConfigError::TimeNotIncreasing)?;
+        let rise = u16::try_from(u32::from(k).saturating_mul(u32::from(rise_bps)))
+            .map_err(|_| ConfigError::DiscountAboveMax)?;
+        let discount_bps = start_bps
+            .checked_add(rise)
+            .ok_or(ConfigError::DiscountAboveMax)?;
+        points.push(SchedulePoint {
+            elapsed_ms: start_ms,
+            discount_bps,
+        });
+        if k.checked_add(1).is_some_and(|next| next < levels) {
+            let end_ms = start_ms
+                .checked_add(step_ms)
+                .and_then(|t| t.checked_sub(1))
+                .ok_or(ConfigError::TimeNotIncreasing)?;
+            points.push(SchedulePoint {
+                elapsed_ms: end_ms,
+                discount_bps,
+            });
+        }
+    }
+    Schedule::new(&points)
+}
+
+/// The private-bidding schedule: 2 % rising 2.5 points every 30 min over four steps, so a step
+/// outlasts a non-final bid's proving time plus the clock slack (ADR-079).
+#[must_use]
+pub fn stairstep_private() -> Schedule {
+    stairstep(200, 250, 4, 1_800_000).expect("the private stairstep is a valid schedule")
+}
 
 impl EngineExtArgs {
     /// v04 as built: 10 % reference confidence, 20 % clamp, 10 min relist delay, a 50 %..200 %
@@ -73,5 +143,88 @@ impl RiskArgs {
             health_floor_bps: 500,
             max_liquidation_debt: 0,
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const STEP: u64 = 1_800_000;
+
+    fn pt(elapsed_ms: u64, discount_bps: u16) -> SchedulePoint {
+        SchedulePoint {
+            elapsed_ms,
+            discount_bps,
+        }
+    }
+
+    #[test]
+    fn stairstep_is_a_valid_schedule() {
+        assert_eq!(
+            stairstep_private().points(),
+            [
+                pt(0, 200),
+                pt(1_799_999, 200),
+                pt(1_800_000, 450),
+                pt(3_599_999, 450),
+                pt(3_600_000, 700),
+                pt(5_399_999, 700),
+                pt(5_400_000, 950),
+            ]
+        );
+    }
+
+    #[test]
+    fn stairstep_quote_constant_within_a_step() {
+        let s = stairstep_private();
+        assert_eq!(s.discount_ray(0), s.discount_ray(1));
+        assert_eq!(s.discount_ray(0), s.discount_ray(STEP - 1));
+        assert_eq!(s.discount_ray(STEP), s.discount_ray(2 * STEP - 1));
+        assert_ne!(s.discount_ray(STEP - 1), s.discount_ray(STEP));
+    }
+
+    #[test]
+    fn the_riser_has_no_interior_millisecond() {
+        let s = stairstep_private();
+        assert_eq!(
+            s.discount_ray(STEP - 1),
+            200 * (auction_core::units::BPS_TO_RAY)
+        );
+        assert_eq!(
+            s.discount_ray(STEP),
+            450 * (auction_core::units::BPS_TO_RAY)
+        );
+    }
+
+    #[test]
+    fn stairstep_refuses_bad_shapes() {
+        assert_eq!(
+            stairstep(200, 250, 0, STEP),
+            Err(ConfigError::EmptySchedule)
+        );
+        assert_eq!(
+            stairstep(200, 250, 5, STEP),
+            Err(ConfigError::TooManyPoints)
+        );
+        assert_eq!(
+            stairstep(200, 250, 4, 1),
+            Err(ConfigError::TimeNotIncreasing)
+        );
+        assert_eq!(
+            stairstep(200, 1_000, 4, 60_000),
+            Err(ConfigError::DiscountAboveMax)
+        );
+        assert_eq!(
+            stairstep(200, u16::MAX, 4, 60_000),
+            Err(ConfigError::DiscountAboveMax)
+        );
+    }
+
+    #[test]
+    fn one_level_is_a_flat_schedule() {
+        let s = stairstep(300, 250, 1, STEP).expect("one level");
+        assert_eq!(s.points(), [pt(0, 300)]);
+        assert_eq!(s.discount_ray(u64::MAX), s.discount_ray(0));
     }
 }

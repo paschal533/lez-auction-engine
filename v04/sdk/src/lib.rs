@@ -22,6 +22,7 @@ pub use builder::{
 };
 pub use live::{Sent, Snapshot, confirm, max_fee, send, send_signed, simulate};
 pub use risk_core::args::RiskArgs;
+pub use risk_core::presets::{PRIVATE_BID_PROVE_MS, stairstep, stairstep_private};
 pub use simulate::{MAX_GAS_EXEC, StateSource, fit_gas, simulate_with};
 pub use system::{
     SetEngineParamsArgs, TakeArgs, buffer_evidence, plan_check_solvency, plan_close_debt,

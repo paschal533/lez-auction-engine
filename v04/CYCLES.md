@@ -265,9 +265,9 @@ and partial seizure) by `cargo test -p harness --test cycles --test cycles_tier2
 same scenarios as above (the host's minimum ratio is now 200 %, ruling R11-2). "Before" is the
 Plan 10 figure of the previous section. No row gained an execution, every budget still holds, and
 the budgets and `HIGH_PRICE_EXTRA` are unchanged. The growth of `Bid` and `ObserveFeed` was not
-broken down further, but the legacy-preset `Bid` rows below grew by the same amounts (+5,494 and
-+6,815) as the Tier 2 ones, so it is the larger collateral state those instructions read and
-write, not the schedule or the message. At the Tier 2 preset `SetCollateral` grew by 8,646 and
+broken down further, but the legacy-preset `Bid` rows below, which run with the health cap off,
+grew by a similar amount (+5,494 and +6,815, against +5,744 and +7,107 at the Tier 2 preset), so
+most of the growth is not the health cap. At the Tier 2 preset `SetCollateral` grew by 8,646 and
 the other three rows by 5,744 (`Bid (partial)`), 7,107 (`Bid (final)`) and 6,292
 (`ObserveFeed`): none by more.
 

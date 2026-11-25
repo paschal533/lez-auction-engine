@@ -206,7 +206,7 @@ fn split_liquidation_neutrality() {
         "chunks sold {sold}, whole sold {whole_sold}"
     );
 
-    // The keeper reward is paid per chunk (ADR-078, owner decision D6), not per position. Each
+    // The keeper reward is paid per chunk (ADR-078), not per position. Each
     // auction here pays `min(tip 5 + 10 bps of its debt, reward_cap 50, its penalty)` = 50 coin
     // (405, 405 and 205 before the cap), at the published price
     // `floor(1_000_000 * 0.75 RAY / 1_100_000)` = 0.6818 RAY: `floor(50 * 0.6818)` = 34 collateral.

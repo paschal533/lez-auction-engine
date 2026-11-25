@@ -607,7 +607,7 @@ d_cap = min(sched_max, max(health_floor_bps, sched_0, under * health_slope_bps /
 
 The snapshotted schedule becomes `points.map(|p| min(p.discount_bps, d_cap))`, still a valid
 non-decreasing schedule whose first point is unchanged (`d_cap >= sched_0`). The cap is written once;
-`quote_bid` and every bid are untouched, so the per-bid cost is zero. A barely-unsafe owner
+`quote_bid` is untouched and the rule adds no per-bid computation (as built, Plan 11 as a whole still raised `Bid` by about 5,700 to 7,100 cycles, mostly the larger collateral state; `v04/CYCLES.md`). A barely-unsafe owner
 (`h` near 1) is sold at no more than `health_floor_bps`; a deeply under-water position keeps the
 full schedule and clears (Euler reverse Dutch, Kamino solvency cap).
 
@@ -647,7 +647,7 @@ Errors: none new. Tests: `barely_unsafe_owner_capped_at_the_floor`,
   snapshot and `Auction::open`. The cap is computed once, at `Seized`: a later `SetCollateral` does
   not change a live auction, and between two chunks a setting change binds only the next chunk
   (`a_setting_change_between_chunks_binds_only_the_next_chunk`).
-- **Rounding and saturation (R11-6).** `value` floors, the required value ceils, `under` floors.
+- **Rounding and saturation (R11-6).** `value` floors, the required value ceils, `under` floors (the direct shortfall form, see the deviations below).
   Overflow or a zero divisor never refuses: a `value` overflow, `P = 0` or `D = 0` give
   `under = 0`; an overflow of the required value gives `under = 10_000`. The health rule never
   refuses a `Liquidate` (`extreme_inputs_saturate_and_never_refuse`). `slope = 0` returns the
@@ -667,6 +667,7 @@ Errors: none new. Tests: `barely_unsafe_owner_capped_at_the_floor`,
     no quoted amount or `CYCLES.md` row moves. `open_unsafe_position` keeps its price
     (`SCENARIO_PRICE_FACTOR_RAY`) and falls back to a price 25 % past the threshold only if the
     position is not unsafe there.
+  - **Direct shortfall form (R11-6, §3.4 formula).** The formula above goes through `h` (`h = value · RAY / required`, `under = (RAY − h) · 10_000 / RAY`), and ruling R11-6 says "`h` floors". The code (`risk_core::health::under_bps`) computes `under = floor((required − value) · 10_000 / required)` directly, with no intermediate `h`, so it is the same quantity in one division, and it is `under` that floors. Saturation is as R11-6 says, except that there is no `h` overflow case.
   - **Execution-time setup edits (Task 1).** The convention fix inverts every test that names a
     price by its safety, which R11-2 did not foresee. In `harness/tests/mock_host.rs`,
     `OWNER_COLLATERAL` goes from 10_000 to 1_000_000, `SAFE_PRICE` and `UNSAFE_PRICE` swap, and
@@ -738,8 +739,9 @@ Cycles: two `mul_div` at the config, one at the host; no new executions (~8,000 
 **As built (Plan 11, ADR-078).**
 
 - **Where.** `risk_core::chunk::{Room, ChunkLimit, NoRoom, chunk_limit}`; `on_liq_ctx` builds the
-  `Room` from the type's and the config's caps and reservations and sends `max_debt` before any
-  other message. The host interface is v3: `LiquidatePosition` (and the host's `PendingLiquidation`
+  `Room` from the type's and the config's caps and reservations and computes `max_debt` before sending
+  any message (a full cap refuses there with 6033, nothing moves), then sends `Bump`, `Open` and a
+  third message, `LiquidatePosition`, carrying `max_debt`. The host interface is v3: `LiquidatePosition` (and the host's `PendingLiquidation`
   and `SeizeOrder`) gain `max_debt` and `min_remainder`, appended last; the host refuses
   `max_debt = 0` (`host: BadMaxDebt`). `mock_host_core::seize_parts` splits the position.
 - **Recorded deviations.**

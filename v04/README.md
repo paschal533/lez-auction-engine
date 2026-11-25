@@ -137,7 +137,7 @@ stays under 3 % of the cap.
   pending phase and a host that never replies.
 - Claimed time against the clock (ADR-058), one bid message (ADR-059) and the host's `Seized` report
   (ADR-060) keep R6 and the reservation invariants after every step.
-- Every instruction fits far below the 10M gas cap (`Liquidate`, the largest, 8.4 %, under 9 %; CYCLES.md), and
+- Every instruction fits far below the 10M gas cap (`Liquidate`, the largest: 885,304 cycles, 8.9 %, under the legacy preset, and 933,428, 9.3 %, at a price of 2,000,000 under the Tier 2 preset, after Plan 11; CYCLES.md), and
   simulate-then-send predicts what the sequencer charges (ADR-061).
 
 ## What Plan 6 proves

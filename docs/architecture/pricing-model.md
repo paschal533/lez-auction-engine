@@ -73,7 +73,7 @@ floor(C · RAY / P)` and `required = ceil(D · min_cr / RAY)` (0 when `value >= 
 the auction's schedule at `min(sched_max, max(health_floor_bps, sched_first, under ·
 health_slope_bps / 10_000))`. The capped schedule is written into the auction once; a later
 `SetCollateral` does not change a live auction, and between two chunks of one position a change
-binds only the next chunk. `quote_bid` and every bid are untouched, so a bid costs no more. In the
+binds only the next chunk. The rule adds no per-bid computation (the cap is applied once at `Seized` and stored in the schedule), but Plan 11 as a whole raised `Bid` by 5,744 (partial) and 7,107 (final) cycles at the Tier 2 preset; the legacy-preset rows, with the cap off, rose by 5,494 and 6,815, so the larger collateral state, not the cap, is the cause (`v04/CYCLES.md`). In the
 standard scenario (price 0.5, host ratio 200 %, debt 600_000, schedule 2 % to 10 %, recommended
 slope 10_000 and floor 500): 599_000 collateral is 16 bps under and is capped at 5 %; 500_000 is
 1_666 under and keeps the full 10 %; 100_000 is 8_333 under and keeps it too. The floor is what keeps

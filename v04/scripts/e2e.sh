@@ -12,13 +12,15 @@
 #   8. run `cargo run -p sdk --example tier2` (Plan 9: the TWAP warm-up refusal, simulated after
 #      a publish, an ObserveFeed and a wait past any grace that observation opens; confidence-edge
 #      prices, a level 1 bid, a stale-feed fallback bid; Plan 10: `grace_refused`, a simulated
-#      Liquidate of a third position refused with 6072 once the feed is back; level 3 settles;
-#      expects "tier2 complete"),
+#      Liquidate of a third position refused with 6072 once the feed is back; Plan 11: a
+#      SetCollateral turns on the health cap (10_000 / 500) and a chunk size, and a fourth
+#      position is liquidated in two chunks, printing "health_cap ok:" and "chunks ok:"; level 3
+#      settles; expects "tier2 complete"),
 #   9. stop the sequencer by its exact process name.
 # `e2e.sh` (or `e2e.sh all`) runs every step; `up`, `deploy`, `slice`, `system`, `tier2`, `down` run
 # them in stages. Exits non-zero on any failed step. Runs locally and on hosted CI
 # (.github/workflows/v04-e2e.yml, which runs the stages as separate steps): it needs a few GB of
-# LEZ build and about 40 minutes of 15 s blocks (the tier2 stage alone about 15).
+# LEZ build and about 40 minutes of 15 s blocks (the tier2 stage alone about 25).
 #
 # Environment (all optional):
 #   LEZ_DIR        LEZ checkout at v0.4.0-rc1      (default ~/lez-spikes/lez-v04, cloned if absent)

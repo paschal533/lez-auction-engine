@@ -255,3 +255,82 @@ At a price of 2,000,000:
 - **Ring fill:** a partial bid with `twap_min_obs` 1 costs 423,308 cycles with 1 sample and 440,327
   with 8, a spread of 17,019 (asserted at most 40,000).
 - The most expensive row, `Liquidate` at a price of 2,000,000, is 9.1 % of the gas cap.
+
+## Plan 11 re-measure (2026-11-24)
+
+Re-measured during Plan 11 Task 8 (the health cap in `Seized`, `min_cr_ray` on the Observe block,
+the quote's schedule snapshot, the chunk limit in `on_liq_ctx`, three fields appended to `RiskArgs`
+so `SetCollateral` and `Configure` carry 20 more bytes, and the mock host's corrected unsafe test
+and partial seizure) by `cargo test -p harness --test cycles --test cycles_tier2 -- --nocapture`,
+same scenarios as above (the host's minimum ratio is now 200 %, ruling R11-2). "Before" is the
+Plan 10 figure of the previous section. No row gained an execution, every budget still holds, and
+the budgets and `HIGH_PRICE_EXTRA` are unchanged. The growth of `Bid`, `ObserveFeed` and
+`SetCollateral` was not broken down further (the longer message and collateral state are the
+candidates; `Bid` also reads the schedule the cap wrote). At the Tier 2 preset `SetCollateral` grew by 8,646 and the other three rows by 5,744 (`Bid (partial)`),
+7,107 (`Bid (final)`) and 6,292 (`ObserveFeed`): none by more.
+
+Slice (legacy preset):
+
+| Instruction | Executions | Cycles (2026-11-24) | Fee at base fee 8 | Before | Delta |
+|---|---|---|---|---|---|
+| Init | 9 | 273,994 | 2,191,952 | 273,602 | +392 |
+| SetCollateral | 11 | 342,153 | 2,737,224 | 334,872 | +7,281 |
+| Liquidate | 29 | 885,304 | 7,082,432 | 870,879 | +14,425 |
+| Bid (partial) | 15 | 425,323 | 3,402,584 | 419,829 | +5,494 |
+| Bid (final) | 21 | 602,127 | 4,817,016 | 595,312 | +6,815 |
+| ClaimLeftover | 6 | 138,120 | 1,104,960 | 138,105 | +15 |
+| SettleEmpty | 6 | 219,091 | 1,752,728 | 217,684 | +1,407 |
+
+System:
+
+| Instruction | Executions | Cycles (2026-11-24) | Fee at base fee 8 | Before | Delta |
+|---|---|---|---|---|---|
+| SetEngineParams | 6 | 206,732 | 1,653,856 | 204,961 | +1,771 |
+| SetSlack | 5 | 168,018 | 1,344,144 | 166,099 | +1,919 |
+| ObserveFeed | 7 | 184,212 | 1,473,696 | 178,246 | +5,966 |
+| SettleDebt | 8 | 213,025 | 1,704,200 | 211,680 | +1,345 |
+| StartSurplus | 10 | 260,272 | 2,082,176 | 258,912 | +1,360 |
+| TakeSurplus (partial) | 11 | 244,770 | 1,958,160 | 244,694 | +76 |
+| TakeSurplus (final) | 11 | 246,999 | 1,975,992 | 246,923 | +76 |
+| CloseSurplus | 11 | 235,901 | 1,887,208 | 235,794 | +107 |
+| StartDebt | 7 | 223,284 | 1,786,272 | 221,946 | +1,338 |
+| TakeDebt | 11 | 274,642 | 2,197,136 | 274,546 | +96 |
+| CloseDebt | 5 | 113,205 | 905,640 | 113,130 | +75 |
+| CheckSolvency (Healthy, burns the buffer) | 9 | 223,526 | 1,788,208 | 221,888 | +1,638 |
+| CheckSolvency (Freeze) | 8 | 243,259 | 1,946,072 | 241,523 | +1,736 |
+
+Tier 2, `RiskArgs::recommended()` (grace and the health cap on, no chunk size), ring full:
+
+| Instruction | Executions | Cycles (2026-11-24) | Fee at base fee 8 | Before | Delta | Budget |
+|---|---|---|---|---|---|---|
+| Liquidate | 29 | 926,673 | 7,413,384 | 909,608 | +17,065 | <= 1,000,000 |
+| Bid (partial) | 15 | 446,164 | 3,569,312 | 440,420 | +5,744 | <= 520,000 |
+| Bid (final) | 21 | 626,451 | 5,011,608 | 619,344 | +7,107 | <= 720,000 |
+| ObserveFeed | 7 | 196,614 | 1,572,912 | 190,322 | +6,292 | gas cap |
+| SetCollateral | 11 | 383,290 | 3,066,320 | 374,644 | +8,646 | gas cap |
+| SetPauseLevel | 12 | 384,087 | 3,072,696 | 375,448 | +8,639 | <= 400,000 (R9-10) |
+
+At a price of 2,000,000:
+
+| Instruction | Executions | Cycles (2026-11-24) | Fee at base fee 8 | Before | Delta | Budget |
+|---|---|---|---|---|---|---|
+| Liquidate | 29 | 933,428 | 7,467,424 | 913,706 | +19,722 | <= 1,000,000 |
+| Bid (partial) | 15 | 449,350 | 3,594,800 | 443,600 | +5,750 | <= 520,000 |
+
+New row, `Liquidate (chunk)` (`liquidate_with_a_binding_chunk_fits_the_budget`): the same position
+and preset with `max_liquidation_debt` 300_000, half the debt, so the chunk binds and the host
+seizes part of the position (the test asserts the auction's `debt_principal` is 300_000):
+
+| Instruction | Executions | Cycles (2026-11-24) | Fee at base fee 8 | Budget |
+|---|---|---|---|---|
+| Liquidate (chunk) | 29 | 927,413 | 7,419,304 | <= 1,000,000 |
+
+- The chunk costs 740 more than the whole `Liquidate` (926,673): fitting the chunk in `on_liq_ctx`
+  and the host's partial seizure add little.
+- **Grace configured, not active:** `Liquidate` 29 executions, 926,582 cycles (fee 7,412,656),
+  was 909,517; the Tier 2 row above is 91 cycles higher, as before.
+- **Ring fill:** a partial bid with `twap_min_obs` 1 costs 428,950 cycles with 1 sample and
+  446,071 with 8, a spread of 17,121 (asserted at most 40,000).
+- `Liquidate` at 2,000,000 costs 6,755 more than at 0.5 (`HIGH_PRICE_EXTRA` 20,000) and a partial
+  `Bid` 3,186 more. The most expensive row, `Liquidate` at a price of 2,000,000, is 9.3 % of the
+  gas cap.

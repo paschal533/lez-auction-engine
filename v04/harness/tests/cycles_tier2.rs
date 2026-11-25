@@ -15,7 +15,7 @@
 //! `Liquidate` is measured a third time with the grace of the full recommended preset configured
 //! but not active (Plan 10), in the gap-free `World::new_tier2_live`, against the same budget.
 
-use engine_core::msg::EngineMsg;
+use engine_core::{msg::EngineMsg, state::AuctionState};
 use harness::{
     World,
     bidding::Bidder,
@@ -66,6 +66,9 @@ const HIGH: Scenario = Scenario {
     funds: 1_000_000,
     bid_in: 5_000,
 };
+/// The chunk size of the `Liquidate (chunk)` row (Plan 11): half of [`BASE`]'s debt, so the
+/// chunk binds and the host seizes part of the position.
+const CHUNK: u128 = 300_000;
 /// [`BASE`]'s target: the debt plus the 10 % penalty.
 const TARGET: u128 = 660_000;
 /// The oracle price of [`BASE`], = R.
@@ -352,4 +355,35 @@ fn liquidate_with_grace_configured_but_inactive_fits_the_budget() {
         &rows,
         &[("Liquidate (grace configured, inactive)", LIQUIDATE_BUDGET)],
     );
+}
+
+/// `Liquidate` of a position twice the chunk size under the recommended preset (health cap on)
+/// with `max_liquidation_debt` binding, on a full ring: the host seizes part of the position, so
+/// the row covers the chunk fit in `on_liq_ctx` and the partial seizure. Fits the `Liquidate`
+/// budget.
+#[test]
+fn liquidate_with_a_binding_chunk_fits_the_budget() {
+    let risk = RiskArgs {
+        max_liquidation_debt: CHUNK,
+        ..RiskArgs::recommended()
+    };
+    let (mut w, position) = warmed(BASE, risk, full_ring());
+    assert_eq!(w.collateral_state().ext.risk.max_liquidation_debt, CHUNK);
+
+    let rows = [measured(
+        "Liquidate (chunk)",
+        LIQUIDATE_EXECUTIONS,
+        liquidate_cycles(&w, position),
+    )];
+    let markdown = table(&rows);
+    println!("{markdown}");
+    write_table("cycles-v04-tier2-chunk.md", &markdown);
+    w.liquidate(position, 0).expect("the keeper liquidates");
+    let auction = w
+        .chain
+        .raw_state(w.auction(position, 0))
+        .and_then(|bytes| AuctionState::decode(&bytes))
+        .expect("an auction state");
+    assert_eq!(auction.debt_principal, CHUNK, "the chunk binds");
+    assert_budgets(&rows, &[("Liquidate (chunk)", LIQUIDATE_BUDGET)]);
 }

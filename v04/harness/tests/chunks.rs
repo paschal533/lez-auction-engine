@@ -143,10 +143,15 @@ fn chunk_fits_the_free_room() {
     invariants::check(&w);
     let second = auction(&w, position, 1);
     assert_eq!(second.debt_principal, 136_363);
-    assert!(second.amount_to_raise <= 700_000 - first.reserved_amount);
+    // ceil(136_363 * 1.1) = 150_000: the second target fills the room exactly.
+    assert_eq!(second.amount_to_raise, 150_000);
     assert_eq!(
-        position_state(&w, position).normalized_debt,
-        DEBT - 500_000 - 136_363
+        700_000_u128.checked_sub(first.reserved_amount),
+        Some(150_000)
+    );
+    assert_eq!(
+        DEBT.checked_sub(500_000 + 136_363),
+        Some(position_state(&w, position).normalized_debt)
     );
 }
 
@@ -200,6 +205,19 @@ fn split_liquidation_neutrality() {
         sold.abs_diff(whole_sold) <= u128::from(count),
         "chunks sold {sold}, whole sold {whole_sold}"
     );
+
+    // The keeper reward is paid per chunk (ADR-078, owner decision D6), not per position. Each
+    // auction here pays `min(tip 5 + 10 bps of its debt, reward_cap 50, its penalty)` = 50 coin
+    // (405, 405 and 205 before the cap), at the published price
+    // `floor(1_000_000 * 0.75 RAY / 1_100_000)` = 0.6818 RAY: `floor(50 * 0.6818)` = 34 collateral.
+    // Three chunks pay 3 * 34 = 102, the whole liquidation 34.
+    let reward = |w: &World| w.collateral_balance(w.keeper);
+    assert_eq!(reward(&whole), 34);
+    assert_eq!(reward(&chunked), 102);
+    assert_eq!(
+        Some(reward(&chunked)),
+        reward(&whole).checked_mul(u128::from(count))
+    );
 }
 
 #[test]
@@ -218,7 +236,10 @@ fn capacity_refusal_moves_nothing() {
     );
     assert_eq!(snapshot(&w, position), before);
     assert_eq!(record_count(&w, position), Some(1));
-    assert_eq!(position_state(&w, position).normalized_debt, DEBT - 500_000);
+    assert_eq!(
+        Some(position_state(&w, position).normalized_debt),
+        DEBT.checked_sub(500_000)
+    );
     invariants::check(&w);
 }
 

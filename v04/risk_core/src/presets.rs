@@ -1,5 +1,6 @@
-//! The two named `RiskArgs` presets (ADR-082, Plan 9 ruling R9-1). Behind the `presets` feature,
-//! which only the SDK and the harness enable: on-chain code carries no production values (F8).
+//! The `RiskArgs`/`EngineExtArgs` presets and the stairstep schedule preset (ADR-082, Plan 9
+//! ruling R9-1; ADR-079). Behind the `presets` feature, which only the SDK and the harness
+//! enable: on-chain code carries no production values (F8).
 
 use alloc::vec::Vec;
 
@@ -121,10 +122,11 @@ impl RiskArgs {
     }
 
     /// The production proposal (`f8-parameters.md`): a 30 min TWAP of 5 min samples, at least 3
-    /// of them, a ±20 % spot-vs-TWAP band, and stale bids for up to 1 h after the newest sample, a 30 min grace after an outage of at least 10
-    /// min. The pin bounds are off: they belong to the feed (`OracleBounds` in the SDK). The health cap
-    /// is on (slope 10_000, floor 500); chunking is off because the chunk size depends on the type
-    /// (the SDK's `recommended_risk_for` fills it).
+    /// of them, a ±20 % spot-vs-TWAP band, and stale bids for up to 1 h after the newest sample,
+    /// a 30 min grace after an outage of at least 10 min. The pin bounds are off: they belong to
+    /// the feed (`OracleBounds` in the SDK). The health cap is on (slope 10_000, floor 500);
+    /// chunking is off because the chunk size depends on the type (the SDK's
+    /// `recommended_risk_for` fills it).
     #[must_use]
     pub const fn recommended() -> Self {
         Self {
@@ -210,6 +212,16 @@ mod tests {
         assert_eq!(
             stairstep(200, 250, 4, 1),
             Err(ConfigError::TimeNotIncreasing)
+        );
+        assert_eq!(
+            stairstep(200, 250, 2, 0),
+            Err(ConfigError::TimeNotIncreasing),
+            "a zero step has no riser"
+        );
+        assert_eq!(
+            stairstep(200, 250, 4, u64::MAX),
+            Err(ConfigError::TimeNotIncreasing),
+            "an overflowing step"
         );
         assert_eq!(
             stairstep(200, 1_000, 4, 60_000),

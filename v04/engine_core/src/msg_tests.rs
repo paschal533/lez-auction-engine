@@ -493,6 +493,40 @@ fn set_collateral_and_bid_ctx_carry_the_appended_fields() {
 }
 
 #[test]
+fn min_cr_ray_is_the_last_field_of_liq_ctx_and_open() {
+    use crate::state::fixtures::{actor, coll};
+    let min_cr_ray = 0x0102_0304_0506_0708_090a_0b0c_0d0e_0f10_u128;
+    let liq_ctx = EngineMsg::LiqCtx {
+        position: id(1),
+        nonce: 2,
+        keeper: id(3),
+        now_ms: 4,
+        price_ray: 5,
+        collateral: Box::new(coll()),
+        min_cr_ray,
+    };
+    let open = EngineMsg::Open {
+        position: id(1),
+        nonce: 2,
+        keeper: id(3),
+        host: actor(4, 5),
+        token: id(6),
+        stable_def: id(7),
+        now_ms: 8,
+        price_ray: 9,
+        collateral: Box::new(coll()),
+        global_cap: 10,
+        global_reserved: 11,
+        min_cr_ray,
+    };
+    for msg in [liq_ctx, open] {
+        let bytes = borsh::to_vec(&msg).expect("encodes");
+        assert!(bytes.ends_with(&min_cr_ray.to_le_bytes()), "{msg:?}");
+        assert_eq!(EngineMsg::try_from_slice(&bytes).expect("decodes"), msg);
+    }
+}
+
+#[test]
 fn init_and_set_engine_params_carry_the_ext() {
     let ext = EngineExtArgs {
         ref_clamp_bps: 1_500,

@@ -110,7 +110,18 @@ fn the_stale_cap_uses_the_capped_schedule() {
     };
     assert!(risk.d4_on());
     let (_, stale) = opened_schedule(risk);
-    let capped = crate::state::schedule_from_recs(&opened_schedule(risk).0).expect("valid");
+    // Hand-built, not read back from the auction: the standard schedule capped at 500 bps.
+    let capped = Schedule::new(&[
+        SchedulePoint {
+            elapsed_ms: 0,
+            discount_bps: 200,
+        },
+        SchedulePoint {
+            elapsed_ms: 2_700_000,
+            discount_bps: 500,
+        },
+    ])
+    .expect("valid");
     assert_eq!(stale, stale_cap(RAY / 2, &capped).expect("fits"));
     assert_ne!(
         stale,

@@ -94,7 +94,10 @@ fn capped_auction_still_clears_at_the_floor() {
     let clock = w.collateral_state().pause_clock();
     let elapsed = clock.effective_elapsed(a.start_ms, a.type_paused_total_at_start, w.now_ms);
     let at_floor = a.to_core().expect("core").schedule.discount_ray(elapsed);
-    assert_eq!(at_floor, u128::from(FLOOR_BPS) * (RAY / 10_000));
+    assert_eq!(
+        Some(at_floor),
+        u128::from(FLOOR_BPS).checked_mul(RAY / 10_000)
+    );
 
     let before = w.collateral_balance(bidder.account);
     w.bid(&bidder, position, 0, (TARGET, 0))
@@ -135,11 +138,11 @@ fn chunk_risk(chunk: u128, floor_bps: u16) -> RiskArgs {
     }
 }
 
-/// A chunking world with a position 16 bps under water at 0.5 RAY.
-fn chunked() -> (World, AccountId) {
+/// A chunking world with a position of `collateral` and [`CHUNK_DEBT`] at 0.5 RAY.
+fn chunked(collateral: u128) -> (World, AccountId) {
     let mut w = World::new_tier2(chunk_risk(CHUNK, FLOOR_BPS));
     w.set_now_ms(T);
-    let position = w.open_unsafe_position(CHUNK_COLLATERAL, CHUNK_DEBT);
+    let position = w.open_unsafe_position(collateral, CHUNK_DEBT);
     w.set_price(P);
     (w, position)
 }
@@ -152,22 +155,29 @@ fn remaining_debt(w: &World, position: AccountId) -> u128 {
         .expect("a position")
 }
 
+/// A position well under water: value 2_200_000 coin against 2_400_000 required, so it is
+/// 833 bps under (floor(200_000 * 10_000 / 2_400_000)) and the cap is
+/// `min(1_000, max(500, 200, 833))` = 833. A chunk of a third of the debt carries a third of the
+/// collateral, so its own health is the position's. A regression that fed the whole position's
+/// collateral with the chunk's debt would see a healthy chunk (the floor, 500), and the chunk's
+/// collateral with the whole debt would see 1_000.
 #[test]
 fn a_chunk_has_the_health_of_its_position() {
-    let (mut w, position) = chunked();
+    let (mut w, position) = chunked(1_100_000);
     w.liquidate(position, 0).expect("the first chunk");
     w.liquidate(position, 1).expect("the second chunk");
     invariants::check(&w);
     let (first, second) = (auction(&w, position, 0), auction(&w, position, 1));
     assert_eq!(first.debt_principal, CHUNK);
     assert_eq!(second.debt_principal, CHUNK);
-    assert_eq!(last_discount(&first), Some(FLOOR_BPS));
+    assert_eq!(last_discount(&first), Some(833));
+    assert_eq!(last_discount(&second), Some(833));
     assert_eq!(first.schedule, second.schedule);
 }
 
 #[test]
 fn a_setting_change_between_chunks_binds_only_the_next_chunk() {
-    let (mut w, position) = chunked();
+    let (mut w, position) = chunked(CHUNK_COLLATERAL);
     w.liquidate(position, 0).expect("the first chunk");
     let first = auction(&w, position, 0);
     assert_eq!(last_discount(&first), Some(FLOOR_BPS));
@@ -186,5 +196,10 @@ fn a_setting_change_between_chunks_binds_only_the_next_chunk() {
     assert_eq!(second.debt_principal, 300_000, "sized by the new chunk");
     assert_eq!(last_discount(&second), Some(800), "capped by the new floor");
     assert_eq!(auction(&w, position, 0), first);
-    assert_eq!(remaining_debt(&w, position), CHUNK_DEBT - CHUNK - 300_000);
+    assert_eq!(
+        CHUNK
+            .checked_add(300_000)
+            .and_then(|s| CHUNK_DEBT.checked_sub(s)),
+        Some(remaining_debt(&w, position))
+    );
 }

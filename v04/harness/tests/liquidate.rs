@@ -149,7 +149,7 @@ fn liquidate_safe_position_reverts() {
     // larger one: 4 x the collateral at price 1 is a ratio of 3.33, above the host's 200 %.
     let mut w = World::new();
     w.set_now_ms(T);
-    let safe_collateral = COLLATERAL * 4;
+    let safe_collateral = COLLATERAL.checked_mul(4).expect("collateral fits");
     let (key, account, position) = w.open_position("owner-safe", safe_collateral, DEBT);
     w.owners.push(Owner {
         key,

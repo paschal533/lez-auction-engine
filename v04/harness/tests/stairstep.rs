@@ -4,13 +4,15 @@
 //!
 //! Numbers: the Tier 2 world (R = 0.5 RAY, host ratio 200 %) with the oracle at 0.5 RAY and the
 //! type's schedule set to `stairstep_private()` (2 % rising 2.5 points every 30 min), 500_000
-//! collateral and 600_000 debt, liquidated whole; the quote is that of a 100_000 coin bid.
+//! collateral and 600_000 debt, liquidated whole; the quote is that of a 100_000 coin bid. The
+//! recommended preset's health cap is on but clips nothing: the position is 1_666 bps under, so
+//! the cap is the stairstep's own last point (950), and the stored schedule is the preset's.
 
 use auction_engine_params::args::CollateralArgs;
 use engine_core::{
     bid::{BidQuote, quote},
     check::MAX_SLACK_MS,
-    state::AuctionState,
+    state::{AuctionState, recs_from_schedule},
 };
 use harness::{
     World,
@@ -104,15 +106,17 @@ fn stairstep_auction_quote_survives_a_proving_window() {
     )
     .expect("decodes");
     assert_eq!(
-        a.schedule.len(),
-        stairstep_private().points().len(),
-        "the auction carries the stairstep"
+        a.schedule,
+        recs_from_schedule(&stairstep_private()),
+        "the auction carries the stairstep, uncapped"
     );
 
     let first = a.start_ms.checked_add(FIRST_QUOTE_MS).expect("time fits");
-    let after_proving = first
-        .checked_add(PRIVATE_BID_PROVE_MS * 3 / 2)
-        .expect("time fits");
+    let proving_window = PRIVATE_BID_PROVE_MS
+        .checked_mul(3)
+        .and_then(|t| t.checked_div(2))
+        .expect("the window fits");
+    let after_proving = first.checked_add(proving_window).expect("time fits");
     let next_step = a.start_ms.checked_add(STEP_MS).expect("time fits");
     assert!(after_proving < next_step, "the window ends inside the step");
 

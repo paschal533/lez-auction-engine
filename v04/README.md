@@ -159,6 +159,27 @@ stays under 3 % of the cap.
   holding's account is absent, with its `Pda` evidence), one surplus auction and `check_solvency` on the
   standalone sequencer (recorded run below).
 
+## What Plan 11 adds
+
+- **A health-aware discount cap** (ADR-077). At `Seized` the engine caps the auction's schedule by how far
+  below the host's minimum ratio the seized part is, so a barely unsafe owner is sold at no more than
+  `health_floor_bps` and a deeply under-water one keeps the full schedule. Computed once and written into the
+  auction: a later `SetCollateral` does not change a live auction. Its pure rule is `risk_core::health`; the
+  Kani harness for it (`health_cap_within_floor_and_schedule`) is written but has not been compiled or run
+  (Kani is not installed), so the bounds property is checked by its proptest twin only.
+- **Chunked liquidation and host interface v3** (ADR-078). With `max_liquidation_debt > 0` an oversized
+  position is liquidated in room-fitted chunks under increasing nonces; `LiquidatePosition` carries `max_debt`
+  and `min_remainder` (`max_debt = u128::MAX` is v2). The mock host's price convention is corrected to
+  collateral per coin, and the harness's host ratio is now 200 % (`MIN_CR_RAY = 2 * RAY`).
+- **A stairstep schedule preset for private bidding** (ADR-079): `risk_core::presets::stairstep_private()`.
+- **Migration.** Local 0.4 state does not decode after Plan 11: `RiskArgs` and the messages and states listed
+  in `docs/v04-port-design.md` §3 gained appended fields. In particular an observation in flight
+  (`PendingObserve`) from before the change does not decode. Recreate local state; tags are unchanged.
+- **Evidence scope.** The `tier2` stage of `scripts/e2e.sh` printed `health_cap ok: 500` and
+  `chunks ok: nonces 0,1` when run locally on 2026-11-24. There is no hosted CI run for Plan 11 yet, and the
+  workspace test run for Plan 11 has not been recorded yet. Cycles are re-measured in `CYCLES.md` ("Plan 11
+  re-measure"); every budget holds.
+
 ## Deferred
 
 - **The IDL.** The hand-kept IDL with a drift test waits for SPEL on 0.4: a drift test over 47 borsh variants

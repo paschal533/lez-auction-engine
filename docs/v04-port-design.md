@@ -157,7 +157,9 @@ ring (`CollateralState::for_quote`). Indices 49 and 50 are reserved for Plan 12.
 the v04-only crate `v04/risk_core` (`no_std` outside its tests; it depends on `auction_core` and,
 behind a feature, `borsh`), so the frozen v0.2.4 sources are untouched (ADR-069).
 
-Migration note: Borsh does not decode a pre-Plan-9 encoding, nor a Plan 9 encoding after Plan 10, into the new layout. No 0.4 state exists outside
+Plan 11 appended `min_cr_ray` (`PendingObserve`, `QuoteCtx`, and `EngineMsg::LiqCtx` / `Open`), three fields of `RiskArgs` (`health_slope_bps`, `health_floor_bps`, `max_liquidation_debt`) and, on the host, `max_debt` and `min_remainder` (`LiquidatePosition`, `PendingLiquidation`, `SeizeOrder`) (ADR-077, ADR-078).
+
+Migration note: Borsh does not decode a pre-Plan-9 encoding, nor a Plan 9 encoding after Plan 10, nor a Plan 10 encoding after Plan 11 (in particular an observation in flight, `PendingObserve`), into the new layout. No 0.4 state exists outside
 local runs, so: **recreate local state; tags unchanged.**
 
 ## 4. Instruction-by-instruction mapping
@@ -321,7 +323,7 @@ pins both the program and the configuration (ADR-027) with no PDA grant. Consequ
 | Message | Sent by | Host does | Host sends |
 |---|---|---|---|
 | `SetLiquidationEngine { engine_actor }` | host admin, root | stores the binding | nothing |
-| `LiquidatePosition { position, custody: AccountId, reply_to: Actor }` | `(K, E)` | Variant C; reads its own market oracle and checks the position is unsafe at the minimum ratio; seizes the **whole** position (ADR-012). No oracle field: the engine's Observe already checked that the host's oracle is the config's (ADR-028), that its `collateral_def` is the type's (ruling R-F2) and that the feed is fresh | token Transfer of the whole vault balance to `custody` (vault PDA seed), then `Seized { position, owner, collateral, normalized_debt, nominal_debt }` → `reply_to` |
+| `LiquidatePosition { position, custody: AccountId, reply_to: Actor, max_debt: u128, min_remainder: u128 }` | `(K, E)` | Variant C; reads its own market oracle and checks the position is unsafe at the minimum ratio, the oracle price read as collateral per coin (`collateral · RAY² < debt · min_cr · price`, exact); seizes the whole position, or since Plan 11 (host interface v3, ADR-078) at most `max_debt` of the debt with the proportional collateral when the remainder is at least `min_remainder` (`max_debt = u128::MAX` is v2, `0` is refused). No oracle field: the engine's Observe already checked that the host's oracle is the config's (ADR-028), that its `collateral_def` is the type's (ruling R-F2) and that the feed is fresh | token Transfer of the whole vault balance to `custody` (vault PDA seed), then `Seized { position, owner, collateral, normalized_debt, nominal_debt }` → `reply_to` |
 | `EngineFreezeNewDebt` | `(K, E)` | Variant C; sets `is_frozen` (idempotent) | nothing |
 
 The engine's `A` accepts `Seized` only from the host actor it recorded in `Open`, and only in phase

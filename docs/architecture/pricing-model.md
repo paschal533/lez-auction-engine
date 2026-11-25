@@ -4,8 +4,8 @@ How the engine prices a collateral auction, what happens when the price feed goe
 oracle-extractable value can leak, and what a liquidation costs on LEZ 0.4. Decision record:
 ADR-005 (band-clamped price), ADR-012 (no restart, no expiry), ADR-067 (live pricing, bounded
 stale-feed bids), and for the v04 engine ADR-070 (TWAP), ADR-071 (confidence edge), ADR-072
-(bid anchor and deviation breaker), ADR-073 (pause levels) and ADR-074 (D4 as built) in
-`docs/design-log.md`.
+(bid anchor and deviation breaker), ADR-073 (pause levels), ADR-074 (D4 as built), ADR-077 (health cap),
+ADR-078 (chunked liquidation) and ADR-079 (stairstep preset) in `docs/design-log.md`.
 
 ## 1. Live price on every bid
 
@@ -64,6 +64,44 @@ lagging below spot) bids still follow the market. At confidence 0, as the legacy
 `bid_pricing_anchors_once_warm_and_skips_the_breaker` (`v04/engine_core/src/gate.rs`);
 `deviation_matches_the_exact_rule`, `live_bid_is_capped_at_the_floored_anchor`
 (`v04/risk_core/src/price.rs`).
+
+**The discount cap by health (ADR-077).** The discount does not depend on who is liquidated, so
+without a cap a barely unsafe owner would be sold at the same schedule as one far under water. At
+`Seized` the engine measures how far below the host's minimum ratio the seized part is at the
+liquidation price, `under = floor((required − value) · 10_000 / required)` bps with `value =
+floor(C · RAY / P)` and `required = ceil(D · min_cr / RAY)` (0 when `value >= required`), and caps
+the auction's schedule at `min(sched_max, max(health_floor_bps, sched_first, under ·
+health_slope_bps / 10_000))`. The capped schedule is written into the auction once; a later
+`SetCollateral` does not change a live auction, and between two chunks of one position a change
+binds only the next chunk. `quote_bid` and every bid are untouched, so a bid costs no more. In the
+standard scenario (price 0.5, host ratio 200 %, debt 600_000, schedule 2 % to 10 %, recommended
+slope 10_000 and floor 500): 599_000 collateral is 16 bps under and is capped at 5 %; 500_000 is
+1_666 under and keeps the full 10 %; 100_000 is 8_333 under and keeps it too. The floor is what keeps
+the lot attractive: there is no expiry (ADR-012), so a cap below what the market pays could leave it
+reserved for ever, and `health_floor_bps` (500) exceeds the 2 % start of `rai_default`. Overflow or
+a zero divisor never refuses a liquidation: it saturates to 0 (healthiest case) or 10_000 (deepest).
+The cap is checked by a proptest; its Kani harness is written but has not been run, so the property
+is not claimed as proven. Tests: `barely_unsafe_owner_capped_at_the_floor`,
+`deep_underwater_keeps_the_full_schedule`, `cap_never_below_the_start_discount`,
+`extreme_inputs_saturate_and_never_refuse` (`v04/risk_core/src/health.rs`);
+`health_cap_is_snapshotted_at_seize`, `capped_auction_still_clears_at_the_floor`,
+`a_setting_change_between_chunks_binds_only_the_next_chunk` (`v04/harness/tests/health_cap.rs`).
+
+**Chunks (ADR-078).** With `max_liquidation_debt > 0` an oversized position is seized in pieces of
+at most that debt, each shrunk to the room the debt caps still have (`chunk_limit`), and the rest is
+liquidated again under the next nonce. Each chunk is capped by its own reported amounts, which have
+the position's ratio up to rounding.
+
+**Stairstep for private bidding (ADR-079).** A bidder that proves its bid privately needs the
+quote to stay put while it proves. The recommended schedule for such deployments is
+`stairstep_private()` = `stairstep(200, 250, 4, 1_800_000)`: a 200 bps start, a 250 bps rise, 4
+levels, 1_800_000 ms steps and 1 ms risers (2 % to 9.5 %). A step must exceed 1.5 times the
+measured proving time of a non-final bid, `PRIVATE_BID_PROVE_MS` = 938_200, plus the clock slack:
+1_800_000 > 938_200 · 3/2 + 300_000 = 1_707_300. The price of the stairs is lumpy discounts: sales
+cluster just after each riser. With the health cap on, its upper steps are flattened for a barely
+unsafe owner. Tests: `stairstep_is_a_valid_schedule`, `stairstep_quote_constant_within_a_step`
+(`v04/risk_core/src/presets.rs`), `stairstep_step_exceeds_measured_private_proving_time`,
+`stairstep_auction_quote_survives_a_proving_window` (`v04/harness/tests/stairstep.rs`).
 
 **Why there is no `redo`, `cusp` or `tail`.** Maker's Clipper sets a starting price
 `top = feed x buf` at `kick` and lets it decay along an Abacus curve. The decay knows nothing
@@ -153,7 +191,7 @@ stale_cap_ray = floor(P_liq * RAY / (RAY - d_max_eff))
 ```
 
 with `P_liq` the liquidation price and `d_max_eff` the last point of the auction's snapshotted
-schedule (`Schedule::max_discount_ray`; the health cap of E4 that would lower it is not built). A
+schedule (`Schedule::max_discount_ray`; since Plan 11 the health cap of §1 can lower it, and the floor then uses the capped last point). A
 fallback bid pays at
 
 ```

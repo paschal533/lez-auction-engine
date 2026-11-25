@@ -1973,7 +1973,7 @@ ADR-067 decided D4: while a type's feed is stale or invalid, bids continue at th
 Floor (B), clamped rather than refused; discount (B) (spec §3.2.3-§3.2.4; `v04/risk_core/src/stale.rs`, `v04/engine_core/src/gate.rs`, `bid.rs`, `liquidation.rs`).
 - **Conditions**: a bid whose reading fails `validate_feed_ext` proceeds only if (1) the pause gate lets it through (effective level <= 2; at level 3 it is `BidsPaused` or, under `admin_paused`, `Paused`, first); (2) D4 is on, `stale_bid_max_age_ms > 0` and `twap_window_ms > 0` (`RiskArgs::d4_on`); (3) the TWAP is available with `twap_min_obs` samples, else `TwapUnavailable` (6070); (4) `now − newest.ts <= stale_bid_max_age_ms`, else `LastGoodTwapTooOld` (6077). With D4 off it fails with the feed's own code, as before.
 - **Price**: `P_fb = band(edge(T_lg))` at the ring's `last_conf_bps`, with the redemption price read in the same observation.
-- **Floor**: at `Seized` the auction stores `stale_cap_ray = floor(P_liq · RAY / (RAY − d_max_eff))`, with `P_liq` the liquidation price and `d_max_eff` the last point of the auction's snapshotted schedule (the E4 health cap that would lower it is not built). A fallback bid pays at `P_used = min(P_fb, floor(stale_cap_ray · (RAY − d) / RAY))`. So during a stale feed the auction never sells collateral for less coin per unit than `(1 − d_max_eff) / P_liq`, the worst price its own schedule reaches at its opening price. The bid is clamped, not refused; `min_collateral_out` protects the bidder. Live bids ignore the floor (ADR-067).
+- **Floor**: at `Seized` the auction stores `stale_cap_ray = floor(P_liq · RAY / (RAY − d_max_eff))`, with `P_liq` the liquidation price and `d_max_eff` the last point of the auction's snapshotted schedule (since Plan 11 the E4 health cap can lower it, ADR-077: the floor then uses the capped last point). A fallback bid pays at `P_used = min(P_fb, floor(stale_cap_ray · (RAY − d) / RAY))`. So during a stale feed the auction never sells collateral for less coin per unit than `(1 − d_max_eff) / P_liq`, the worst price its own schedule reaches at its opening price. The bid is clamped, not refused; `min_collateral_out` protects the bidder. Live bids ignore the floor (ADR-067).
 - **Frozen discount**: the collateral actor sends `BidCtx { fallback: true, paused_since_ms, .. }` with the open pause of the invalid feed, and `bid::quote` builds its `PauseClock` from it, so the discount stops at the outage's onset. Live bids pass `None`, so their result is unchanged.
 - **Only while D4 is on**: the cap is computed only when `d4_on()`; otherwise it is 0, the legacy value, so legacy auctions are unchanged (Plan 9 pre-flight ruling). A fallback bid on an auction opened while D4 was off finds a cap of 0, and `engine_core::bid` refuses it explicitly with `PriceFeedStale` (6021), rather than relying on `auction_core`'s zero-price guard, which documents itself as unreachable (Task 9 review).
 - **Reachability (ruling R9-3)**: with D4 on, `stale_bid_max_age_ms > max_oracle_age_ms` and `twap_window_ms > max_oracle_age_ms + (twap_min_obs − 2) · twap_min_spacing_ms`. On a stale feed the TWAP anchor freezes at `newest.ts + max_oracle_age_ms` and the `k`-th newest sample is at most `newest.ts − (k − 1) · spacing`, so a shorter window can never hold `twap_min_obs` samples and condition 3 would always fail. For the same reason the e2e `tier2` stage uses a 300 s window, not spec §5's first 60 s (a recorded spec deviation, R9-13).
@@ -2091,6 +2091,7 @@ F8 requires that parameters are set at instance initialisation, with no hardcode
   - R10-7: `RiskArgs` grows by `sanity_lo_bps, sanity_hi_bps, feed_min_raw, feed_max_raw, grace_ms, grace_min_gap_ms`, and `validate` takes `(max_oracle_age_ms, band_lo_bps, band_hi_bps)`; the per-type sanity window must contain the type's band. Legacy `5_000, 20_000, 0, u128::MAX, 0, 0`; recommended the same with grace `1_800_000` / `600_000`.
   - R10-8: `recommended()` stays argument-free with the pin bounds off; the SDK adds `OracleBounds { Undeclared, Declared { min_raw, max_raw } }` and `recommended_risk(bounds)`. `RiskArgs::recommended()` stays public, so the type makes a caller of `recommended_risk` state the bounds but does not stop a caller who uses `recommended()` directly.
   - Wire and state: `Init` (0) and `SetEngineParams` (20) gain `ext: Box<EngineExtArgs>` at their end; no new variant. Local 0.4 state does not decode after Plan 10; recreate it; tags unchanged.
+  - Plan 11 (R11-5): `RiskArgs` grows by `health_slope_bps, health_floor_bps, max_liquidation_debt` (ADR-077, ADR-078); `validate` takes `(max_oracle_age_ms, band_lo_bps, band_hi_bps, debt_floor)`. Legacy `0, 0, 0`; recommended `10_000, 500, 0`, the chunk size filled by the SDK's `recommended_risk_for` (R11-7). Local 0.4 state does not decode after Plan 11; recreate it; tags unchanged.
 
 **Trade-offs**
 - Every `SetCollateral` must carry all five values; the SDK presets make that one call.
@@ -2104,5 +2105,112 @@ F8 requires that parameters are set at instance initialisation, with no hardcode
 
 **Status**
 Built (Plan 9: `RiskArgs` and the presets; Plan 10: `EngineExtArgs`, the per-type sanity window and pin bounds, the SDK's `OracleBounds`). No F8 gap is left on v04; the frozen v0.2.4 engine keeps its five fixed values (ADR-069).
+
+---
+
+## ADR-077: The Health-Aware Discount Cap Is Computed Once at `Seized` and Written Into the Auction's Schedule
+
+**Context**
+A schedule that starts at 2 % and rises to its maximum sells collateral at the same discount to every owner, however far under water. Spec §3.4 (E4, F2) asks that a barely unsafe owner is not sold at the deepest discount, while a deeply under-water position keeps the full schedule so it still clears (Euler's reverse Dutch auction, Kamino's solvency cap). The engine already stores the schedule in the auction when it opens, so a per-bid rule would add cost to every `Bid` for a value that never changes.
+
+**Options**
+- (A) No cap: every auction runs the type's whole schedule.
+- (B) Recompute the cap on every bid from the position's current health.
+- (C) Compute it once at `Seized`, from the position's health at the liquidation price, and write it into the auction's stored schedule; keep a floor so the cap cannot strand a lot.
+
+**Decision**
+(C) (spec §3.4; Plan 11 rulings R11-5, R11-6; `v04/risk_core/src/health.rs`, `v04/engine_core/src/liquidation.rs`).
+- **The rule.** With `P` the liquidation price (collateral per coin, ADR-071), `min_cr` the host's minimum ratio and `C`, `D` the collateral and nominal debt the host reports: `value = floor(C · RAY / P)`, `required = ceil(D · min_cr / RAY)`, `under = floor((required − value) · 10_000 / required)` bps (0 when `value >= required`), `d_cap = min(sched_max, max(health_floor_bps, sched_first, floor(under · health_slope_bps / 10_000)))`. Every schedule point becomes `min(discount, d_cap)`. Value floors and the required value ceils, so health is never overstated and the cap never understated. `health_slope_bps = 0` returns the schedule unchanged (the legacy value; `health_floor_bps` must then be 0).
+- **Where.** `quote_seized` calls `cap_schedule` with the amounts the host reports in `Seized` and the observation's price and `min_cr_ray`. `min_cr_ray` travels from the Observe block (`PendingObserve`) through `LiqCtx` and `Open` to `QuoteCtx`, each field appended last. The capped schedule feeds the quote, the stale-bid floor (ADR-074: `d_max_eff` is now the capped last point), `Auction::open` and the stored snapshot. `quote_bid` and every bid are untouched, so a bid costs nothing more for this rule.
+- **Once, at `Seized`.** The cap is computed one time, from the position's health at the liquidation price, and written into the auction's own schedule. A later `SetCollateral` does not change a live auction. Between two chunks of one position (ADR-078) a setting change binds only the next chunk: the first auction keeps the schedule it opened with, the second is sized and capped by the new values.
+- **Saturation (R11-6).** Overflow or a zero divisor never refuses: a `value` overflow, `P = 0` or `D = 0` give `under = 0`; an overflow of the required value gives `under = 10_000`. Extreme inputs saturate, and the health rule never refuses a `Liquidate`. A capped schedule that failed to validate would be `EngineError::Math`; it is unreachable, because a capped valid schedule is valid.
+- **Liveness.** `d_cap >= sched_first`, so the cap never lowers the first point, and `health_floor_bps` (recommended 500) lifts the top of the schedule above the 2 % start of `rai_default`. There is no expiry (ADR-012), so a cap that left a lot unattractive would hold its reservation for ever; the floor prevents that. In the standard scenario (500_000 collateral, 600_000 debt, price 0.5, ratio 200 %) the position is 1_666 bps under, a barely unsafe one (599_000) is 16 bps under and is sold at no more than the floor, and a deeply under-water one (100_000, 8_333 bps) keeps the full schedule.
+- **Parameters** (`RiskArgs`, `docs/architecture/f8-parameters.md`): `health_slope_bps` 0..=50_000 (legacy 0, recommended 10_000); `health_floor_bps` at most `MAX_DISCOUNT_BPS` (3_000), and 0 when the slope is 0 (legacy 0, recommended 500). Out of bound is `InvalidConfig` (6005); no refusal code was added.
+
+**Trade-offs**
+- The cap is fixed at `Seized`. If the market moves afterwards the auction keeps the cap computed for the price at seizure; only the bid price follows the market (ADR-067).
+- Health is read at the engine's liquidation price (`min(spot, TWAP)` at the confidence edge), which can differ from the price at which the host's own oracle judged the position unsafe.
+- An extreme host ratio or price saturates the cap to its healthiest or deepest case rather than refusing, so a misconfigured host cannot block liquidation through this rule, at the cost of a cap that may not match the true health.
+- `Liquidate` costs more: Tier 2, ring full, 909,608 to 926,673 cycles (+17,065, about 0.17 % of the gas cap) together with the chunk limit of ADR-078; spec §3.4 estimated about 10,000 for this rule alone.
+
+**Evidence**
+- Tests (`v04/risk_core/src/health.rs`): `standard_scenario_under_is_1666`, `barely_unsafe_owner_capped_at_the_floor`, `deep_underwater_keeps_the_full_schedule`, `cap_never_below_the_start_discount`, `safe_at_engine_price_gets_the_floor`, `slope_scales_the_cap`, `slope_zero_is_the_identity`, `extreme_inputs_saturate_and_never_refuse`, `capped_schedule_validates`; the proptest `health_cap_within_floor_and_schedule_prop`.
+- Engine (`v04/engine_core/src/liquidation_health_tests.rs`): `legacy_slope_leaves_the_schedule_untouched`, `the_opened_auction_stores_the_capped_schedule`, `the_stale_cap_uses_the_capped_schedule`. Bounds (`v04/risk_core/src/args_health_tests.rs`): `slope_above_50_000_is_refused`, `floor_above_the_max_discount_is_refused`, `floor_without_slope_is_refused`.
+- Harness (`v04/harness/tests/health_cap.rs`): `health_cap_is_snapshotted_at_seize`, `capped_auction_still_clears_at_the_floor`, `a_chunk_has_the_health_of_its_position`, `a_setting_change_between_chunks_binds_only_the_next_chunk`.
+- **Kani is not evidence here.** The harness `health_cap_within_floor_and_schedule` (`v04/risk_core/src/kani_proofs.rs`) states the same property as the proptest twin (the cap lies between the schedule's first point and its maximum, and is at least `min(max, max(floor, first))`), but it was written and has never been compiled or run: Kani is not installed in the build environment (R11-10). The property is checked by the proptest twin only; it is not proven.
+- e2e: the `tier2` stage of `v04/scripts/e2e.sh` printed `health_cap ok: 500` on a standalone LEZ v0.4.0-rc1 sequencer, run locally on 2026-11-24. No hosted CI run exists for Plan 11 yet, and the workspace test run for Plan 11 has not been recorded yet.
+- Cost: `v04/CYCLES.md`, "Plan 11 re-measure (2026-11-24)".
+
+**Status**
+Accepted (Plan 11, Tasks 3, 5, 6 and 8)
+
+---
+
+## ADR-078: Chunked Liquidation Through Host Interface v3, and the Mock Host's Price Convention Corrected
+
+**Context**
+Two things change in the host interface in one plan, and the first is a fix the rest depends on.
+- **Price convention.** The engine reads the oracle price as collateral per coin (Notation, spec §1) and the v0.2.4 host judges `C >= D · R · ratio` with `R` in collateral per coin. The v04 mock host judged `C · price < min_cr · D`, i.e. it read the same number as coin per collateral. In the harness scenario (price 0.5, ratio 1.5) the mock host called a position unsafe whose collateral ratio in the engine's convention is 1.67. E4 (ADR-077) measures health in the engine's convention, so a host that disagreed would have made every health figure meaningless.
+- **Oversized positions.** Today one auction books the whole position, and the "alone" rule (ADR-012) lets an oversized one take the whole cap. Spec §3.5 (E5, F1) is Maker's `Dog.bark` room fitting: liquidate as much as fits and leave the rest for the next nonce.
+
+**Options**
+- Convention: (A) leave the mock host and adapt the engine's health; (B) fix the mock host's predicate to collateral per coin.
+- Chunking: (A) the engine splits a position by sending several seizures; (B) the host takes a limit with each seizure and seizes at most that much (host interface v3).
+
+**Decision**
+Convention (B), chunking (B) (spec §3.4-§3.5; rulings R11-1 to R11-4; `v04/programs/mock_host_core/src/lib.rs`, `v04/risk_core/src/chunk.rs`, the engine guest's `liquidate.rs`). Both halves are one decision because a host that seizes part of a position has to judge safety the way the engine prices it.
+- **Half 1, the price-convention fix.** The host judges a position unsafe iff `C · RAY² < D · min_cr_ray · P`, with `P` collateral per coin and the accumulator one. Both sides are three-factor products of up to 384 bits, so `is_unsafe` keeps its signature and compares them exactly as three 128-bit limbs (R11-1; spec §3.4 says 256-bit). The harness keeps its prices and raises the host's ratio: `harness::world::MIN_CR_RAY` and `sdk::session::MIN_CR_RAY` become `2 · RAY` (R11-2), so the standard scenario `(500_000, 600_000)` stays unsafe at both prices the tests use and no quoted amount or `CYCLES.md` row moves.
+- **Half 2, host interface v3.** `LiquidatePosition { position, custody, reply_to, max_debt, min_remainder }`, the last two appended; no variant index moves. The host seizes everything when `debt <= max_debt` or `debt − max_debt < min_remainder`; otherwise `debt_part = max_debt` and `coll_part = floor(C · max_debt / D)` (rounding stays with the owner), the position keeps the rest, and `Seized` reports `(coll_part, debt_part)`. The engine already books the reported amounts (ruling R-5e), so the quote is unchanged. A partial seizure whose collateral part floors to 0 seizes the whole position instead, because a chunk with debt and no collateral is a pure shortfall auction (execution-time ruling, Task 2). `max_debt = 0` is refused by the host (`host: BadMaxDebt`); the engine never sends it. **`max_debt = u128::MAX` reproduces v2** (full seizure, as ADR-060).
+- **Room fitting at the config.** `on_liq_ctx` computes the free room (the smaller headroom of the type and global caps), the largest debt whose target `debt · (10_000 + penalty_bps) / 10_000` fits it, and `max_debt = min(max_liquidation_debt, that)`, with `min_remainder = debt_floor` (`risk_core::chunk::chunk_limit`). The rest of the position stays unsafe and is liquidated again under the next nonce (ADR-004). Chunking is on only when `max_liquidation_debt > 0`; with 0 the config sends `u128::MAX` and does no room check, so legacy behaviour is today's (R11-3). When nothing is reserved and the room is below `debt_floor` it also sends `u128::MAX` and the "alone" rule decides (R11-4); a limit below `debt_floor` with something reserved is `CapacityExhausted` (6033) at the config, before the host is asked. `max_liquidation_debt` is 0 or at least `debt_floor`.
+- **SDK.** `recommended_risk_for(bounds, type_cap, penalty_bps, debt_floor)` sets it to `floor(type_cap · 10_000 / (10_000 + penalty_bps) / 2)`, or 0 when that is below `debt_floor` (R11-7).
+
+**Trade-offs**
+- A remainder below `debt_floor` is seized with the chunk, so a dust remainder can push the last chunk over the room; the quote's cap check then refuses it (6033) unless the auction is alone, and nothing moves.
+- The chunk is sized in normalized debt but the cap is checked on the nominal target, which agree only while the accumulator is one (the mock host's assumption).
+- Local 0.4 state does not decode after this plan. `LiqCtx`, `Open`, `QuoteCtx`, `PendingObserve`, the host's `PendingLiquidation` and `SeizeOrder`, and `RiskArgs` (+20 bytes inside `SetCollateral`, `Configure` and the stored collateral state) gained fields, so an encoding written before it does not decode into the new layout. In particular an observation in flight (`PendingObserve`) from before the change does not decode. Recreate local state; tags are unchanged.
+- The upstream host is not changed by this plan. Its port must implement the same two arguments and the corrected convention (`docs/architecture/hooks.md`).
+- Spec §3.4 said to adjust the harness's price; raising the ratio instead (R11-2) is a recorded deviation, as are R11-1, R11-3 and R11-4 (spec as-built notes, §3.4 and §3.5).
+
+**Evidence**
+- Host (`v04/programs/mock_host_core/src/lib.rs`): `unsafe_reads_the_price_as_collateral_per_coin`, `mul3_wide_is_exact`, `mul3_wide_matches_a_schoolbook_reference_including_the_middle_carry`, `partial_seize_is_proportional`, `dust_remainder_seizes_fully`, `the_remainder_at_min_remainder_exactly_stays_partial`, `a_part_with_no_collateral_seizes_fully`, `max_debt_max_reproduces_full_seizure`. Harness (`v04/harness/tests/mock_host.rs`): `a_position_safe_at_collateral_per_coin_is_not_seized`, `a_partial_seizure_leaves_the_rest_of_the_position`, `a_zero_max_debt_is_refused`.
+- Room fitting (`v04/risk_core/src/chunk.rs`): `legacy_is_unlimited`, `the_configured_size_binds`, `the_room_binds`, `the_global_cap_can_bind`, `no_room_for_a_floor_chunk_while_something_is_reserved`, `alone_with_no_room_the_whole_position_goes`, and the proptest `any_unsafe_position_partly_liquidatable_when_room_at_least_chost`. Harness (`v04/harness/tests/chunks.rs`): `oversized_position_is_liquidated_in_chunks`, `chunk_fits_the_free_room`, `chunks_use_increasing_nonces`, `split_liquidation_neutrality`, `capacity_refusal_moves_nothing`, `a_dust_remainder_over_the_room_is_refused_when_not_alone`. Bounds (`v04/risk_core/src/args_health_tests.rs`): `chunk_below_the_debt_floor_is_refused`, `chunk_zero_or_at_the_floor_is_accepted`; `recommended_risk_for_halves_the_room_or_turns_chunking_off` (`v04/sdk/tests/presets.rs`).
+- The existing `liquidate_opens_an_auction_and_pays_the_keeper` keeps passing. `liquidate_safe_position_reverts` keeps its assertions and changed its setup only (Task 1): the position is now its own `(2_000_000, 600_000)` at price `RAY`, because the standard position is unsafe at every price the feed's sanity window allows.
+- e2e: the `tier2` stage printed `chunks ok: nonces 0,1` (two chunks of one position under nonces 0 and 1) on a standalone sequencer, run locally on 2026-11-24. No hosted CI run exists for Plan 11 yet, and the workspace test run for Plan 11 has not been recorded yet.
+- Cost: `Liquidate`, Tier 2 ring full, 926,673 cycles (before 909,608); the chunked row 927,413; live chunk Liquidates 928,134 and 928,826 (`v04/CYCLES.md`). Every budget holds.
+
+**Status**
+Accepted (Plan 11, Tasks 1, 2, 3, 4 and 8)
+
+---
+
+## ADR-079: The Stairstep Schedule Is a Preset Built From 1 ms Risers; the Step Outlasts Private Proving
+
+**Context**
+A bidder on the private path (ADR-034) proves its bid off chain before sending it, and the quote the proof commits to depends on the claimed time. On the shared piecewise-linear schedule the discount moves with every millisecond, so a proof that takes longer than a ramp can be priced differently from what the bidder proved. Spec §3.6 (E6, U6) wants the quote to stay constant while a proof runs. The shared schedule (`auction_core::schedule`) cannot change (ADR-069).
+
+**Options**
+- (A) Leave the schedule linear and tell private bidders to retry.
+- (B) A new on-chain schedule kind with real steps.
+- (C) A stair built inside the existing schedule, with 1 ms risers, as an off-chain preset.
+
+**Decision**
+(C) (spec §3.6; `risk_core::presets::{stairstep, stairstep_private, PRIVATE_BID_PROVE_MS}`, re-exported by the SDK). Nothing on chain changes.
+- `stairstep(start_bps, rise_bps, levels, step_ms)` gives `levels` flat steps, `s_k = start_bps + k · rise_bps`, joined by risers: points `(k · step, s_k)` and `((k + 1) · step − 1, s_k)`, so a step is flat to its last millisecond and the discount rises over 1 ms. At most 4 levels (7 points of the schedule's 8). `levels = 0` is `EmptySchedule`, more than 4 is `TooManyPoints`, a discount past `u16` is `DiscountAboveMax`, a step too short for its riser (or a time past `u64`) is `TimeNotIncreasing`; anything else is `Schedule::new`'s verdict.
+- **The preset** `stairstep_private()` is `stairstep(200, 250, 4, 1_800_000)`: a 200 bps start, a 250 bps rise, 4 levels, 1_800_000 ms (30 min) steps and 1 ms risers: points `(0, 200)`, `(1_799_999, 200)`, `(1_800_000, 450)`, `(3_599_999, 450)`, `(3_600_000, 700)`, `(5_399_999, 700)`, `(5_400_000, 950)`. Within a step a quote at a fixed market price is constant.
+- **The step length is tested against measured proving time.** `PRIVATE_BID_PROVE_MS = 938_200` is the proving time of a non-final bid's three executions (po2 19, `docs/design-log.md:811`); the private path proves the same executions. The step must exceed that time with half again as much for a slower prover, plus the clock slack: `1_800_000 > 938_200 · 3/2 + 300_000 = 1_707_300` (`MAX_SLACK_MS` = 300_000, `engine_core::check`), a margin of 92_700 ms. The constant is re-measured in M4.
+- **Recommendation.** `docs/architecture/pricing-model.md` recommends it for deployments whose bidders prove privately. The health cap (ADR-077) can flatten its upper steps for a barely unsafe owner (a cap of 500 bps leaves 200, 450, 500, 500).
+
+**Trade-offs**
+- The discount rises in lumps of 250 bps at each riser rather than smoothly, so sales cluster at step boundaries.
+- A bid whose claimed time falls in a riser's millisecond is priced at the new step; the preset guarantees that a proof fits the flat part, not that no bid lands on a riser.
+- 938,200 ms is one measurement on one prover. A slower prover, or a change of proving setup, needs the constant and the step re-measured; the test pins the inequality, not the prover.
+- The preset's last point is 9.5 %, below the 30 % maximum; a deployment that wants a deeper tail passes its own arguments to `stairstep`, within the rules above.
+
+**Evidence**
+- Tests (`v04/risk_core/src/presets.rs`): `stairstep_is_a_valid_schedule`, `stairstep_quote_constant_within_a_step`, `the_riser_has_no_interior_millisecond`, `stairstep_refuses_bad_shapes`. Harness (`v04/harness/tests/stairstep.rs`): `stairstep_step_exceeds_measured_private_proving_time` (asserts `PRIVATE_BID_PROVE_MS · 3 / 2 + MAX_SLACK_MS == 1_707_300` and the step above it), `stairstep_auction_quote_survives_a_proving_window` (reads the schedule from a really liquidated auction; the quote after a 1.5 × proving window equals the first quote, and the next step's is larger).
+- No cycle cost: nothing on chain changes.
+
+**Status**
+Accepted (Plan 11, Task 7)
 
 ---

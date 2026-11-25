@@ -180,10 +180,10 @@ the choice (ruling R10-2). `risk_core` cannot name `auction_engine_params`, so i
 
 ### `RiskArgs` (v04, per type, `SetCollateral`)
 
-v04 only (Plan 9; six fields appended in Plan 10). `SetCollateral` carries a `risk: Box<RiskArgs>`
+v04 only (Plan 9; six fields appended in Plan 10, three in Plan 11). `SetCollateral` carries a `risk: Box<RiskArgs>`
 as its last field, and the config relays it to the collateral actor in `Configure`.
-`RiskArgs::validate(max_oracle_age_ms, band_lo_bps, band_hi_bps)` (`v04/risk_core/src/args.rs`)
-checks it against the same message's `max_oracle_age_ms` and band; any failure is `InvalidConfig`
+`RiskArgs::validate(max_oracle_age_ms, band_lo_bps, band_hi_bps, debt_floor)` (`v04/risk_core/src/args.rs`)
+checks it against the same message's `max_oracle_age_ms`, band and `debt_floor`; any failure is `InvalidConfig`
 (6005, `engine_core::ext::validate_risk`). The engine has no defaults: every value arrives in the
 message. Changeable the same way as `CollateralArgs`; a new `SetCollateral` keeps the type's TWAP
 ring, pause level and grace state (`last_good_ts_ms`, `feed_invalid_since_ms`, `grace_until_ms`;
@@ -202,12 +202,39 @@ ring, pause level and grace state (`last_good_ts_ms`, `feed_invalid_since_ms`, `
 | `feed_max_raw` | `u128::MAX` (off) | `u128::MAX` (off); set the same way | `> feed_min_raw` | ADR-075 |
 | `grace_ms` | 0 (grace off) | 1_800_000 (30 min) | `<= GRACE_MAX_MS` (86_400_000) | ADR-075 |
 | `grace_min_gap_ms` | 0 | 600_000 (10 min) | `<= GRACE_MAX_MS`; nonzero when `grace_ms > 0` (else every reading would open a grace) | ADR-075 |
+| `health_slope_bps` | 0 (cap off) | 10_000 (1:1) | `<= HEALTH_SLOPE_MAX_BPS` (50_000) | ADR-077 |
+| `health_floor_bps` | 0 | 500 | `<= MAX_DISCOUNT_BPS` (3_000); 0 when `health_slope_bps` is 0 | ADR-077 |
+| `max_liquidation_debt` | 0 (chunking off) | 0 from `RiskArgs::recommended()`; the SDK's `recommended_risk_for(bounds, type_cap, penalty_bps, debt_floor)` sets `floor(type_cap · 10_000 / (10_000 + penalty_bps) / 2)`, or 0 when that is below `debt_floor` | 0 or `>= debt_floor` | ADR-078 |
 
 Order of the checks: the ranges above field by field, then the R9-3 bounds, then "TWAP off means
-every other field is 0", then the six Plan 10 fields in table order (ruling R10-7); the first failure is returned (`RiskArgsError.field`, not on the wire).
+every other field is 0", then the six Plan 10 fields in table order (ruling R10-7), then the three Plan 11 fields (R11-5: slope, floor, chunk); the first failure is returned (`RiskArgsError.field`, not on the wire).
 With the TWAP off, a nonzero `max_spot_twap_dev_bps` or `stale_bid_max_age_ms` is already refused
 by its own range row, so the "TWAP off" rule decides only `twap_min_spacing_ms` and
 `twap_min_obs`; the wire code is `InvalidConfig` either way.
+
+**Health cap and chunk size (Plan 11, rulings R11-3, R11-5, R11-7).** `health_slope_bps` scales how
+far below the host's minimum ratio the position is (in bps) into the largest discount its auction may
+reach; `health_floor_bps` is the least that cap may be, so a barely unsafe owner is sold at no more
+than the floor while a deeply under-water one keeps the whole schedule (ADR-077). The cap is
+computed once at `Seized` and written into the auction's schedule; a later `SetCollateral` does not
+change a live auction, and between two chunks of one position it binds only the next chunk. A slope
+of 0 turns the cap off, and then the floor must be 0. `max_liquidation_debt` is the largest debt
+one liquidation seizes; the config also shrinks it to the room the debt caps have left, and a
+remainder below `debt_floor` is seized with the chunk (ADR-078). With 0 chunking is off and
+behaviour is as before Plan 11 (R11-3). Out of bound is `InvalidConfig` (6005); no refusal code was
+added. Tests: `slope_above_50_000_is_refused`, `floor_above_the_max_discount_is_refused`,
+`floor_without_slope_is_refused`, `chunk_below_the_debt_floor_is_refused`,
+`chunk_zero_or_at_the_floor_is_accepted`, `legacy_and_recommended_validate`
+(`v04/risk_core/src/args_health_tests.rs`); `set_collateral_refuses_a_chunk_below_the_debt_floor`
+(`v04/harness/tests/risk_args.rs`); `recommended_risk_for_halves_the_room_or_turns_chunking_off`
+(`v04/sdk/tests/presets.rs`).
+
+**Stairstep schedule (ADR-079).** The schedule is a `CollateralArgs` field, not a `RiskArgs` one;
+the SDK offers a preset for it, `risk_core::presets::stairstep_private()` = `stairstep(200, 250, 4,
+1_800_000)`: a 200 bps start, a 250 bps rise, 4 levels, 1_800_000 ms steps and 1 ms risers, for
+deployments whose bidders prove privately. It is an off-chain value like the other presets and is
+checked by `Schedule::new` like any schedule; `PRIVATE_BID_PROVE_MS` (938_200) is its design input,
+not a parameter. See `pricing-model.md` §1.
 
 **The recommended preset needs a short feed max age.** By R9-3 it validates only when the type's
 `max_oracle_age_ms` lies in 300_000..=1_499_999 (spacing `<= max_age`; stale 3_600_000 `> max_age`;
@@ -263,6 +290,7 @@ New v04 constants (`v04/risk_core/src`), outside the table above:
 | `TWAP_MIN_OBS_MAX` | 8 | `args.rs` | init parameter bound |
 | `DEV_MIN_BPS`, `DEV_MAX_BPS` | 100, 5_000 | `args.rs` | init parameter bound |
 | `GRACE_MAX_MS` | 86_400_000 | `args.rs` | init parameter bound (`grace_ms`, `grace_min_gap_ms`) |
+| `HEALTH_SLOPE_MAX_BPS` | 50_000 | `args.rs` | init parameter bound (`health_slope_bps`) |
 | `REF_CONF_MAX_BPS` | 1_000 | `engine_ext.rs` | init parameter bound (`ref_conf_bps`; equals `MAX_CONF_BPS`) |
 | `REF_CLAMP_MAX_BPS` | 5_000 | `engine_ext.rs` | init parameter bound (`ref_clamp_bps`) |
 | `RELIST_DELAY_MIN_MS`, `RELIST_DELAY_MAX_MS` | 60_000, 604_800_000 | `engine_ext.rs` | init parameter bound (`debt_relist_delay_ms`; the maximum equals `MAX_SYSTEM_TTL_MS`) |

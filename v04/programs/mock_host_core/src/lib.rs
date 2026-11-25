@@ -87,8 +87,9 @@ pub enum HostMsg {
     },
     /// `P` → its position. Adds normalized debt.
     AddDebt { normalized_debt: u128 },
-    /// `P` → its position, after the oracle read. Refuses a safe position; else sweeps the vault
-    /// to `custody` (VAULT seed), zeroes the position, then sends `Seized` to `reply_to`.
+    /// `P` → its position, after the oracle read. Refuses a safe position; else moves the seized
+    /// part of the vault (all of it for a whole seizure) to `custody` (VAULT seed), takes that
+    /// part of the debt, then sends `Seized` to `reply_to`.
     Seize(SeizeOrder),
     /// `P` → `P`, the last message of `LiquidatePosition` (Sentinel): the oracle read completed.
     Finish,

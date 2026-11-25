@@ -510,7 +510,7 @@ async fn grace_refused(run: &mut Run, p3: &Pos) -> Res<()> {
     expect_refusal(run, label, &liq, RiskError::GracePeriod).await
 }
 
-/// P4's position state at the host.
+/// `p`'s position state at the host.
 async fn position_state(run: &Run, p: &Pos) -> Res<Position> {
     let actor = Actor::new(p.position, run.s.p.host);
     run.live.state(actor, "position", Position::decode).await
@@ -596,7 +596,14 @@ async fn health_cap_and_chunks(run: &mut Run) -> Res<()> {
     if debts != Some(P4_DEBT) {
         return Err(format!("the two chunks' debts {debts:?} are not P4's {P4_DEBT}").into());
     }
-    println!("chunks ok: nonces 0,1");
+    if (first.nonce, second.nonce) != (0, 1) {
+        return Err(format!(
+            "the chunks' auction nonces are ({}, {}), not (0, 1)",
+            first.nonce, second.nonce
+        )
+        .into());
+    }
+    println!("chunks ok: nonces {},{}", first.nonce, second.nonce);
     Ok(())
 }
 

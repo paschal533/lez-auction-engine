@@ -264,10 +264,12 @@ so `SetCollateral` and `Configure` carry 20 more bytes, and the mock host's corr
 and partial seizure) by `cargo test -p harness --test cycles --test cycles_tier2 -- --nocapture`,
 same scenarios as above (the host's minimum ratio is now 200 %, ruling R11-2). "Before" is the
 Plan 10 figure of the previous section. No row gained an execution, every budget still holds, and
-the budgets and `HIGH_PRICE_EXTRA` are unchanged. The growth of `Bid`, `ObserveFeed` and
-`SetCollateral` was not broken down further (the longer message and collateral state are the
-candidates; `Bid` also reads the schedule the cap wrote). At the Tier 2 preset `SetCollateral` grew by 8,646 and the other three rows by 5,744 (`Bid (partial)`),
-7,107 (`Bid (final)`) and 6,292 (`ObserveFeed`): none by more.
+the budgets and `HIGH_PRICE_EXTRA` are unchanged. The growth of `Bid` and `ObserveFeed` was not
+broken down further, but the legacy-preset `Bid` rows below grew by the same amounts (+5,494 and
++6,815) as the Tier 2 ones, so it is the larger collateral state those instructions read and
+write, not the schedule or the message. At the Tier 2 preset `SetCollateral` grew by 8,646 and
+the other three rows by 5,744 (`Bid (partial)`), 7,107 (`Bid (final)`) and 6,292
+(`ObserveFeed`): none by more.
 
 Slice (legacy preset):
 

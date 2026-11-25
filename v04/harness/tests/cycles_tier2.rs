@@ -14,6 +14,10 @@
 //!
 //! `Liquidate` is measured a third time with the grace of the full recommended preset configured
 //! but not active (Plan 10), in the gap-free `World::new_tier2_live`, against the same budget.
+//!
+//! `Liquidate (chunk)` (Plan 11) is measured on a position of twice the chunk size: the config
+//! fits the chunk in `on_liq_ctx` and the host seizes part of the position under the health cap
+//! of the recommended preset, against the same `Liquidate` budget.
 
 use engine_core::{msg::EngineMsg, state::AuctionState};
 use harness::{
@@ -52,10 +56,12 @@ const BASE: Scenario = Scenario {
 /// and `2e33 · 300_000 > 2^128`, so the TWAP terms of full weight are past `risk_core::math`'s
 /// first route.
 ///
-/// The mock host calls a position unsafe when `collateral · price < min_cr · debt`, and a bid
-/// pays `coin · price` collateral. At this price no lot is both unsafe at the host's 150 % and
-/// large enough to outlast the keeper reward (up to 50 coin, 1e8 collateral) and a partial bid,
-/// so the host's ratio is raised to the largest value. A bid that reaches the target does not
+/// The mock host's price is collateral per coin: it calls a position unsafe when
+/// `collateral · RAY² < debt · min_cr · price`, and a bid pays `coin · price` collateral. At
+/// this price the position (ratio 0.042) is unsafe at any host ratio above 0.042, and no lot is
+/// both unsafe and large enough to outlast the keeper reward (up to 50 coin, 1e8 collateral) and
+/// a partial bid, so the ratio is set to `u128::MAX`: that also drives the health cap through
+/// its saturating (deepest) path (Plan 11, Review Focus 2). A bid that reaches the target does not
 /// exist here (the lot is worth 25_000 coin against 660_000), so only `Liquidate` and a partial
 /// `Bid` are measured; the final `Bid` prices through the same `bid_pricing` call.
 const HIGH: Scenario = Scenario {

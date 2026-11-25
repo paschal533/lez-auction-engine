@@ -85,8 +85,10 @@ fn stale_cap_of(ctx: &QuoteCtx, schedule: &Schedule) -> Result<u128, EngineError
 }
 
 /// v0.2.4's quote (`quote_liquidation` with the type and global caps) and `Auction::open` for the
-/// reported seizure, with the D4 stale cap. Returns the opened auction (phase `Auctioning`,
-/// scratch cleared) and the quote.
+/// reported seizure, with the D4 stale cap and the health cap on the discount schedule
+/// (ADR-077: written into the schedule the auction keeps, from the seized part's health at the
+/// liquidation price). Returns the opened auction (phase `Auctioning`, scratch cleared) and the
+/// quote.
 pub fn quote_seized(
     awaiting: &AuctionState,
     ctx: &QuoteCtx,

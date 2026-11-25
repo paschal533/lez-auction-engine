@@ -11,10 +11,8 @@ use auction_core::{
 
 use crate::math::{mul_div_ceil, mul_div_floor};
 
-/// 100 % in basis points.
-const BPS: u32 = 10_000;
-/// 100 % in basis points, wide.
-const BPS_WIDE: u128 = 10_000;
+/// 100 % in basis points: the deepest `under_bps` and the divisor of the slope.
+const MAX_UNDER_BPS: u16 = 10_000;
 
 /// A position seen at the engine's liquidation price.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -32,7 +30,9 @@ pub struct HealthInput {
 /// `value = floor(collateral * RAY / p)` in coins, `required = ceil(debt * min_cr / RAY)`, and
 /// the shortfall `floor((required - value) * 10_000 / required)`. A position at or above the
 /// ratio gives 0. Overflow or a zero divisor never refuses: a `value` overflow, `p == 0` or
-/// `debt == 0` give 0 (healthiest case); a `required` overflow gives 10_000 (deepest case).
+/// `debt == 0` give 0 (healthiest case); a `required` overflow gives 10_000 (deepest case). The
+/// order matters: a `value` overflow returns 0 before `required` is computed, so when both
+/// overflow the result is 0.
 #[must_use]
 pub fn under_bps(input: &HealthInput) -> u16 {
     if input.p_liq_ray == 0 || input.debt == 0 {
@@ -42,17 +42,18 @@ pub fn under_bps(input: &HealthInput) -> u16 {
         return 0;
     };
     let Ok(required) = mul_div_ceil(input.debt, input.min_cr_ray, RAY) else {
-        return u16::try_from(BPS).unwrap_or(u16::MAX);
+        return MAX_UNDER_BPS;
     };
     let Some(shortfall) = required.checked_sub(value).filter(|s| *s > 0) else {
         return 0;
     };
     // `shortfall <= required`, so the quotient is at most 10_000 and `required > 0`.
-    let under = mul_div_floor(shortfall, BPS_WIDE, required).unwrap_or(0);
-    u16::try_from(under.min(BPS_WIDE)).unwrap_or(0)
+    let under = mul_div_floor(shortfall, u128::from(MAX_UNDER_BPS), required).unwrap_or(0);
+    u16::try_from(under.min(u128::from(MAX_UNDER_BPS))).unwrap_or(0)
 }
 
-/// `min(sched_max, max(floor, sched_first, under * slope / 10_000))`.
+/// `min(sched_max, max(floor, sched_first, under * slope / 10_000))`. The `min` keeps the result
+/// within the schedule for any `u16` inputs, so `under` needs no clamp.
 #[must_use]
 pub fn discount_cap_bps(
     under_bps: u16,
@@ -61,10 +62,10 @@ pub fn discount_cap_bps(
     sched_first_bps: u16,
     sched_max_bps: u16,
 ) -> u16 {
-    // `10_000 * 65_535` fits a u32.
+    // `under` is not clamped, so the product is at most `65_535 * 65_535`, which fits a u32.
     let scaled = u32::from(under_bps)
         .saturating_mul(u32::from(slope_bps))
-        .checked_div(BPS)
+        .checked_div(u32::from(MAX_UNDER_BPS))
         .unwrap_or(0);
     let wanted = scaled
         .max(u32::from(floor_bps))

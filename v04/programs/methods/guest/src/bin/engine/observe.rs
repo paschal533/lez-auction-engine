@@ -178,7 +178,8 @@ pub fn proceed(input: &ReceiveInput, coll: CollateralState) -> Response {
     let r_ray = pending
         .redemption_ray
         .unwrap_or_else(|| fail(EngineError::HostMismatch));
-    // The host's reply sets both fields together; a missing ratio is the same refusal.
+    // The host's reply sets both fields together; a missing ratio is the same refusal. Every
+    // `ObserveThen` branch needs it (bids and records too), so it is read here for all of them.
     let min_cr_ray = pending
         .min_cr_ray
         .unwrap_or_else(|| fail(EngineError::HostMismatch));

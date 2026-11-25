@@ -35,7 +35,7 @@ Counted from the source by `scripts/count-tests.py`, one row per area. CI fails 
 <!-- test-counts:begin -->
 | Area | Tests |
 |---|---:|
-| 0.4 engine (v04/) | 503 |
+| 0.4 engine (v04/) | 506 |
 | v0.2.4 programs | 851 |
 | Shared crates | 344 |
 | CLI | 85 |
@@ -43,7 +43,7 @@ Counted from the source by `scripts/count-tests.py`, one row per area. CI fails 
 | Basecamp QML | 162 |
 | Core module C++ | 51 |
 | Python tooling | 118 |
-| **Total** | 2121 |
+| **Total** | 2124 |
 <!-- test-counts:end -->
 
 Counts include `#[ignore]`d tests (run by named jobs) and the seven Kani harnesses (two in `crates/auction_core`, five in `v04/risk_core`), which are written but have never been run: no Kani toolchain is installed and no CI job runs them (SOFT2, ADR-015). The newest, Plan 11's `health_cap_within_floor_and_schedule`, states a property that a proptest checks; the harness itself is unrun.

@@ -4,7 +4,8 @@
 //! 1. `Bump { position, nonce }` to the record (LIQREC seed): `nonce == count`, then `count + 1`;
 //! 2. `Open` to the auction `auction_actor(E, K, position, nonce)` (AUCTION seed);
 //! 3. `LiquidatePosition { custody: auction vault, reply_to: auction }` to the host (which checks
-//!    `from == (K, E)`, sweeps the position vault to custody, then reports `Seized`);
+//!    `from == (K, E)`, moves the seized part of the position vault (all of it for a whole
+//!    seizure) to custody, then reports `Seized`);
 //! 4. `Finish` to the auction: depth-first order runs it after every earlier subtree, so it sees
 //!    the whole conversation (Sentinel).
 //!
@@ -73,6 +74,7 @@ pub fn on_liq_ctx(input: &ReceiveInput, c: &LiqCtx, collateral: CollateralState)
     };
     let auction = auction_actor(e, k.account_id, c.position, c.nonce);
     let vault = vault_holding(e, cfg.token, auction.account_id);
+    // Read before `collateral` moves into `Open`.
     let collateral_debt_floor = collateral.debt_floor;
     let bump = SyncMessage::new(
         record_actor(e, k.account_id, c.position),

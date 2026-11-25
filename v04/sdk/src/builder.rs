@@ -367,7 +367,7 @@ const BPS: u128 = 10_000;
 /// [`recommended_risk`] with the chunk size for one collateral type (Plan 11, R11-7): half the
 /// collateral value-in-debt the type's cap can hold once the penalty is added,
 /// `floor(type_cap * 10_000 / (10_000 + penalty_bps) / 2)`, or 0 (chunking off) when that is below
-/// `debt_floor`.
+/// `debt_floor`. The product saturates, so a huge cap gives a smaller chunk, never a panic.
 #[must_use]
 pub fn recommended_risk_for(
     bounds: OracleBounds,

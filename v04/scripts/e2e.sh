@@ -20,7 +20,7 @@
 # `e2e.sh` (or `e2e.sh all`) runs every step; `up`, `deploy`, `slice`, `system`, `tier2`, `down` run
 # them in stages. Exits non-zero on any failed step. Runs locally and on hosted CI
 # (.github/workflows/v04-e2e.yml, which runs the stages as separate steps): it needs a few GB of
-# LEZ build and about 40 minutes of 15 s blocks (the tier2 stage alone about 25).
+# LEZ build and about 50 minutes of 15 s blocks (the tier2 stage alone about 25).
 #
 # Environment (all optional):
 #   LEZ_DIR        LEZ checkout at v0.4.0-rc1      (default ~/lez-spikes/lez-v04, cloned if absent)
@@ -159,6 +159,11 @@ run_example() {
   grep -q "^$1 complete\$" "$log" || die "no '$1 complete' in $log"
   # The system example also scans the chain it just wrote (Plan 7, ADR-066).
   if [[ "$1" == system ]]; then grep -q '^scan ok: ' "$log" || die "no 'scan ok:' in $log"; fi
+  # The tier2 example prints one line per Plan 11 check (health cap, chunked liquidation).
+  if [[ "$1" == tier2 ]]; then
+    grep -q '^health_cap ok: ' "$log" || die "no 'health_cap ok:' in $log"
+    grep -q '^chunks ok: ' "$log" || die "no 'chunks ok:' in $log"
+  fi
 }
 
 load_env() {

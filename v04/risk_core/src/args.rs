@@ -21,12 +21,13 @@ pub const DEV_MIN_BPS: u16 = 100;
 pub const DEV_MAX_BPS: u16 = 5_000;
 /// Longest grace period and longest minimum outage gap, ms (24 h).
 pub const GRACE_MAX_MS: u64 = 86_400_000;
-/// Steepest health slope, bps of discount per 10_000 bps of undercollateralisation (Plan 11, R11-5).
+/// Steepest health slope, bps of discount per 10_000 bps of undercollateralisation (Plan 11,
+/// R11-5).
 pub const HEALTH_SLOPE_MAX_BPS: u16 = 50_000;
 
-/// Per-type TWAP, deviation-breaker, D4, feed-window, grace, health-cap and chunk parameters. `twap_window_ms = 0`
-/// turns the TWAP off, `max_spot_twap_dev_bps = 0` the breaker, `stale_bid_max_age_ms = 0` D4,
-/// `grace_ms = 0` the grace period. `sanity_*_bps` is the feed's sanity window around the
+/// Per-type TWAP, deviation-breaker, D4, feed-window, grace, health-cap and chunk parameters.
+/// `twap_window_ms = 0` turns the TWAP off, `max_spot_twap_dev_bps = 0` the breaker,
+/// `stale_bid_max_age_ms = 0` D4, `grace_ms = 0` the grace period. `sanity_*_bps` is the feed's sanity window around the
 /// redemption price and `feed_min_raw..feed_max_raw` the feed's own answer bounds (Plan 10, R10-7).
 /// `health_slope_bps = 0` turns the health cap off (`health_floor_bps` is then 0 too) and
 /// `max_liquidation_debt = 0` turns chunked liquidation off (Plan 11, R11-3, R11-5).

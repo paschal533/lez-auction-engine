@@ -49,8 +49,15 @@ pub struct NoRoom;
 /// - `max_liquidation_debt == 0`: chunking is off, [`ChunkLimit::Unlimited`] (R11-3).
 /// - Otherwise the limit is the smaller of `max_liquidation_debt` and the largest debt whose
 ///   target `ceil(debt * (10_000 + penalty_bps) / 10_000)` fits the free room.
-/// - A limit below `debt_floor` is no chunk: with nothing reserved the whole position goes and
-///   the "alone" rule decides (R11-4), else [`NoRoom`].
+/// - A limit below `debt_floor`, or a limit of 0 (a zero floor with a full room, or a room
+///   smaller than one unit of debt), is no chunk: with nothing reserved the whole position goes
+///   and the "alone" rule decides (R11-4), else [`NoRoom`]. The engine therefore never sends
+///   `max_debt = 0`, which the host refuses.
+/// - Units: the result is sized in normalized debt, as the host's `max_debt` is, but the room is
+///   nominal, so it assumes the host's accumulator is 1. On a host with a stability fee
+///   (accumulator above 1) the seized nominal target is larger by the accumulator, so a binding
+///   room is exceeded (alone) or the quote refuses with 6033 (not alone). A known limit of the
+///   mock-host interface (ADR-078, Trade-offs).
 ///
 /// # Errors
 /// [`NoRoom`] as above.
@@ -68,7 +75,8 @@ pub fn chunk_limit(
     // failure would read as no room, the safe side.
     let fits = mul_div_floor(room.free(), BPS, factor).unwrap_or(0);
     let limit = max_liquidation_debt.min(fits);
-    if limit >= debt_floor {
+    // A zero limit is never a chunk, even when `debt_floor` is 0: the host refuses `max_debt = 0`.
+    if limit >= debt_floor && limit > 0 {
         Ok(ChunkLimit::Debt(limit))
     } else if room.is_empty_of_reservations() {
         Ok(ChunkLimit::Unlimited)
@@ -161,6 +169,30 @@ mod tests {
         );
     }
 
+    #[test]
+    fn a_zero_floor_with_a_full_room_is_no_room() {
+        // free = 0, so the fitted limit is 0: not a chunk, and something is reserved.
+        assert_eq!(
+            chunk_limit(&room(1_130_000, 1_130_000), 1_300, 800_000, 0),
+            Err(NoRoom)
+        );
+    }
+
+    #[test]
+    fn a_zero_floor_with_nothing_reserved_is_unlimited() {
+        // free = 1 and the fitted limit is floor(1 * 10_000 / 11_300) = 0: never `Debt(0)`.
+        let tiny = Room {
+            type_cap: 1,
+            type_reserved: 0,
+            global_cap: 5_000_000,
+            global_reserved: 0,
+        };
+        assert_eq!(
+            chunk_limit(&tiny, 1_300, 800_000, 0),
+            Ok(ChunkLimit::Unlimited)
+        );
+    }
+
     proptest! {
         #[test]
         fn any_unsafe_position_partly_liquidatable_when_room_at_least_chost(
@@ -180,17 +212,23 @@ mod tests {
             };
             let factor = 10_000_u128 + u128::from(penalty);
             let fits = mul_div_floor(r.free(), 10_000, factor).expect("fits");
-            // A floor of at least 1 that the room can hold; skip a room too small for any.
+            // A floor from 0 up to what the room can hold (0 is a valid floor); skip a room too
+            // small for any chunk (the limit would be 0, which is never a chunk).
             prop_assume!(fits >= 1);
-            let debt_floor = floor_seed.checked_rem(fits).expect("fits >= 1").saturating_add(1);
-            let max_liquidation_debt = debt_floor.saturating_add(extra);
+            let debt_floor = floor_seed.checked_rem(fits.saturating_add(1)).expect("divisor >= 2");
+            // Chunking is on (R11-3) only when the configured size is nonzero.
+            let max_liquidation_debt = debt_floor.saturating_add(extra).max(1);
             match chunk_limit(&r, penalty, max_liquidation_debt, debt_floor) {
                 Ok(ChunkLimit::Debt(m)) => {
                     prop_assert!(m >= debt_floor);
+                    prop_assert!(m > 0);
                     prop_assert!(m <= max_liquidation_debt);
                     prop_assert!(mul_div_ceil(m, factor, 10_000).expect("fits") <= r.free());
                 }
-                other => prop_assert!(false, "expected a chunk, got {:?}", other),
+                Ok(ChunkLimit::Unlimited) | Err(NoRoom) => {
+                    prop_assert!(false, "expected a chunk, got {:?}", chunk_limit(
+                        &r, penalty, max_liquidation_debt, debt_floor));
+                }
             }
         }
     }

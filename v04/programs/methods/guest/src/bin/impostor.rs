@@ -38,6 +38,7 @@ fn send(response: Response, to: Actor, message: Vec<u8>) -> Response {
         to,
         message,
         pda_seeds: Default::default(),
+        grants: Default::default(),
     })
 }
 

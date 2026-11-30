@@ -19,7 +19,7 @@ fn handle_message(input: &ReceiveInput) -> Response {
         return Response::set_state(input.message.clone());
     };
     let Some(params) = Params::decode(input.pre_state.as_ref()) else {
-        assert!(!input.is_authorized, "probe: authorized");
+        assert!(!input.is_authorized(), "probe: authorized");
         return Response::keep_state();
     };
     if matches!(
@@ -32,5 +32,6 @@ fn handle_message(input: &ReceiveInput) -> Response {
         to: params.admin,
         message: Vec::new(),
         pda_seeds: Default::default(),
+        grants: Default::default(),
     })
 }

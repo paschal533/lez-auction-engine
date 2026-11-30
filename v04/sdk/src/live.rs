@@ -16,9 +16,10 @@ use std::{
 
 use common::{HashType, transaction::LeeTransaction};
 use lee::{
-    Account, AccountId, FeeDeclaration, PrivateKey, PublicKey, PublicTransaction,
+    Account, AccountId, FeeDeclaration, PublicTransaction,
     privacy_preserving_transaction::circuit::{Dependency, ProgramCatalog, ProgramKind},
     public_transaction::WitnessSet,
+    signature::{INITIAL_KEY_TYPE, PublicAccountSecret, Signer, public_account_id},
 };
 use lee_core::BlockId;
 use sequencer_service_rpc::{FeeStateQuote, RpcClient as _, SequencerClient};
@@ -192,10 +193,10 @@ pub async fn send(
             wallet
                 .storage()
                 .key_chain()
-                .pub_account_signing_key(account)
+                .pub_account_secret(account)
                 .ok_or(SdkError::MissingKey(account))
         })
-        .collect::<Result<Vec<&PrivateKey>, _>>()?;
+        .collect::<Result<Vec<&PublicAccountSecret>, _>>()?;
     send_signed(client, wallet, plan, payer, &keys).await
 }
 
@@ -211,12 +212,12 @@ pub async fn send_signed(
     wallet: &Wallet,
     plan: &Plan,
     payer: AccountId,
-    keys: &[&PrivateKey],
+    keys: &[&PublicAccountSecret],
 ) -> Result<Sent, SdkError> {
     let accounts = signing_accounts(plan, payer);
-    let by_account: BTreeMap<AccountId, &PrivateKey> = keys
+    let by_account: BTreeMap<AccountId, &PublicAccountSecret> = keys
         .iter()
-        .map(|key| (AccountId::from(&PublicKey::new_from_private_key(key)), *key))
+        .map(|key| (public_account_id(key), *key))
         .collect();
     let keys = accounts
         .iter()
@@ -226,7 +227,7 @@ pub async fn send_signed(
                 .copied()
                 .ok_or(SdkError::MissingKey(*account))
         })
-        .collect::<Result<Vec<&PrivateKey>, _>>()?;
+        .collect::<Result<Vec<&PublicAccountSecret>, _>>()?;
     let cycles = simulate(client, wallet, plan, payer).await?;
     let gas_limit = fit_gas(cycles)?;
     let quote = client
@@ -238,16 +239,20 @@ pub async fn send_signed(
         .await
         .map_err(|err| SdkError::Rpc(format!("getAccountsNonces: {err}")))?;
     let nonces: BTreeMap<_, _> = accounts.iter().copied().zip(nonces).collect();
+    let zone = wallet
+        .zone()
+        .await
+        .map_err(|err| SdkError::Rpc(format!("zone: {err}")))?;
     let fee = |max_fee| FeeDeclaration {
         payer,
         gas_limit,
         tip: 0,
         max_fee,
     };
-    let sized = signed(plan, &nonces, fee(0), &keys);
+    let sized = signed(plan, &nonces, fee(0), &keys, &zone);
     let wire_bytes = wire_size(&sized)?;
     let max_fee = max_fee(gas_limit, wire_bytes, &quote);
-    let tx = signed(plan, &nonces, fee(max_fee), &keys);
+    let tx = signed(plan, &nonces, fee(max_fee), &keys, &zone);
     let hash = client
         .send_transaction(LeeTransaction::Public(tx))
         .await
@@ -331,10 +336,18 @@ fn signed(
     plan: &Plan,
     nonces: &BTreeMap<AccountId, lee_core::account::Nonce>,
     fee: FeeDeclaration,
-    keys: &[&PrivateKey],
+    keys: &[&PublicAccountSecret],
+    zone: &[u8; 32],
 ) -> PublicTransaction {
     let message = message(plan, nonces.clone(), Some(fee));
-    let witness = WitnessSet::for_message(&message, keys);
+    let signers: Vec<Signer> = keys
+        .iter()
+        .filter_map(|key| {
+            let nonce = *nonces.get(&public_account_id(key))?;
+            Some(Signer::new(key, nonce, INITIAL_KEY_TYPE, INITIAL_KEY_TYPE))
+        })
+        .collect();
+    let witness = WitnessSet::sign(&message, zone, &signers);
     PublicTransaction::new(message, witness)
 }
 

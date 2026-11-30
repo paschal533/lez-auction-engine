@@ -4,7 +4,8 @@
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 
 use lee::{
-    AccountId, Actor, FeeDeclaration, PublicAccountEvidence, PublicTransaction, Simulation,
+    AccountId, Actor, Authority, FeeDeclaration, PublicAccountEvidence, PublicTransaction,
+    Simulation,
     privacy_preserving_transaction::circuit::ProgramCatalog,
     program::DEFAULT_PUBLIC_CYCLE_BUDGET,
     public_transaction::{Message, WitnessSet},
@@ -68,7 +69,11 @@ pub fn simulate_with(
     let tx = unsigned_transaction(plan, nonces, None);
     let mut admitted: BTreeSet<AccountId> = plan.signers.iter().copied().collect();
     admitted.insert(payer);
-    admitted.extend(plan.evidence.iter().map(PublicAccountEvidence::account_id));
+    admitted.extend(
+        plan.evidence
+            .iter()
+            .filter_map(PublicAccountEvidence::account_id),
+    );
     let mut states = HashMap::new();
     for actor in &plan.actors {
         if source.account_exists(actor.account_id) {
@@ -88,21 +93,28 @@ pub fn simulate_with(
     Ok(cycles)
 }
 
-/// `plan` as a public transaction message with `nonces` and `fee`, carrying its evidence.
+/// `plan` as a public transaction message with `nonces` and `fee`, carrying its evidence. Each
+/// declared actor is [`Authority::Signer`] exactly when its account names a nonce (signs).
 pub(crate) fn message(
     plan: &Plan,
     nonces: BTreeMap<AccountId, Nonce>,
     fee: Option<FeeDeclaration>,
 ) -> Message {
+    let actors: Vec<(Actor, Authority)> = plan
+        .actors
+        .iter()
+        .map(|actor| {
+            let authority = if nonces.contains_key(&actor.account_id) {
+                Authority::Signer
+            } else {
+                Authority::None
+            };
+            (*actor, authority)
+        })
+        .collect();
     Message {
         admission_evidence: plan.evidence.clone(),
-        ..Message::new_preserialized(
-            plan.root,
-            plan.message.clone(),
-            plan.actors.iter().copied(),
-            nonces,
-            fee,
-        )
+        ..Message::new_preserialized(plan.root, plan.message.clone(), actors, nonces, fee)
     }
 }
 
@@ -113,6 +125,6 @@ fn unsigned_transaction(
     fee: Option<FeeDeclaration>,
 ) -> PublicTransaction {
     let message = message(plan, nonces, fee);
-    let witness = WitnessSet::for_message(&message, &[]);
+    let witness = WitnessSet::sign(&message, &[0; 32], &[]);
     PublicTransaction::new(message, witness)
 }

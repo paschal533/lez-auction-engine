@@ -13,14 +13,14 @@ use engine_core::{
     msg::{EngineMsg, ProtocolGenesis},
     state::ConfigState,
 };
-use lee::{AccountId, Actor, PrivateKey, error::LeeError};
+use lee::{AccountId, Actor, error::LeeError};
 use lee_core::program::TransactionEvent;
 use mock_host_core::{HostMsg, Params, TAG_PARAMS, is_unsafe, position_id, vault_id};
 use oracle_core::OracleMsg;
 use risk_core::{EngineExtArgs, RiskArgs};
 use token_core::{Holding, TokenMsg, holding_actor};
 
-use crate::Chain;
+use crate::{Chain, Key};
 
 /// 1e27.
 pub const RAY: u128 = 1_000_000_000_000_000_000_000_000_000;
@@ -59,7 +59,7 @@ impl Forward {
 
 /// A position opened by [`World::open_unsafe_position`].
 pub struct Owner {
-    pub key: PrivateKey,
+    pub key: Key,
     pub account: AccountId,
     /// The host's position PDA.
     pub position: AccountId,
@@ -77,7 +77,7 @@ pub struct World {
     pub host_prog: AccountId,
     /// The engine admin (a signer).
     pub admin: AccountId,
-    pub admin_key: PrivateKey,
+    pub admin_key: Key,
     /// `config_actor(E, admin, SALT)`.
     pub config: Actor,
     /// `collateral_actor(E, config, collateral_def)`.
@@ -90,17 +90,17 @@ pub struct World {
     pub collateral_def: AccountId,
     /// The host params actor `P = (params, H)`; its account signs host admin messages.
     pub params: Actor,
-    pub params_key: PrivateKey,
+    pub params_key: Key,
     /// The oracle's publisher, a relay actor.
     pub publisher: Actor,
     /// Holds the collateral supply.
     pub whale: AccountId,
-    pub whale_key: PrivateKey,
+    pub whale_key: Key,
     /// Owners of the positions opened so far, in order.
     pub owners: Vec<Owner>,
     /// The keeper that liquidates (a signer; its reward goes to its own collateral holding).
     pub keeper: AccountId,
-    pub keeper_key: PrivateKey,
+    pub keeper_key: Key,
     /// The chain time the world last set, ms.
     pub now_ms: u64,
     /// The protocol token's genesis supply of the world's config: recorded by
@@ -490,7 +490,7 @@ impl World {
     pub fn send_engine(
         &mut self,
         proxy: AccountId,
-        signers: &[&PrivateKey],
+        signers: &[&Key],
         msg: &EngineMsg,
     ) -> Result<Vec<TransactionEvent>, LeeError> {
         let actors = self.proxy_actors(proxy, msg);
@@ -558,7 +558,7 @@ impl World {
         label: &str,
         collateral: u128,
         debt: u128,
-    ) -> (PrivateKey, AccountId, AccountId) {
+    ) -> (Key, AccountId, AccountId) {
         let (key, owner) = self.chain.key(label);
         self.chain.fund(owner, 1);
         let (token, host, cdef) = (self.token, self.host_prog, self.collateral_def);

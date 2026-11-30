@@ -170,7 +170,7 @@ fn protocol_token(engine: AccountId, k: AccountId, enabled: bool) -> Option<Acco
 /// nothing: the seed it was granted stays with this message (ruling R-8b). `InitReads` follows.
 fn init_config(input: &ReceiveInput, c: &InitConfig<'_>) -> Response {
     // Uninitialised = empty state; without the proxy's seed grant the PDA is not ours to create.
-    if !input.pre_state.as_ref().is_empty() || !input.is_authorized {
+    if !input.pre_state.as_ref().is_empty() || !input.is_authorized() {
         fail(EngineError::WrongAccount("config"));
     }
     let system = c.params.validate().unwrap_or_else(|err| fail(err));
@@ -268,7 +268,7 @@ pub fn on_init_reads(input: &ReceiveInput) -> Response {
 /// At `accounting_actor(E, K)`, relayed by `K` with the ACCT seed: creates the accounting and
 /// sends nothing.
 fn init_accounting(input: &ReceiveInput) -> Response {
-    if !input.pre_state.as_ref().is_empty() || !input.is_authorized {
+    if !input.pre_state.as_ref().is_empty() || !input.is_authorized() {
         fail(EngineError::WrongAccount("accounting"));
     }
     Response::set_state(AccountingState::new().encode())
@@ -513,7 +513,7 @@ pub fn on_configure(
 ) -> Response {
     let config = engine_sender(input, EngineError::NotAdmin);
     if input.receiver != collateral_actor(engine(input), config, collateral_def)
-        || !input.is_authorized
+        || !input.is_authorized()
     {
         fail(EngineError::WrongAccount("coll_config"));
     }

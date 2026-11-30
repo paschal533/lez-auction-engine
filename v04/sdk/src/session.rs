@@ -12,9 +12,13 @@
 use std::{collections::BTreeMap, env, error::Error, str::FromStr, time::Duration};
 
 use borsh::BorshSerialize;
-use clock_core::{CLOCK_01_PROGRAM_ACCOUNT_ID, ClockAccountData};
+use clock_core::ClockAccountData;
 use common::HashType;
-use lee::{AccountId, Actor, PrivateKey, PublicAccountEvidence, PublicKey};
+use lee::{
+    AccountId, Actor, PublicAccountEvidence,
+    signature::{PublicAccountSecret, initial_key, public_account_id},
+};
+use lee_core::signing_key::SigningKeyState;
 use mock_host_core::{HostMsg, position_id, vault_id};
 use oracle_core::OracleMsg;
 use sequencer_service_rpc::{RpcClient as _, SequencerClient, SequencerClientBuilder};
@@ -75,14 +79,15 @@ impl Programs {
 /// One signer: its key and account.
 #[derive(Clone)]
 pub struct Signer {
-    pub key: PrivateKey,
+    pub key: PublicAccountSecret,
     pub account: AccountId,
 }
 
 impl Signer {
+    /// The account's initial key, which `Key` evidence carries.
     #[must_use]
-    pub fn public_key(&self) -> PublicKey {
-        PublicKey::new_from_private_key(&self.key)
+    pub fn initial_key(&self) -> SigningKeyState {
+        initial_key(&self.key)
     }
 }
 
@@ -115,16 +120,10 @@ pub fn slack_ms_from_env() -> Res<u64> {
     }
 }
 
-/// SHA-256 of `tag/label`, re-hashed until it is a valid secp256k1 scalar.
+/// The account secret SHA-256 of `tag/label` (any 32 bytes are a valid secret).
 #[must_use]
-pub fn derive_key(tag: &str, label: &str) -> PrivateKey {
-    let mut seed: [u8; 32] = Sha256::digest(format!("{tag}/{label}").as_bytes()).into();
-    loop {
-        if let Ok(key) = PrivateKey::try_new(seed) {
-            return key;
-        }
-        seed = Sha256::digest(seed).into();
-    }
+pub fn derive_key(tag: &str, label: &str) -> PublicAccountSecret {
+    PublicAccountSecret::new(Sha256::digest(format!("{tag}/{label}").as_bytes()).into())
 }
 
 /// A plan for a non-engine message (token, oracle, host, relay): the SDK simulates, fits and
@@ -148,10 +147,10 @@ pub fn plan(
     })
 }
 
-/// The every-block clock actor the engine's claims are asserted against.
+/// The clock actor the engine's claims are asserted against.
 #[must_use]
 pub fn clock() -> Actor {
-    Actor::new(CLOCK_01_PROGRAM_ACCOUNT_ID, clock_core::clock_account_id())
+    clock_core::clock_actor()
 }
 
 /// Prints `rows` as a Markdown table, then the total fee.
@@ -184,7 +183,7 @@ pub struct Live {
     pub rows: Vec<Row>,
     wallet: Wallet,
     tag: String,
-    keys: BTreeMap<AccountId, PrivateKey>,
+    keys: BTreeMap<AccountId, PublicAccountSecret>,
 }
 
 impl Live {
@@ -201,7 +200,7 @@ impl Live {
         let payer_key = wallet
             .storage()
             .key_chain()
-            .pub_account_signing_key(payer)
+            .pub_account_secret(payer)
             .cloned()
             .ok_or_else(|| format!("the wallet holds no key for the payer {payer}"))?;
         Ok(Self {
@@ -217,7 +216,7 @@ impl Live {
     /// The signer `label` (key derived from the session tag); it signs every later send.
     pub fn signer(&mut self, label: &str) -> Signer {
         let key = derive_key(&self.tag, label);
-        let account = AccountId::from(&PublicKey::new_from_private_key(&key));
+        let account = public_account_id(&key);
         self.keys.insert(account, key.clone());
         Signer { key, account }
     }
@@ -287,7 +286,7 @@ impl Live {
         Ok(if self.exists(signer.account).await? {
             Vec::new()
         } else {
-            vec![PublicAccountEvidence::Key(signer.public_key())]
+            vec![PublicAccountEvidence::Key(signer.initial_key())]
         })
     }
 
@@ -309,7 +308,7 @@ impl Live {
     /// If any step fails, or the fee charged exceeds the declared `max_fee`.
     pub async fn run(&mut self, label: &str, plan: &Plan) -> Res<()> {
         let before = self.client.get_account_balance(self.payer).await?;
-        let keys: Vec<&PrivateKey> = self.keys.values().collect();
+        let keys: Vec<&PublicAccountSecret> = self.keys.values().collect();
         let sent = crate::send_signed(&self.client, &self.wallet, plan, self.payer, &keys)
             .await
             .map_err(|err| format!("{label}: {err}"))?;

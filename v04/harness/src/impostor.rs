@@ -8,13 +8,13 @@ use engine_core::{
     actors::{auction_actor, collateral_actor, config_actor, record_actor, vault_holding},
     msg::EngineMsg,
 };
-use lee::{AccountId, Actor, PrivateKey, error::LeeError};
+use lee::{AccountId, Actor, error::LeeError};
 use lee_core::program::TransactionEvent;
 use mock_host_core::{Params, TAG_PARAMS};
 use token_core::{TokenMsg, holding_actor};
 
 use crate::{
-    World,
+    Key, World,
     world::{MIN_CR_RAY, RAY, SALT},
 };
 
@@ -64,7 +64,7 @@ impl World {
     }
 
     /// The impostor at the funded signer `label`'s account, and that signer's key.
-    pub fn fresh_impostor(&mut self, label: &str) -> (PrivateKey, Actor) {
+    pub fn fresh_impostor(&mut self, label: &str) -> (Key, Actor) {
         let (key, account) = self.chain.key(label);
         self.chain.fund(account, 1);
         (key, self.impostor(account))
@@ -160,12 +160,7 @@ impl World {
 
     /// `admin`'s `Init` (salt [`SALT`]) and `SetCollateral` of the world's collateral at its proxy,
     /// with the engine bound to `host`. Returns the config actor.
-    pub fn configure_with_host(
-        &mut self,
-        admin: AccountId,
-        admin_key: &PrivateKey,
-        host: Actor,
-    ) -> Actor {
+    pub fn configure_with_host(&mut self, admin: AccountId, admin_key: &Key, host: Actor) -> Actor {
         let init = self.init_msg();
         self.configure_init_with_host(admin, admin_key, host, init)
     }
@@ -175,7 +170,7 @@ impl World {
     pub fn configure_init_with_host(
         &mut self,
         admin: AccountId,
-        admin_key: &PrivateKey,
+        admin_key: &Key,
         host: Actor,
         mut init: EngineMsg,
     ) -> Actor {

@@ -19,7 +19,7 @@ fn load_state(input: &ReceiveInput) -> OracleState {
 fn handle_message(input: &ReceiveInput, message: OracleMsg) -> Response {
     match message {
         OracleMsg::Init { publisher } => {
-            assert!(input.is_authorized, "oracle: Unauthorized");
+            assert!(input.is_authorized(), "oracle: Unauthorized");
             assert!(
                 input.pre_state.as_ref().is_empty(),
                 "oracle: AlreadyInitialized"

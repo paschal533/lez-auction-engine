@@ -63,7 +63,7 @@ fn handle_message(input: &ReceiveInput) -> Response {
             redemption_price_ray,
             min_cr_ray,
         } => {
-            assert!(input.is_authorized, "host: Unauthorized");
+            assert!(input.is_authorized(), "host: Unauthorized");
             assert!(
                 input.pre_state.as_ref().is_empty(),
                 "host: AlreadyInitialized"
@@ -85,7 +85,7 @@ fn handle_message(input: &ReceiveInput) -> Response {
         }
         HostMsg::SetLiquidationEngine { engine_actor } => {
             assert!(input.from.is_none(), "host: NotRoot");
-            assert!(input.is_authorized, "host: Unauthorized");
+            assert!(input.is_authorized(), "host: Unauthorized");
             let mut params = load_params(input);
             params.engine_actor = Some(engine_actor);
             Response::set_state(encode(&params))
@@ -140,7 +140,7 @@ fn handle_message(input: &ReceiveInput) -> Response {
 /// Proxy block: the owner's root message at `(owner, H)`, forwarded only if the owner signed.
 fn proxy(input: &ReceiveInput, params: AccountId, message: HostMsg) -> Response {
     assert!(input.from.is_none(), "host: NotRoot");
-    assert!(input.is_authorized, "host: Unauthorized");
+    assert!(input.is_authorized(), "host: Unauthorized");
     let is_owner_action = matches!(
         message,
         HostMsg::OpenPosition { .. } | HostMsg::GenerateDebt { .. }
@@ -341,5 +341,6 @@ fn seize(input: &ReceiveInput, order: &SeizeOrder) -> Response {
             to: order.reply_to,
             message: seized.encode(),
             pda_seeds: Default::default(),
+            grants: Default::default(),
         })
 }

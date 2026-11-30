@@ -2,8 +2,9 @@
 //! stateless token actor, transfer, sweep, burn, mint, credit and read.
 
 use borsh::BorshSerialize;
+use harness::Key;
 use harness::{Chain, expect_revert};
-use lee::{AccountId, Actor, PrivateKey, PublicAccountEvidence, PublicKey, error::LeeError};
+use lee::{AccountId, Actor, PublicAccountEvidence, error::LeeError};
 use lee_core::program::{StateReply, TransactionEvent};
 use token_core::{Definition, Holding, TokenMsg, holding_actor};
 
@@ -22,8 +23,8 @@ fn forward(to: Actor, msg: &TokenMsg) -> Forward {
 }
 
 /// Proof that a key's account is public, which a fresh unsigned account needs to be admitted.
-fn evidence(key: &PrivateKey) -> PublicAccountEvidence {
-    PublicAccountEvidence::Key(PublicKey::new_from_private_key(key))
+fn evidence(key: &Key) -> PublicAccountEvidence {
+    key.evidence()
 }
 
 fn new_chain() -> Chain {
@@ -38,9 +39,9 @@ struct World {
     chain: Chain,
     token: AccountId,
     definition: Actor,
-    a_key: PrivateKey,
+    a_key: Key,
     a: Actor,
-    b_key: PrivateKey,
+    b_key: Key,
     b: Actor,
 }
 

@@ -7,15 +7,15 @@
 //! permissionless root message at the config.
 
 use engine_core::{actors::buffer_holding, msg::EngineMsg};
-use lee::{AccountId, Actor, PrivateKey, error::LeeError};
+use lee::{AccountId, Actor, error::LeeError};
 use lee_core::program::TransactionEvent;
 
-use crate::World;
+use crate::{Key, World};
 
 /// A funded bidder: a signer whose stablecoin holding holds stablecoin.
 #[derive(Clone)]
 pub struct Bidder {
-    pub key: PrivateKey,
+    pub key: Key,
     pub account: AccountId,
 }
 
@@ -92,7 +92,7 @@ impl World {
     pub fn send_bid(
         &mut self,
         msg: &EngineMsg,
-        signers: &[&PrivateKey],
+        signers: &[&Key],
     ) -> Result<Vec<TransactionEvent>, LeeError> {
         let EngineMsg::Bid {
             bidder,
@@ -134,7 +134,7 @@ impl World {
     pub fn claim_as(
         &mut self,
         claimant: AccountId,
-        signers: &[&PrivateKey],
+        signers: &[&Key],
         position: AccountId,
         nonce: u64,
     ) -> Result<Vec<TransactionEvent>, LeeError> {

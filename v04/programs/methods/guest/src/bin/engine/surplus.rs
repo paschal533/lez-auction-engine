@@ -106,7 +106,7 @@ pub fn on_open(
     expect_from(input, accounting_actor(e, config), err);
     if input.receiver != surplus_actor(e, config, nonce)
         || !input.pre_state.as_ref().is_empty()
-        || !input.is_authorized
+        || !input.is_authorized()
     {
         fail(err);
     }

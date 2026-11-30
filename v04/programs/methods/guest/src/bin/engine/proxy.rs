@@ -81,7 +81,7 @@ pub fn root(input: &ReceiveInput, message: &EngineMsg) -> Option<Response> {
 /// v0.2.4 `WrongAccount("config")` rather than LEZ's admission error, then the unseeded message
 /// follows.
 fn forward_admin(input: &ReceiveInput, message: &EngineMsg, salt: u64) -> Response {
-    if !input.is_authorized {
+    if !input.is_authorized() {
         fail(EngineError::NotAdmin);
     }
     let engine = input.receiver.program_account_id;
@@ -112,7 +112,7 @@ fn forward_liquidate(
     config: AccountId,
     collateral_def: AccountId,
 ) -> Response {
-    if !input.is_authorized {
+    if !input.is_authorized() {
         fail(EngineError::WrongAccount("keeper"));
     }
     let engine = input.receiver.program_account_id;
@@ -180,7 +180,7 @@ fn forward_claim(
     position: AccountId,
     nonce: u64,
 ) -> Response {
-    if !input.is_authorized {
+    if !input.is_authorized() {
         fail(EngineError::NotOwner);
     }
     let engine = input.receiver.program_account_id;

@@ -3,8 +3,9 @@
 //! the engine's `EngineFreezeNewDebt`.
 
 use borsh::BorshSerialize;
+use harness::Key;
 use harness::{Chain, expect_revert};
-use lee::{AccountId, Actor, PrivateKey, error::LeeError};
+use lee::{AccountId, Actor, error::LeeError};
 use lee_core::program::TransactionEvent;
 use mock_host_core::{HostMsg, Params, Position, Seized, TAG_POSITION, position_id, vault_id};
 use oracle_core::OracleMsg;
@@ -38,9 +39,9 @@ fn forward(to: Actor, msg: &impl BorshSerialize) -> Forward {
 struct World {
     chain: Chain,
     host: AccountId,
-    params_key: PrivateKey,
+    params_key: Key,
     params: Actor,
-    owner_key: PrivateKey,
+    owner_key: Key,
     owner: AccountId,
     proxy: Actor,
     owner_holding: Actor,
@@ -202,7 +203,7 @@ impl World {
             self.holding(self.owner_holding, self.collateral_def),
             self.holding(self.vault, self.collateral_def),
         ];
-        let signers: &[&PrivateKey] = if sign { &[&self.owner_key] } else { &[] };
+        let signers: &[&Key] = if sign { &[&self.owner_key] } else { &[] };
         let proxy = self.proxy;
         self.chain.send(proxy, &actors, signers, &msg)
     }

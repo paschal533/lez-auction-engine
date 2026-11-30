@@ -449,7 +449,9 @@ fn ref_oracle_evidence(
         return Ok(Vec::new());
     }
     match supplied {
-        Some(evidence) if evidence.account_id() == oracle.account_id => Ok(vec![evidence.clone()]),
+        Some(evidence) if evidence.account_id() == Some(oracle.account_id) => {
+            Ok(vec![evidence.clone()])
+        }
         _ => Err(SdkError::MissingState(format!(
             "the reference oracle's account {} is absent: supply its evidence \
              (Deployment::with_ref_oracle_evidence)",

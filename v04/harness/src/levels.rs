@@ -2,7 +2,6 @@
 //! snapshot of every actor a refused transaction must leave alone. The operation x level matrix
 //! fixtures live in [`crate::levels_fixtures`] and are re-exported here.
 
-use clock_core::CLOCK_PROGRAM_ACCOUNT_IDS;
 use engine_core::{
     msg::EngineMsg,
     state::{AccountingState, LiquidationRecordState},
@@ -38,17 +37,12 @@ impl World {
     /// auction of a counted record with its vault holdings; every surplus and debt auction the
     /// accounting counted with the surplus vault; the buffer; the collateral, stablecoin and
     /// protocol holdings of every signer the chain has handed a key to; and the oracle, the
-    /// three clock accounts and the collateral, stablecoin and protocol token definitions.
+    /// clock account and the collateral, stablecoin and protocol token definitions.
     #[must_use]
     pub fn snapshot_all(&self) -> Vec<(Actor, Option<Vec<u8>>)> {
         let mut actors = vec![self.config, self.accounting, self.collateral, self.params];
         actors.push(self.oracle);
-        let clock = self.chain.program(crate::CLOCK);
-        actors.extend(
-            CLOCK_PROGRAM_ACCOUNT_IDS
-                .iter()
-                .map(|id| Actor::new(*id, clock)),
-        );
+        actors.push(self.chain.clock());
         let definitions = [self.collateral_def, self.stable_def, self.protocol_def()];
         actors.extend(definitions.map(|def| Actor::new(def, self.token)));
         actors.extend(self.position_actors());

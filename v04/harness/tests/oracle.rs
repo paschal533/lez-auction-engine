@@ -1,8 +1,9 @@
 //! The oracle actor: init, publish (whole-actor publisher check) and read.
 
 use borsh::BorshSerialize;
+use harness::Key;
 use harness::{Chain, expect_revert};
-use lee::{Actor, PrivateKey, error::LeeError};
+use lee::{Actor, error::LeeError};
 use lee_core::program::{StateReply, TransactionEvent};
 use oracle_core::{OracleMsg, OracleState};
 
@@ -25,7 +26,7 @@ fn forward(to: Actor, msg: &OracleMsg) -> Forward {
 
 struct World {
     chain: Chain,
-    oracle_key: PrivateKey,
+    oracle_key: Key,
     oracle: Actor,
     publisher: Actor,
 }

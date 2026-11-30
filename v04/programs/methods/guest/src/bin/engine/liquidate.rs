@@ -125,7 +125,7 @@ pub fn on_bump(input: &ReceiveInput, position: AccountId, nonce: u64) -> Respons
         fail(EngineError::WrongAccount("record"));
     }
     let current = if input.pre_state.as_ref().is_empty() {
-        if !input.is_authorized {
+        if !input.is_authorized() {
             fail(EngineError::WrongAccount("record"));
         }
         LiquidationRecordState {

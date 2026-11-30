@@ -49,7 +49,7 @@ pub fn on_open(input: &ReceiveInput, o: &OpenArgs, collateral: CollateralState) 
     let config = engine_sender(input, EngineError::WrongAccount("auction"));
     if input.receiver != auction_actor(engine(input), config, o.position, o.nonce)
         || !input.pre_state.as_ref().is_empty()
-        || !input.is_authorized
+        || !input.is_authorized()
     {
         fail(EngineError::WrongAccount("auction"));
     }

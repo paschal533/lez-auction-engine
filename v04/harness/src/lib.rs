@@ -1,6 +1,7 @@
-//! In-process test harness on LEZ v0.4.0-rc1: a `lee::V03State` with our guests and the clock
-//! system program installed, signed public transactions, simulation, and harness-set time; and
-//! [`World`], the deployed token, oracle, mock host and engine the engine tests share.
+//! In-process test harness on LEZ v0.4.1: a `lee::V03State` with our guests and the clock
+//! system program installed, public transactions signed per actor and per zone, simulation, and
+//! harness-set time; and [`World`], the deployed token, oracle, mock host and engine the engine
+//! tests share.
 
 use std::{
     borrow::Cow,
@@ -8,16 +9,17 @@ use std::{
 };
 
 use borsh::{BorshDeserialize, BorshSerialize};
-use clock_core::{CLOCK_01_PROGRAM_ACCOUNT_ID, CLOCK_PROGRAM_ACCOUNT_IDS, ClockAccountData};
+use clock_core::{CLOCK_PROGRAM_ACCOUNT_ID, ClockAccountData};
 use lee::{
-    Account, AccountId, Actor, PrivateKey, PublicAccountEvidence, PublicKey, PublicTransaction,
-    Simulation, V03State,
+    Account, AccountId, Actor, Authority, PublicAccountEvidence, PublicTransaction, Simulation,
+    V03State,
     error::LeeError,
     privacy_preserving_transaction::circuit::ProgramCatalog,
     program::{DEFAULT_PUBLIC_CYCLE_BUDGET, Program},
     public_transaction::{Message, WitnessSet},
+    signature::{INITIAL_KEY_TYPE, PublicAccountSecret, Signer, initial_key, public_account_id},
 };
-use lee_core::{BlockId, Timestamp, program::TransactionEvent};
+use lee_core::{BlockId, Timestamp, account::Nonce, program::TransactionEvent};
 use sha2::{Digest as _, Sha256};
 
 pub mod bidding;
@@ -35,10 +37,60 @@ pub use world::World;
 /// The name `Chain::program` knows the clock system program by.
 pub const CLOCK: &str = "clock";
 
+/// A public account's signing secret, as [`Chain::key`] hands it out. Its account signs with
+/// the key the secret derives at the account's current nonce.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Key(PublicAccountSecret);
+
+impl Key {
+    /// The public account this key holds.
+    #[must_use]
+    pub fn account(&self) -> AccountId {
+        public_account_id(&self.0)
+    }
+
+    /// The secret the key wraps.
+    #[must_use]
+    pub const fn secret(&self) -> &PublicAccountSecret {
+        &self.0
+    }
+
+    /// Proof that the key's account is public (its initial key), which a fresh unsigned account
+    /// needs to be admitted.
+    #[must_use]
+    pub fn evidence(&self) -> PublicAccountEvidence {
+        PublicAccountEvidence::Key(initial_key(&self.0))
+    }
+
+    /// The account as a signer at `nonce`; harness accounts never rotate their key type.
+    fn signer(&self, nonce: Nonce) -> Signer {
+        Signer::new(&self.0, nonce, INITIAL_KEY_TYPE, INITIAL_KEY_TYPE)
+    }
+}
+
+/// Declares `actors`, each [`Authority::Signer`] exactly when its account is one of the
+/// `signers`' accounts and [`Authority::None`] otherwise (R13-8): a signer mark on an account
+/// that does not sign is refused before execution.
+#[must_use]
+pub fn signer_marks(actors: &[Actor], signers: &[&Key]) -> Vec<(Actor, Authority)> {
+    let signing: BTreeSet<AccountId> = signers.iter().map(|key| key.account()).collect();
+    actors
+        .iter()
+        .map(|actor| {
+            let authority = if signing.contains(&actor.account_id) {
+                Authority::Signer
+            } else {
+                Authority::None
+            };
+            (*actor, authority)
+        })
+        .collect()
+}
+
 /// A single-node chain held in memory. Every `send` is its own block.
 ///
 /// Known differences from the LEZ sequencer: the sequencer applies the clock tick last in each
-/// block, while `set_now_ms` writes the clock accounts before the next send; there are no fees and
+/// block, while `set_now_ms` writes the clock account before the next send; there are no fees and
 /// no gas metering in-process (`cycles` simulates, but `send` charges nothing); `fund` force-creates
 /// accounts instead of transferring from a genesis payer; and the harness skips the sequencer's
 /// system-state guard, so the in-process run does not check it.
@@ -46,7 +98,7 @@ pub struct Chain {
     state: V03State,
     catalog: ProgramCatalog,
     programs: BTreeMap<&'static str, AccountId>,
-    keys: BTreeMap<String, PrivateKey>,
+    keys: BTreeMap<String, Key>,
     block: BlockId,
     now_ms: Timestamp,
     /// The declared actors whose state the last `send` changed.
@@ -55,7 +107,8 @@ pub struct Chain {
 
 impl Chain {
     /// Installs each `(name, elf)` at its builtin address and the clock program at its
-    /// name-derived address with its three clock accounts, as LEZ's testnet genesis does.
+    /// name-derived address with its clock account, as LEZ's testnet genesis does. The chain's
+    /// zone is `V03State`'s default, `[0; 32]`.
     pub fn new(programs: &[(&'static str, &'static [u8])]) -> Self {
         let installed: Vec<(&'static str, AccountId, Program)> = programs
             .iter()
@@ -75,7 +128,11 @@ impl Chain {
         let (user, system) = installed.split_at(programs.len());
         let state = V03State::new()
             .with_programs(user.iter().map(|(_, _, program)| program.clone()))
-            .with_named_programs(system.iter().map(|(_, id, program)| (*id, program.clone())));
+            .with_programs_at(
+                system
+                    .iter()
+                    .map(|(_, id, program)| (*id, program.clone(), true)),
+            );
         let catalog = installed
             .into_iter()
             .map(|(_, id, program)| (id, program))
@@ -101,9 +158,16 @@ impl Chain {
             .unwrap_or_else(|| panic!("no program named {name}"))
     }
 
-    /// The every-block clock account's clock actor, the one `AssertTimestamp` reads.
+    /// The clock actor: the clock program on its one clock account (`clock_core::clock_actor()`).
+    #[must_use]
     pub fn clock(&self) -> Actor {
-        Actor::new(CLOCK_01_PROGRAM_ACCOUNT_ID, self.program(CLOCK))
+        clock_core::clock_actor()
+    }
+
+    /// The zone every signature on this chain is bound to.
+    #[must_use]
+    pub const fn zone(&self) -> [u8; 32] {
+        self.state.zone()
     }
 
     /// Replaces `account` with a fresh account holding `native` of the native token.
@@ -112,34 +176,60 @@ impl Chain {
             .force_insert_account(account, Account::funded(native));
     }
 
-    /// A signing key and its public account, the same for the same label on every run.
-    pub fn key(&mut self, label: &str) -> (PrivateKey, AccountId) {
+    /// A signing key and its public account, the same for the same label on every run: the
+    /// secret is the label's SHA-256.
+    pub fn key(&mut self, label: &str) -> (Key, AccountId) {
         let key = self
             .keys
             .entry(label.to_owned())
-            .or_insert_with(|| derive_key(label))
+            .or_insert_with(|| Key(PublicAccountSecret::new(Sha256::digest(label).into())))
             .clone();
-        let account = AccountId::from(&PublicKey::new_from_private_key(&key));
+        let account = key.account();
         (key, account)
     }
 
     /// The public account of every key [`Chain::key`] has handed out, in label order.
     pub fn key_accounts(&self) -> Vec<AccountId> {
-        self.keys
-            .values()
-            .map(|key| AccountId::from(&PublicKey::new_from_private_key(key)))
-            .collect()
+        self.keys.values().map(Key::account).collect()
     }
 
-    /// Signs and applies one public transaction in the next block at `now_ms`.
+    /// Signs and applies one public transaction in the next block at `now_ms`, each declared
+    /// actor marked as [`signer_marks`] does.
     pub fn send(
         &mut self,
         root: Actor,
         actors: &[Actor],
-        signers: &[&PrivateKey],
+        signers: &[&Key],
         msg: &impl BorshSerialize,
     ) -> Result<Vec<TransactionEvent>, LeeError> {
         self.send_with_evidence(root, actors, signers, &[], msg)
+    }
+
+    /// [`Chain::send`] with each declared actor's authority given explicitly.
+    pub fn send_marked(
+        &mut self,
+        root: Actor,
+        actors: &[(Actor, Authority)],
+        signers: &[&Key],
+        msg: &impl BorshSerialize,
+    ) -> Result<Vec<TransactionEvent>, LeeError> {
+        let tx = self.transaction(self.zone(), root, actors, signers, &[], msg);
+        self.apply(tx)
+    }
+
+    /// [`Chain::send`] signed for `zone` instead of the chain's: for tests of zone binding.
+    #[doc(hidden)]
+    pub fn send_for_zone(
+        &mut self,
+        zone: [u8; 32],
+        root: Actor,
+        actors: &[Actor],
+        signers: &[&Key],
+        msg: &impl BorshSerialize,
+    ) -> Result<Vec<TransactionEvent>, LeeError> {
+        let marks = signer_marks(actors, signers);
+        let tx = self.transaction(zone, root, &marks, signers, &[], msg);
+        self.apply(tx)
     }
 
     /// [`Chain::send`] carrying `evidence` that claimed fresh public accounts are public, which
@@ -148,13 +238,24 @@ impl Chain {
         &mut self,
         root: Actor,
         actors: &[Actor],
-        signers: &[&PrivateKey],
+        signers: &[&Key],
         evidence: &[PublicAccountEvidence],
         msg: &impl BorshSerialize,
     ) -> Result<Vec<TransactionEvent>, LeeError> {
+        let marks = signer_marks(actors, signers);
+        let tx = self.transaction(self.zone(), root, &marks, signers, evidence, msg);
+        self.apply(tx)
+    }
+
+    /// Applies `tx` (if it built) in the next block at `now_ms`, recording which declared
+    /// actors' state it changed.
+    fn apply(
+        &mut self,
+        tx: Result<PublicTransaction, LeeError>,
+    ) -> Result<Vec<TransactionEvent>, LeeError> {
         self.last_changed.clear();
-        let tx = self.transaction(root, actors, signers, evidence, msg)?;
-        let declared: Vec<Actor> = tx.message().public_context.actors.iter().copied().collect();
+        let tx = tx?;
+        let declared: Vec<Actor> = tx.message().public_context.actors.keys().copied().collect();
         let before: Vec<Option<Vec<u8>>> = declared.iter().map(|a| self.raw_state(*a)).collect();
         let result = self
             .state
@@ -186,8 +287,9 @@ impl Chain {
         &self.catalog
     }
 
-    /// Sets chain time: the next transactions run at `ms`, and the clock accounts hold `ms`,
-    /// as after the sequencer's per-block clock tick (same `ClockAccountData` encoding).
+    /// Sets chain time: the next transactions run at `ms`, and the clock account
+    /// (`CLOCK_PROGRAM_ACCOUNT_ID`) holds `ms`, as after the sequencer's per-block clock tick
+    /// (same `ClockAccountData` encoding).
     pub fn set_now_ms(&mut self, ms: u64) {
         self.now_ms = ms;
         let clock_program = self.program(CLOCK);
@@ -195,13 +297,12 @@ impl Chain {
             block_id: self.block,
             timestamp: ms,
         };
-        for id in CLOCK_PROGRAM_ACCOUNT_IDS {
-            let account = self
-                .state
-                .get_account_by_id(id)
-                .with_actor_state(clock_program, data.to_bytes().into());
-            self.state.force_insert_account(id, account);
-        }
+        let account = self
+            .state
+            .get_account_by_id(CLOCK_PROGRAM_ACCOUNT_ID)
+            .with_actor_state(clock_program, data.to_bytes().into());
+        self.state
+            .force_insert_account(CLOCK_PROGRAM_ACCOUNT_ID, account);
     }
 
     /// The raw bytes of `actor`'s state, `None` if the account holds none for that program.
@@ -228,7 +329,7 @@ impl Chain {
         &self,
         root: Actor,
         actors: &[Actor],
-        signers: &[&PrivateKey],
+        signers: &[&Key],
         msg: &impl BorshSerialize,
     ) -> (u64, Result<(), LeeError>) {
         self.cycles_with_evidence(root, actors, signers, &[], msg)
@@ -240,20 +341,21 @@ impl Chain {
         &self,
         root: Actor,
         actors: &[Actor],
-        signers: &[&PrivateKey],
+        signers: &[&Key],
         evidence: &[PublicAccountEvidence],
         msg: &impl BorshSerialize,
     ) -> (u64, Result<(), LeeError>) {
-        let tx = match self.transaction(root, actors, signers, evidence, msg) {
+        let marks = signer_marks(actors, signers);
+        let tx = match self.transaction(self.zone(), root, &marks, signers, evidence, msg) {
             Ok(tx) => tx,
             Err(err) => return (0, Err(err)),
         };
         let mut states = HashMap::new();
         let mut admitted: BTreeSet<AccountId> = evidence
             .iter()
-            .map(PublicAccountEvidence::account_id)
+            .filter_map(PublicAccountEvidence::account_id)
             .collect();
-        for actor in &tx.message().public_context.actors {
+        for actor in tx.message().public_context.actors.keys() {
             if let Some(account) = self.state.get_account_by_id_ref(actor.account_id) {
                 admitted.insert(actor.account_id);
                 if let Some(state) = account.data.actor_states.get(&actor.program_account_id) {
@@ -273,26 +375,35 @@ impl Chain {
         )
     }
 
+    /// The fee-exempt transaction declaring `actors` with their marks, signed for `zone` by
+    /// each of `signers` with its key at its account's current nonce.
     fn transaction(
         &self,
+        zone: [u8; 32],
         root: Actor,
-        actors: &[Actor],
-        signers: &[&PrivateKey],
+        actors: &[(Actor, Authority)],
+        signers: &[&Key],
         evidence: &[PublicAccountEvidence],
         msg: &impl BorshSerialize,
     ) -> Result<PublicTransaction, LeeError> {
-        let nonces = signers
+        let signing: Vec<(AccountId, Nonce, Signer)> = signers
             .iter()
             .map(|key| {
-                let account = AccountId::from(&PublicKey::new_from_private_key(key));
-                (account, self.state.get_account_by_id(account).nonce)
+                let account = key.account();
+                let nonce = self.state.get_account_by_id(account).nonce;
+                (account, nonce, key.signer(nonce))
             })
+            .collect();
+        let nonces = signing
+            .iter()
+            .map(|(account, nonce, _)| (*account, *nonce))
             .collect();
         let message = Message {
             admission_evidence: evidence.to_vec(),
             ..Message::try_new(root, actors.iter().copied(), nonces, msg)?
         };
-        let witness = WitnessSet::for_message(&message, signers);
+        let signers: Vec<Signer> = signing.into_iter().map(|(_, _, signer)| signer).collect();
+        let witness = WitnessSet::sign(&message, &zone, &signers);
         Ok(PublicTransaction::new(message, witness))
     }
 }
@@ -309,16 +420,5 @@ pub fn expect_revert(result: Result<Vec<TransactionEvent>, LeeError>, needle: &s
                 "revert does not mention {needle:?}: {err:?}"
             );
         }
-    }
-}
-
-/// SHA-256 of the label, re-hashed until it is a valid secp256k1 scalar.
-fn derive_key(label: &str) -> PrivateKey {
-    let mut seed: [u8; 32] = Sha256::digest(label.as_bytes()).into();
-    loop {
-        if let Ok(key) = PrivateKey::try_new(seed) {
-            return key;
-        }
-        seed = Sha256::digest(seed).into();
     }
 }

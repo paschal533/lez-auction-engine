@@ -211,7 +211,7 @@ mod tests {
         ReceiveInput {
             receiver,
             from,
-            is_authorized: false,
+            grants: Default::default(),
             pre_state: state.into(),
             message: Vec::new(),
         }

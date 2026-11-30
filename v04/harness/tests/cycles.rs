@@ -9,6 +9,7 @@
 
 use auction_engine_params::args::{DEBT_RELIST_DELAY_MS, EngineParamsArgs};
 use engine_core::msg::EngineMsg;
+use harness::Key;
 use harness::{
     World,
     bidding::Bidder,
@@ -16,7 +17,7 @@ use harness::{
     system::{TAKER, TAKER_GENESIS},
     world::RAY,
 };
-use lee::{AccountId, Actor, PrivateKey, PublicAccountEvidence};
+use lee::{AccountId, Actor, PublicAccountEvidence};
 
 const COLLATERAL: u128 = 500_000;
 const DEBT: u128 = 600_000;
@@ -186,7 +187,7 @@ const SHORTFALL: u128 = 10_000;
 fn system_cycles(
     w: &World,
     msg: &EngineMsg,
-    keys: &[&PrivateKey],
+    keys: &[&Key],
     evidence: &[PublicAccountEvidence],
 ) -> (u64, Result<(), lee::error::LeeError>) {
     let actors = w.system_actors(msg);

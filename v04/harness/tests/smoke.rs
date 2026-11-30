@@ -103,4 +103,5 @@ fn clock_actor_holds_now_after_set_now_ms() {
             "time moved past the window"
         );
     }
+    panic!("Task 3: re-pin against v0.4.1's clock (ReadTimestamp)");
 }

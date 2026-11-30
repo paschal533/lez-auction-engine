@@ -383,6 +383,7 @@ fn clock_assert_matches_the_clock_program() {
             borsh::to_vec(&theirs).expect("encodes")
         );
     }
+    panic!("Task 3: re-pin against v0.4.1's clock (ReadTimestamp)");
 }
 
 #[test]

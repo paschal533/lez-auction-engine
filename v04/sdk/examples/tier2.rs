@@ -33,7 +33,8 @@
 //!
 //! Prints each transaction's hash, simulated cycles, `gas_limit` and fee, and `tier2 complete` on
 //! success; any failed check exits non-zero. Driven by `v04/scripts/e2e.sh` (stage `tier2`, after
-//! `system`), with the environment of `examples/slice.rs`. Its keys derive from `RUN_TAG` +
+//! `system`), with the environment of `examples/slice.rs` (including `SLACK_MS` and
+//! `CLOCK_GRANULARITY_MS`). Its keys derive from `RUN_TAG` +
 //! `/tier2`, so it never collides with the other stages' configs on the same sequencer.
 
 use std::time::{Duration, Instant};
@@ -672,7 +673,7 @@ async fn main() -> Res<()> {
     let programs = Programs::from_env()?;
     let slack_ms = sdk::session::slack_ms_from_env()?;
     let run_tag = std::env::var("RUN_TAG").unwrap_or_else(|_| "e2e".into());
-    let granularity_ms = sdk::recommended_clock_granularity(slack_ms);
+    let granularity_ms = sdk::session::clock_granularity_ms_from_env()?;
     let mut live = Live::connect(format!("{run_tag}/tier2"), granularity_ms)?;
     let wallet = Wallet::from_env_with_client(live.client.clone())?;
     println!(

@@ -9,7 +9,8 @@
 //! - `TOKEN_PROGRAM`, `ORACLE_PROGRAM`, `HOST_PROGRAM`, `RELAY_PROGRAM`, `ENGINE_PROGRAM`: the
 //!   deployed program accounts (the loader's header accounts);
 //! - `PAYER`: the fee payer, whose key the wallet (`LEE_WALLET_HOME_DIR`) holds;
-//! - optional `RUN_TAG` (fresh actor keys per tag) and `SLACK_MS` (the config's clock slack).
+//! - optional `RUN_TAG` (fresh actor keys per tag), `SLACK_MS` (the config's clock slack) and
+//!   `CLOCK_GRANULARITY_MS` (the config's clock granularity, default 1 000 ms).
 //!
 //! Every other actor (admin, host params, token definitions, owners, keeper, bidder) signs with a
 //! key derived from `RUN_TAG` and its label; only the payer pays fees.
@@ -218,7 +219,7 @@ async fn main() -> Res<()> {
     let programs = Programs::from_env()?;
     let slack_ms = sdk::session::slack_ms_from_env()?;
     let tag = std::env::var("RUN_TAG").unwrap_or_else(|_| "slice".into());
-    let granularity_ms = sdk::recommended_clock_granularity(slack_ms);
+    let granularity_ms = sdk::session::clock_granularity_ms_from_env()?;
     let mut live = Live::connect(tag, granularity_ms)?;
     println!(
         "payer {} balance {}",

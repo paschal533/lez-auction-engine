@@ -6,7 +6,7 @@
 //! Environment: `SEQUENCER_URL` (default `http://127.0.0.1:3040`); `TOKEN_PROGRAM`,
 //! `ORACLE_PROGRAM`, `HOST_PROGRAM`, `RELAY_PROGRAM`, `ENGINE_PROGRAM` (the deployed program
 //! accounts); `PAYER`, the fee payer whose key the wallet (`LEE_WALLET_HOME_DIR`) holds; optional
-//! `SLACK_MS`. Every other actor signs with a key derived from the session tag and its label;
+//! `SLACK_MS` and `CLOCK_GRANULARITY_MS`. Every other actor signs with a key derived from the session tag and its label;
 //! only the payer pays fees.
 
 use std::{collections::BTreeMap, env, error::Error, str::FromStr, time::Duration};
@@ -41,6 +41,10 @@ pub const WHALE_COLLATERAL: u128 = 1_000_000_000_000;
 /// The block interval of `networks/local.json` is 15 s; a claim made at the head block must
 /// still cover the clock of the block that includes it (ADR-058).
 pub const DEFAULT_SLACK_MS: u64 = 60_000;
+/// The examples' clock granularity: public transactions only, so a fine step keeps nearly the
+/// whole slack as inclusion-lag tolerance (a claim is accepted while the engine's reading is at
+/// most `slack_ms - g + 1` past it, ruling R13-12).
+pub const DEFAULT_CLOCK_GRANULARITY_MS: u64 = 1_000;
 const POLL: Duration = Duration::from_secs(1);
 const INCLUSION_TIMEOUT: Duration = Duration::from_secs(180);
 
@@ -117,6 +121,18 @@ pub fn slack_ms_from_env() -> Res<u64> {
     match env::var("SLACK_MS") {
         Ok(raw) => Ok(raw.parse()?),
         Err(_) => Ok(DEFAULT_SLACK_MS),
+    }
+}
+
+/// `CLOCK_GRANULARITY_MS` from the environment, else [`DEFAULT_CLOCK_GRANULARITY_MS`]. The
+/// engine's `Init` refuses a value outside `1..=slack_ms + 1`.
+///
+/// # Errors
+/// If `CLOCK_GRANULARITY_MS` is set but not a number.
+pub fn clock_granularity_ms_from_env() -> Res<u64> {
+    match env::var("CLOCK_GRANULARITY_MS") {
+        Ok(raw) => Ok(raw.parse()?),
+        Err(_) => Ok(DEFAULT_CLOCK_GRANULARITY_MS),
     }
 }
 
@@ -319,9 +335,12 @@ impl Live {
 
     /// The time claim an engine instruction makes now: [`Live::now_ms`] (the clock account, not
     /// the sequencer's block header) rounded down to the session's
-    /// [`Live::clock_granularity_ms`], as the engine reads the clock (ruling R13-1). The engine
-    /// compares it with the rounded reading of the block before the one including it, which is
-    /// never earlier, so the claim holds while inclusion lags the head by less than the slack.
+    /// [`Live::clock_granularity_ms`] `g`, as the engine reads the clock (ruling R13-1). The
+    /// engine's reading `r` (the rounded clock of the block before the one including it) is never
+    /// earlier than the claim `c`, and the claim is accepted iff `r - c <= slack_ms - g + 1`
+    /// (ruling R13-12). At `g = 1` that is the full slack; at `g = slack_ms / 2` at most one
+    /// rounding boundary may be crossed, so an inclusion lag of `g + 1` ms can already be
+    /// refused in the worst case.
     ///
     /// # Errors
     /// As [`Live::now_ms`].

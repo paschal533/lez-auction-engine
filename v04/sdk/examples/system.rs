@@ -11,8 +11,8 @@
 //! the protocol supply equal to genesis + minted − burned (all of it in the taker's holding).
 //!
 //! Driven by `v04/scripts/e2e.sh` (stage `system`, after `slice`), with the environment of
-//! `examples/slice.rs`: `SEQUENCER_URL`, the five program accounts, `PAYER`, optional `RUN_TAG`
-//! and `SLACK_MS`. Its keys derive from `RUN_TAG` + `/system`, so it never collides with the
+//! `examples/slice.rs`: `SEQUENCER_URL`, the five program accounts, `PAYER`, optional `RUN_TAG`,
+//! `SLACK_MS` and `CLOCK_GRANULARITY_MS`. Its keys derive from `RUN_TAG` + `/system`, so it never collides with the
 //! slice's config on the same sequencer. The session, signers and token/oracle/host fixtures are
 //! `sdk::session`'s, shared with `examples/slice.rs`.
 
@@ -351,7 +351,7 @@ async fn main() -> Res<()> {
     let programs = Programs::from_env()?;
     let slack_ms = sdk::session::slack_ms_from_env()?;
     let run_tag = std::env::var("RUN_TAG").unwrap_or_else(|_| "e2e".into());
-    let granularity_ms = sdk::recommended_clock_granularity(slack_ms);
+    let granularity_ms = sdk::session::clock_granularity_ms_from_env()?;
     let mut live = Live::connect(format!("{run_tag}/system"), granularity_ms)?;
     println!(
         "payer {} balance {}, head clock {} ms, slack {slack_ms} ms, clock granularity \

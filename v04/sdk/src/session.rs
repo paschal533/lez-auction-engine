@@ -25,7 +25,7 @@ use sequencer_service_rpc::{RpcClient as _, SequencerClient, SequencerClientBuil
 use sha2::{Digest as _, Sha256};
 use token_core::{Holding, TokenMsg, holding_actor};
 
-use crate::{Plan, Sent, Snapshot, StateSource, live::Wallet};
+use crate::{Plan, Sent, Snapshot, StateSource, live::Wallet, rounded_claim_ms};
 
 /// The examples' error type.
 pub type Res<T> = Result<T, Box<dyn Error + Send + Sync>>;
@@ -127,20 +127,29 @@ pub fn derive_key(tag: &str, label: &str) -> PublicAccountSecret {
 }
 
 /// A plan for a non-engine message (token, oracle, host, relay): the SDK simulates, fits and
-/// sends any program's message the same way.
+/// sends any program's message the same way. `marks` are the declared actors marked
+/// `Authority::Signer`, each the smallest set its program needs (ruling R13-9); their accounts
+/// are the plan's signers.
 ///
 /// # Errors
 /// If `msg` does not encode.
 pub fn plan(
     root: Actor,
     actors: Vec<Actor>,
-    signers: Vec<AccountId>,
+    marks: Vec<Actor>,
     evidence: Vec<PublicAccountEvidence>,
     msg: &impl BorshSerialize,
 ) -> Res<Plan> {
+    let mut signers: Vec<AccountId> = Vec::new();
+    for actor in &marks {
+        if !signers.contains(&actor.account_id) {
+            signers.push(actor.account_id);
+        }
+    }
     Ok(Plan {
         root,
         actors,
+        signer_marks: marks,
         signers,
         evidence,
         message: borsh::to_vec(msg)?,
@@ -181,6 +190,9 @@ pub struct Live {
     pub client: SequencerClient,
     pub payer: AccountId,
     pub rows: Vec<Row>,
+    /// The granularity the session's engine config reads the clock in, ms: what
+    /// [`Live::claim_ms`] rounds to.
+    pub clock_granularity_ms: u64,
     wallet: Wallet,
     tag: String,
     keys: BTreeMap<AccountId, PublicAccountSecret>,
@@ -188,11 +200,11 @@ pub struct Live {
 
 impl Live {
     /// Connects to `SEQUENCER_URL` with the wallet's key for `PAYER`; signer keys derive from
-    /// `tag`.
+    /// `tag`; engine time claims round to `clock_granularity_ms`.
     ///
     /// # Errors
     /// If the environment, the client or the wallet fails, or the wallet lacks the payer's key.
-    pub fn connect(tag: String) -> Res<Self> {
+    pub fn connect(tag: String, clock_granularity_ms: u64) -> Res<Self> {
         let url = env::var("SEQUENCER_URL").unwrap_or_else(|_| "http://127.0.0.1:3040".into());
         let client = SequencerClientBuilder::default().build(url.as_str())?;
         let wallet = Wallet::from_env_with_client(client.clone())?;
@@ -207,6 +219,7 @@ impl Live {
             client,
             payer,
             rows: Vec::new(),
+            clock_granularity_ms,
             wallet,
             tag,
             keys: BTreeMap::from([(payer, payer_key)]),
@@ -290,7 +303,9 @@ impl Live {
         })
     }
 
-    /// The every-block clock's timestamp at the head, ms: the time claims are made at.
+    /// The clock account's timestamp at the head, ms, unrounded: the time of the head block, which
+    /// the sequencer's last transaction of each block writes. A transaction included later reads
+    /// the clock at the block before its own, so at or after this.
     ///
     /// # Errors
     /// If the sequencer fails or the clock holds no clock state.
@@ -300,6 +315,21 @@ impl Live {
             .await?
             .ok_or("the clock account holds no clock state: wrong clock program id?")?;
         Ok(ClockAccountData::from_bytes(&bytes).timestamp)
+    }
+
+    /// The time claim an engine instruction makes now: [`Live::now_ms`] (the clock account, not
+    /// the sequencer's block header) rounded down to the session's
+    /// [`Live::clock_granularity_ms`], as the engine reads the clock (ruling R13-1). The engine
+    /// compares it with the rounded reading of the block before the one including it, which is
+    /// never earlier, so the claim holds while inclusion lags the head by less than the slack.
+    ///
+    /// # Errors
+    /// As [`Live::now_ms`].
+    pub async fn claim_ms(&self) -> Res<u64> {
+        Ok(rounded_claim_ms(
+            self.now_ms().await?,
+            self.clock_granularity_ms,
+        ))
     }
 
     /// Simulates, fits, sends and confirms `plan`, then records the fee the payer was charged.
@@ -378,8 +408,14 @@ impl Setup {
         let init_oracle = OracleMsg::Init {
             publisher: Actor::new(s.publisher.account, s.p.relay),
         };
-        let signers = vec![oracle_key.account];
-        let pl = plan(s.oracle, vec![s.oracle], signers, vec![], &init_oracle)?;
+        // The oracle's own actor, at its signing account.
+        let pl = plan(
+            s.oracle,
+            vec![s.oracle],
+            vec![s.oracle],
+            vec![],
+            &init_oracle,
+        )?;
         live.run("oracle: init", &pl).await?;
         let (label, price_ray) = first_price;
         s.publish(live, label, price_ray).await?;
@@ -392,8 +428,8 @@ impl Setup {
             redemption_price_ray: REDEMPTION_PRICE_RAY,
             min_cr_ray: MIN_CR_RAY,
         };
-        let signers = vec![s.params_key.account];
-        let pl = plan(s.params, vec![s.params], signers, vec![], &init_host)?;
+        // The host params actor, at the params key's account.
+        let pl = plan(s.params, vec![s.params], vec![s.params], vec![], &init_host)?;
         live.run("host: init", &pl).await?;
         Ok(s)
     }
@@ -413,8 +449,9 @@ impl Setup {
             cdef_actor,
             holding_actor(t, self.whale.account, cdef.account),
         ];
-        let signers = vec![cdef.account];
-        let pl = plan(cdef_actor, actors, signers, evidence, &new_collateral)?;
+        // Each definition marks its own token actor, at its signing account.
+        let marks = vec![cdef_actor];
+        let pl = plan(cdef_actor, actors, marks, evidence, &new_collateral)?;
         live.run("token: collateral def", &pl).await?;
         let sdef_actor = Actor::new(sdef.account, t);
         let new_stable = TokenMsg::NewDefinition {
@@ -425,15 +462,17 @@ impl Setup {
         let pl = plan(
             sdef_actor,
             vec![sdef_actor],
-            vec![sdef.account],
+            vec![sdef_actor],
             vec![],
             &new_stable,
         )?;
         live.run("token: stablecoin def", &pl).await
     }
 
-    /// The publisher (a relay actor) publishes `price_ray` at the head clock's time, with zero
-    /// confidence.
+    /// The publisher (a relay actor) publishes `price_ray` stamped with the time claim at the
+    /// head ([`Live::claim_ms`]), with zero confidence. A stamp after a later instruction's claim
+    /// would be clamped to that claim by the engine's TWAP ring, so the publication is stamped
+    /// in the engine's own rounded time.
     ///
     /// # Errors
     /// If the send fails.
@@ -456,7 +495,7 @@ impl Setup {
         let publisher = Actor::new(self.publisher.account, self.p.relay);
         let publish = OracleMsg::Publish {
             price_ray,
-            timestamp_ms: live.now_ms().await?,
+            timestamp_ms: live.claim_ms().await?,
             confidence,
         };
         let forward = Forward {
@@ -465,6 +504,7 @@ impl Setup {
         };
         let evidence = live.key_evidence_if_fresh(&self.publisher).await?;
         let actors = vec![publisher, self.oracle];
+        // Nobody signs: the oracle checks the sender is the publisher's relay actor.
         let pl = plan(publisher, actors, vec![], evidence, &forward)?;
         live.run(label, &pl).await
     }
@@ -474,12 +514,25 @@ impl Setup {
     /// # Errors
     /// If the send fails.
     pub async fn bind(&self, live: &mut Live, config: Actor) -> Res<()> {
+        let pl = self.bind_plan(config)?;
+        live.run("host: bind engine", &pl).await
+    }
+
+    /// The host binding `config`, signed by the params key, marking the params actor.
+    ///
+    /// # Errors
+    /// If the message does not encode.
+    pub fn bind_plan(&self, config: Actor) -> Res<Plan> {
         let bind = HostMsg::SetLiquidationEngine {
             engine_actor: config,
         };
-        let signers = vec![self.params_key.account];
-        let pl = plan(self.params, vec![self.params], signers, vec![], &bind)?;
-        live.run("host: bind engine", &pl).await
+        plan(
+            self.params,
+            vec![self.params],
+            vec![self.params],
+            vec![],
+            &bind,
+        )
     }
 
     fn proxied(&self, message: HostMsg) -> HostMsg {
@@ -515,47 +568,86 @@ impl Setup {
         collateral: u128,
         debt: u128,
     ) -> Res<AccountId> {
+        let evidence = live.key_evidence_if_fresh(owner).await?;
+        let pl = self.fund_plan(owner.account, collateral, evidence)?;
+        live.run("token: fund owner", &pl).await?;
+        let pl = self.open_plan(owner.account, collateral)?;
+        live.run("host: open position", &pl).await?;
+        let pl = self.generate_plan(owner.account, debt)?;
+        live.run("host: generate debt", &pl).await?;
+        let [position, _, _] = self.seized_actors(owner.account);
+        Ok(position.account_id)
+    }
+
+    /// The whale's transfer of `collateral` to `owner`, signed by the whale, marking the whale's
+    /// token actor (the debit); `evidence` admits a fresh `owner`.
+    ///
+    /// # Errors
+    /// If the message does not encode.
+    pub fn fund_plan(
+        &self,
+        owner: AccountId,
+        collateral: u128,
+        evidence: Vec<PublicAccountEvidence>,
+    ) -> Res<Plan> {
         let (t, cdef) = (self.p.token, self.collateral_def);
-        let owner_collateral = holding_actor(t, owner.account, cdef);
         let whale_actor = Actor::new(self.whale.account, t);
         let fund = TokenMsg::Transfer {
             definition: cdef,
-            to: owner.account,
+            to: owner,
             amount: collateral,
         };
-        let evidence = live.key_evidence_if_fresh(owner).await?;
-        let whale_collateral = holding_actor(t, self.whale.account, cdef);
-        let actors = vec![whale_actor, whale_collateral, owner_collateral];
-        let signers = vec![self.whale.account];
-        let pl = plan(whale_actor, actors, signers, evidence, &fund)?;
-        live.run("token: fund owner", &pl).await?;
+        let actors = vec![
+            whale_actor,
+            holding_actor(t, self.whale.account, cdef),
+            holding_actor(t, owner, cdef),
+        ];
+        plan(whale_actor, actors, vec![whale_actor], evidence, &fund)
+    }
 
-        let proxy = Actor::new(owner.account, self.p.host);
-        let [position, _, vault_collateral] = self.seized_actors(owner.account);
-        let open = self.proxied(HostMsg::OpenPosition {
-            owner: owner.account,
-            collateral,
-        });
-        let owner_actor = Actor::new(owner.account, t);
+    /// `owner` opens a mock-host position with `collateral` through its host proxy, signed by
+    /// `owner`, marking the proxy `(owner, H)` (the host's caller check) and the owner's token
+    /// actor `(owner, T)` (the deposit's debit).
+    ///
+    /// # Errors
+    /// If the message does not encode.
+    pub fn open_plan(&self, owner: AccountId, collateral: u128) -> Res<Plan> {
+        let (proxy, owner_actor) = (
+            Actor::new(owner, self.p.host),
+            Actor::new(owner, self.p.token),
+        );
+        let [position, _, vault_collateral] = self.seized_actors(owner);
+        let open = self.proxied(HostMsg::OpenPosition { owner, collateral });
         let actors = vec![
             proxy,
             self.params,
             position,
             owner_actor,
-            owner_collateral,
+            holding_actor(self.p.token, owner, self.collateral_def),
             vault_collateral,
         ];
-        let pl = plan(proxy, actors, vec![owner.account], vec![], &open)?;
-        live.run("host: open position", &pl).await?;
+        plan(proxy, actors, vec![proxy, owner_actor], vec![], &open)
+    }
 
+    /// `owner` generates `debt` on its position (minted to its own stablecoin holding), signed by
+    /// `owner`, marking only its host proxy `(owner, H)`.
+    ///
+    /// # Errors
+    /// If the message does not encode.
+    pub fn generate_plan(&self, owner: AccountId, debt: u128) -> Res<Plan> {
+        let t = self.p.token;
+        let proxy = Actor::new(owner, self.p.host);
+        let [position, _, _] = self.seized_actors(owner);
         let generate = self.proxied(HostMsg::GenerateDebt {
             normalized_debt: debt,
         });
-        let sdef = Actor::new(self.stable_def, t);
-        let owner_stable = holding_actor(t, owner.account, self.stable_def);
-        let actors = vec![proxy, self.params, position, sdef, owner_stable];
-        let pl = plan(proxy, actors, vec![owner.account], vec![], &generate)?;
-        live.run("host: generate debt", &pl).await?;
-        Ok(position.account_id)
+        let actors = vec![
+            proxy,
+            self.params,
+            position,
+            Actor::new(self.stable_def, t),
+            holding_actor(t, owner, self.stable_def),
+        ];
+        plan(proxy, actors, vec![proxy], vec![], &generate)
     }
 }

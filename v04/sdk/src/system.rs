@@ -59,7 +59,7 @@ use token_core::{Holding, holding_seed};
 
 use crate::{
     SdkError,
-    builder::{Deployment, Plan},
+    builder::{Deployment, Marks, Plan},
     simulate::StateSource,
 };
 
@@ -129,11 +129,13 @@ pub fn plan_set_engine_params(
         ref_oracle: args.ref_oracle,
         ext: Box::new(args.ext),
     };
-    Plan::new(proxy, actors, vec![admin], Vec::new(), &msg)
+    Plan::new(proxy, actors, Marks::Proxy(proxy), Vec::new(), &msg)
 }
 
 /// `SetSlack` at the admin's proxy, signed by the admin: the proxy and the config, and the
-/// config's recorded collateral actor (`SlackUpdate`) if it has one, as read from `source`.
+/// config's recorded collateral actor (`SlackUpdate`) if it has one, as read from `source`. The
+/// new `clock_granularity_ms` must lie in `1..=slack_ms + 1` (ruling R13-2; see
+/// [`crate::recommended_clock_granularity`]).
 ///
 /// # Errors
 /// [`SdkError::MissingState`] if the config is absent or does not decode; [`SdkError::Encode`].
@@ -142,6 +144,7 @@ pub fn plan_set_slack(
     d: &Deployment,
     admin: AccountId,
     slack_ms: u64,
+    clock_granularity_ms: u64,
 ) -> Result<Plan, SdkError> {
     let proxy = Actor::new(admin, d.engine);
     let state = config_state(source, d.config)?;
@@ -154,10 +157,9 @@ pub fn plan_set_slack(
     let msg = EngineMsg::SetSlack {
         salt: d.salt,
         slack_ms,
-        // Plan 13 Task 3 placeholder: the SDK task replaces it with a caller-chosen value.
-        clock_granularity_ms: 1,
+        clock_granularity_ms,
     };
-    Plan::new(proxy, actors, vec![admin], Vec::new(), &msg)
+    Plan::new(proxy, actors, Marks::Proxy(proxy), Vec::new(), &msg)
 }
 
 /// `ObserveFeed` at the collateral actor, permissionless: collateral actor, host params, oracle,
@@ -177,7 +179,7 @@ pub fn plan_observe_feed(
         collateral_def,
         now_ms,
     };
-    Plan::new(root, actors, Vec::new(), Vec::new(), &msg)
+    Plan::new(root, actors, Marks::Nobody, Vec::new(), &msg)
 }
 
 /// `SettleDebt` at the config, permissionless: config, accounting, the buffer's stablecoin
@@ -202,7 +204,7 @@ pub fn plan_settle_debt(
         config: d.config.account_id,
         amount,
     };
-    Plan::new(d.config, actors, Vec::new(), reading.evidence, &msg)
+    Plan::new(d.config, actors, Marks::Nobody, reading.evidence, &msg)
 }
 
 /// `StartSurplus` at the config, permissionless: config, accounting, the buffer's stablecoin
@@ -248,10 +250,11 @@ pub fn plan_start_surplus(
         nonce,
         now_ms,
     };
-    Plan::new(d.config, actors, Vec::new(), reading.evidence, &msg)
+    Plan::new(d.config, actors, Marks::Nobody, reading.evidence, &msg)
 }
 
-/// `TakeSurplus` at the config, signed by the taker: config, clock, the auction, its vault's
+/// `TakeSurplus` at the config, signed by the taker, whose token actor `(taker, T)` it marks
+/// `Signer` (ruling R13-9): config, clock, the auction, its vault's
 /// token actor and stablecoin holding, the accounting, the taker's token actor (the protocol
 /// burn) with its protocol and stablecoin holdings, the protocol definition.
 ///
@@ -279,7 +282,13 @@ pub fn plan_take_surplus(d: &Deployment, args: TakeArgs) -> Result<Plan, SdkErro
         max_protocol_in: args.limit,
         now_ms: args.now_ms,
     };
-    Plan::new(d.config, actors, vec![args.taker], Vec::new(), &msg)
+    Plan::new(
+        d.config,
+        actors,
+        Marks::Payer(d.holding(args.taker)),
+        Vec::new(),
+        &msg,
+    )
 }
 
 /// `CloseSurplus` at the config, permissionless: config, clock, the auction, its vault's
@@ -311,7 +320,7 @@ pub fn plan_close_surplus(
         nonce,
         now_ms,
     };
-    Plan::new(d.config, actors, Vec::new(), Vec::new(), &msg)
+    Plan::new(d.config, actors, Marks::Nobody, Vec::new(), &msg)
 }
 
 /// `StartDebt` at the config, permissionless: config, accounting, the buffer's stablecoin
@@ -347,10 +356,11 @@ pub fn plan_start_debt(
         nonce,
         now_ms,
     };
-    Plan::new(d.config, actors, Vec::new(), reading.evidence, &msg)
+    Plan::new(d.config, actors, Marks::Nobody, reading.evidence, &msg)
 }
 
-/// `TakeDebt` at the config, signed by the taker: config, clock, the auction, the accounting,
+/// `TakeDebt` at the config, signed by the taker, whose token actor `(taker, T)` it marks
+/// `Signer` (ruling R13-9): config, clock, the auction, the accounting,
 /// the taker's token actor and stablecoin holding, the stablecoin definition (the burn), the
 /// protocol definition and the taker's protocol holding (the mint through the config).
 ///
@@ -376,7 +386,13 @@ pub fn plan_take_debt(d: &Deployment, args: TakeArgs) -> Result<Plan, SdkError> 
         min_protocol_out: args.limit,
         now_ms: args.now_ms,
     };
-    Plan::new(d.config, actors, vec![args.taker], Vec::new(), &msg)
+    Plan::new(
+        d.config,
+        actors,
+        Marks::Payer(d.holding(args.taker)),
+        Vec::new(),
+        &msg,
+    )
 }
 
 /// `CloseDebt` at the config, permissionless: config, clock, the auction, the accounting.
@@ -390,7 +406,7 @@ pub fn plan_close_debt(d: &Deployment, nonce: u64, now_ms: u64) -> Result<Plan, 
         nonce,
         now_ms,
     };
-    Plan::new(d.config, actors, Vec::new(), Vec::new(), &msg)
+    Plan::new(d.config, actors, Marks::Nobody, Vec::new(), &msg)
 }
 
 /// `CheckSolvency` at the config, permissionless: config, accounting, the buffer's stablecoin
@@ -418,7 +434,7 @@ pub fn plan_check_solvency(
         config: d.config.account_id,
         now_ms,
     };
-    Plan::new(d.config, actors, Vec::new(), reading.evidence, &msg)
+    Plan::new(d.config, actors, Marks::Nobody, reading.evidence, &msg)
 }
 
 /// The evidence a system plan that reads the buffer needs: `Pda` for the buffer's stablecoin

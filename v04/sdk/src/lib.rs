@@ -18,7 +18,8 @@ use std::fmt;
 pub use builder::{
     BidArgs, Deployment, InitArgs, LiquidateArgs, OracleBounds, Plan, plan_bid,
     plan_claim_leftover, plan_init, plan_liquidate, plan_set_collateral, plan_set_collateral_with,
-    plan_set_pause_level, plan_settle_empty, recommended_risk, recommended_risk_for,
+    plan_set_pause_level, plan_settle_empty, recommended_clock_granularity, recommended_risk,
+    recommended_risk_for, rounded_claim_ms,
 };
 pub use live::{Sent, Snapshot, confirm, max_fee, send, send_signed, simulate};
 pub use risk_core::args::RiskArgs;

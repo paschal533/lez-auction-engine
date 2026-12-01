@@ -110,7 +110,7 @@ async fn donate(
         to: buffer,
         amount,
     };
-    let pl = plan(from, actors, vec![donor.account], vec![], &transfer)?;
+    let pl = plan(from, actors, vec![from], vec![], &transfer)?;
     live.run(&format!("token: donate {amount}"), &pl).await
 }
 
@@ -136,6 +136,7 @@ async fn engine_up(live: &mut Live, s: &Setup, taker: AccountId, slack_ms: u64) 
             supply: GENESIS,
         }),
         ext: risk_core::EngineExtArgs::legacy(),
+        clock_granularity_ms: live.clock_granularity_ms,
     };
     let init = sdk::plan_init(s.p.engine, admin.account, args)?;
     live.run("engine: Init", &init).await?;
@@ -143,7 +144,7 @@ async fn engine_up(live: &mut Live, s: &Setup, taker: AccountId, slack_ms: u64) 
     let config = engine_core::actors::config_actor(s.p.engine, admin.account, SALT);
     let snapshot = live.snapshot(&[config.account_id]).await?;
     let d = Deployment::load(&snapshot, s.p.engine, config.account_id)?;
-    let now = live.now_ms().await?;
+    let now = live.claim_ms().await?;
     let collateral = CollateralArgs::defaults_for_tests();
     let set = sdk::plan_set_collateral(&d, s.collateral_def, collateral, now)?;
     live.run("engine: SetCollateral", &set).await?;
@@ -168,7 +169,7 @@ async fn book_shortfall(live: &mut Live, s: &Setup, d: &Deployment) -> Res<u128>
         collateral_def: s.collateral_def,
         position,
         nonce: 0,
-        now_ms: live.now_ms().await?,
+        now_ms: live.claim_ms().await?,
     };
     let liq = sdk::plan_liquidate(d, &args, &s.seized_actors(owner.account))?;
     live.run("engine: Liquidate (lot 3)", &liq).await?;
@@ -186,7 +187,7 @@ async fn debt_auction(live: &mut Live, d: &Deployment, taker: AccountId) -> Res<
         return Err("the buffer holding exists before any credit".into());
     }
     println!("buffer holding absent: StartDebt carries its Pda evidence");
-    let start = sdk::plan_start_debt(&source, d, 0, live.now_ms().await?)?;
+    let start = sdk::plan_start_debt(&source, d, 0, live.claim_ms().await?)?;
     live.run("engine: StartDebt", &start).await?;
     let auction = live
         .state(d.debt(0), "debt auction", DebtAuctionState::decode)
@@ -196,7 +197,7 @@ async fn debt_auction(live: &mut Live, d: &Deployment, taker: AccountId) -> Res<
         nonce: 0,
         amount_coin: auction.lot_left,
         limit: auction.start_amount,
-        now_ms: live.now_ms().await?,
+        now_ms: live.claim_ms().await?,
     };
     live.run("engine: TakeDebt (whole)", &sdk::plan_take_debt(d, take)?)
         .await
@@ -205,7 +206,7 @@ async fn debt_auction(live: &mut Live, d: &Deployment, taker: AccountId) -> Res<
 /// `StartSurplus 0`, then `taker` takes the whole lot, paying at most its protocol balance.
 async fn surplus_auction(live: &mut Live, d: &Deployment, taker: AccountId) -> Res<()> {
     let source = system_source(live, d).await?;
-    let start = sdk::plan_start_surplus(&source, d, 0, live.now_ms().await?)?;
+    let start = sdk::plan_start_surplus(&source, d, 0, live.claim_ms().await?)?;
     live.run("engine: StartSurplus", &start).await?;
     let auction = live
         .state(d.surplus(0), "surplus auction", SurplusAuctionState::decode)
@@ -215,7 +216,7 @@ async fn surplus_auction(live: &mut Live, d: &Deployment, taker: AccountId) -> R
         nonce: 0,
         amount_coin: auction.lot_left,
         limit: live.balance(d.holding_of(taker, d.protocol_def)).await?,
-        now_ms: live.now_ms().await?,
+        now_ms: live.claim_ms().await?,
     };
     live.run(
         "engine: TakeSurplus (whole)",
@@ -250,7 +251,7 @@ async fn system(live: &mut Live, s: &Setup, d: &Deployment, taker: &Signer) -> R
     surplus_auction(live, d, taker.account).await?;
 
     let source = system_source(live, d).await?;
-    let now_ms = live.now_ms().await?;
+    let now_ms = live.claim_ms().await?;
     let decision = predicted_solvency(&source, d, now_ms)?;
     if decision != SolvencyDecision::Healthy {
         return Err(format!("CheckSolvency would decide {decision:?}, expected Healthy").into());
@@ -350,9 +351,11 @@ async fn main() -> Res<()> {
     let programs = Programs::from_env()?;
     let slack_ms = sdk::session::slack_ms_from_env()?;
     let run_tag = std::env::var("RUN_TAG").unwrap_or_else(|_| "e2e".into());
-    let mut live = Live::connect(format!("{run_tag}/system"))?;
+    let granularity_ms = sdk::recommended_clock_granularity(slack_ms);
+    let mut live = Live::connect(format!("{run_tag}/system"), granularity_ms)?;
     println!(
-        "payer {} balance {}, head clock {} ms, slack {slack_ms} ms",
+        "payer {} balance {}, head clock {} ms, slack {slack_ms} ms, clock granularity \
+         {granularity_ms} ms",
         live.payer,
         live.client.get_account_balance(live.payer).await?,
         live.now_ms().await?

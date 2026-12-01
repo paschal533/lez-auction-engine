@@ -13,6 +13,21 @@
 //! that debit them; engine actors written by their own seed-granted messages need none (S9). No
 //! plan here touches a fresh non-signer plain account, so none here carries
 //! `PublicAccountEvidence::Key`.
+//!
+//! Authority (ruling R13-9, least privilege): a plan marks [`Authority::Signer`] only on its
+//! signer's engine proxy `(signer, E)` (the root of an admin, keeper or owner instruction) and, for
+//! a payer whose tokens the engine debits, on that payer's token actor `(payer, T)`; every other
+//! declared actor is [`Authority::None`]. A root holds a grant only over the actors marked
+//! `Signer`, and LEZ refuses a `Signer` mark on an account that does not sign, so a plan marks
+//! only its own signer's actor. Fee payment is separate: LEZ reserves the fee from the declared
+//! payer in its own settlement invocation, authorised by the fee declaration and the payer's
+//! signature, never by a mark on the plan's actors.
+//!
+//! Time claims (ruling R13-1): the engine reads the clock rounded down to the config's
+//! `clock_granularity_ms` `g` and accepts a claim `now_ms` iff `now_ms <= r` and
+//! `r + (g - 1) <= now_ms + slack_ms`, where `r` is the rounded reading of the previous block's
+//! time. [`rounded_claim_ms`] of a clock reading at or before that block is such a claim whenever
+//! `g - 1 <= slack_ms` and the reading is not older than the slack allows.
 
 use auction_engine_params::args::{CollateralArgs, EngineParamsArgs};
 use engine_core::{
@@ -24,7 +39,7 @@ use engine_core::{
     msg::{EngineMsg, ProtocolGenesis},
     state::ConfigState,
 };
-use lee::{AccountId, Actor, PublicAccountEvidence};
+use lee::{AccountId, Actor, Authority, PublicAccountEvidence};
 use risk_core::{EngineExtArgs, RiskArgs};
 use token_core::holding_actor;
 
@@ -37,6 +52,9 @@ pub struct Plan {
     pub root: Actor,
     /// Every actor the conversation touches, the root first.
     pub actors: Vec<Actor>,
+    /// The declared actors marked [`Authority::Signer`] (ruling R13-9), each at an account in
+    /// [`Plan::signers`]; a mark on an actor that is not declared marks nothing.
+    pub signer_marks: Vec<Actor>,
     /// The accounts that must sign besides the fee payer.
     pub signers: Vec<AccountId>,
     /// Admission evidence for fresh accounts settlement would otherwise not admit.
@@ -49,18 +67,77 @@ impl Plan {
     pub(crate) fn new(
         root: Actor,
         actors: Vec<Actor>,
-        signers: Vec<AccountId>,
+        authority: Marks,
         evidence: Vec<PublicAccountEvidence>,
         msg: &EngineMsg,
     ) -> Result<Self, SdkError> {
         let message = borsh::to_vec(msg).map_err(|err| SdkError::Encode(err.to_string()))?;
+        let (signers, signer_marks) = authority.split();
         Ok(Self {
             root,
             actors,
+            signer_marks,
             signers,
             evidence,
             message,
         })
+    }
+
+    /// Every declared actor with its authority, in declaration order: [`Authority::Signer`]
+    /// exactly on [`Plan::signer_marks`], [`Authority::None`] on the rest.
+    #[must_use]
+    pub fn actors(&self) -> Vec<(Actor, Authority)> {
+        self.actors
+            .iter()
+            .map(|actor| {
+                let authority = if self.signer_marks.contains(actor) {
+                    Authority::Signer
+                } else {
+                    Authority::None
+                };
+                (*actor, authority)
+            })
+            .collect()
+    }
+}
+
+/// Who signs an engine plan and which of its actors it marks [`Authority::Signer`] (R13-9).
+pub(crate) enum Marks {
+    /// Permissionless: no signer besides the fee payer, nothing marked.
+    Nobody,
+    /// The proxy's account signs; the plan marks the proxy `(signer, E)`, its root.
+    Proxy(Actor),
+    /// The payer's account signs; the plan marks its token actor `(payer, T)`, the one actor the
+    /// engine forwards the payer's grant to for the token debit.
+    Payer(Actor),
+}
+
+impl Marks {
+    /// The signers and the marked actors.
+    fn split(self) -> (Vec<AccountId>, Vec<Actor>) {
+        match self {
+            Self::Nobody => (Vec::new(), Vec::new()),
+            Self::Proxy(actor) | Self::Payer(actor) => (vec![actor.account_id], vec![actor]),
+        }
+    }
+}
+
+/// The clock granularity the SDK recommends for `slack_ms` (ruling R13-2): half the slack,
+/// floored at 1 ms. It lies in the engine's `1..=slack_ms + 1`.
+#[must_use]
+pub const fn recommended_clock_granularity(slack_ms: u64) -> u64 {
+    let half = slack_ms / 2;
+    if half == 0 { 1 } else { half }
+}
+
+/// The time claim for the clock reading `reading_ms`: the reading rounded down to
+/// `clock_granularity_ms`, as the engine reads the clock (ruling R13-1). A granularity of 0,
+/// which the engine's config refuses, leaves the reading as it is.
+#[must_use]
+pub const fn rounded_claim_ms(reading_ms: u64, clock_granularity_ms: u64) -> u64 {
+    match reading_ms.checked_rem(clock_granularity_ms) {
+        Some(rest) => reading_ms.saturating_sub(rest),
+        None => reading_ms,
     }
 }
 
@@ -227,6 +304,9 @@ pub struct InitArgs {
     pub protocol_genesis: Option<ProtocolGenesis>,
     /// The engine's reference-oracle and relist parameters (Plan 10, R10-1).
     pub ext: EngineExtArgs,
+    /// The step the engine reads the clock in, ms (ruling R13-2), in `1..=slack_ms + 1`; see
+    /// [`recommended_clock_granularity`].
+    pub clock_granularity_ms: u64,
 }
 
 /// The keeper's `Liquidate`.
@@ -290,10 +370,9 @@ pub fn plan_init(engine: AccountId, admin: AccountId, args: InitArgs) -> Result<
         ref_oracle: args.ref_oracle,
         protocol_genesis: args.protocol_genesis,
         ext: Box::new(args.ext),
-        // Plan 13 Task 3 placeholder: the SDK task replaces it with a caller-chosen value.
-        clock_granularity_ms: 1,
+        clock_granularity_ms: args.clock_granularity_ms,
     };
-    Plan::new(proxy, actors, vec![admin], Vec::new(), &msg)
+    Plan::new(proxy, actors, Marks::Proxy(proxy), Vec::new(), &msg)
 }
 
 /// `SetCollateral` at the admin's proxy, signed by the admin: proxy, config, collateral actor,
@@ -333,7 +412,7 @@ pub fn plan_set_collateral_with(
         now_ms,
         risk: Box::new(risk),
     };
-    Plan::new(proxy, actors, vec![d.admin], Vec::new(), &msg)
+    Plan::new(proxy, actors, Marks::Proxy(proxy), Vec::new(), &msg)
 }
 
 /// What the caller knows of the oracle's own answer bounds (ruling R10-8): a feed that answers at
@@ -422,7 +501,7 @@ pub fn plan_set_pause_level(
         now_ms,
     };
     let actors = admin_observe_actors(d, collateral_def);
-    Plan::new(proxy, actors, vec![d.admin], Vec::new(), &msg)
+    Plan::new(proxy, actors, Marks::Proxy(proxy), Vec::new(), &msg)
 }
 
 /// `Liquidate` at the keeper's proxy, signed by the keeper. `host_actors` are the actors the
@@ -464,10 +543,11 @@ pub fn plan_liquidate(
         nonce: args.nonce,
         now_ms: args.now_ms,
     };
-    Plan::new(proxy, actors, vec![args.keeper], Vec::new(), &msg)
+    Plan::new(proxy, actors, Marks::Proxy(proxy), Vec::new(), &msg)
 }
 
-/// `Bid` at the collateral actor, signed by the bidder: collateral actor, host params, oracle,
+/// `Bid` at the collateral actor, signed by the bidder, whose token actor `(bidder, T)` it marks
+/// `Signer` (ruling R13-9): collateral actor, host params, oracle,
 /// clock, auction, the bidder's token actor (pays the charge) with its stablecoin and collateral
 /// holdings, the stablecoin definition (burn), the buffer's stablecoin holding, the auction
 /// vault's token actor and collateral holding, accounting, config.
@@ -504,7 +584,13 @@ pub fn plan_bid(d: &Deployment, args: &BidArgs) -> Result<Plan, SdkError> {
         min_collateral_out: args.min_collateral_out,
         now_ms: args.now_ms,
     };
-    Plan::new(root, actors, vec![args.bidder], Vec::new(), &msg)
+    Plan::new(
+        root,
+        actors,
+        Marks::Payer(d.holding(args.bidder)),
+        Vec::new(),
+        &msg,
+    )
 }
 
 /// `ClaimLeftover` at the owner's proxy, signed by the owner: proxy, auction, its vault's token
@@ -533,7 +619,7 @@ pub fn plan_claim_leftover(
         position,
         nonce,
     };
-    Plan::new(proxy, actors, vec![owner], Vec::new(), &msg)
+    Plan::new(proxy, actors, Marks::Proxy(proxy), Vec::new(), &msg)
 }
 
 /// `SettleEmpty` at the config, permissionless (no signer besides the payer): config, auction,
@@ -558,5 +644,5 @@ pub fn plan_settle_empty(
         position,
         nonce,
     };
-    Plan::new(d.config, actors, Vec::new(), Vec::new(), &msg)
+    Plan::new(d.config, actors, Marks::Nobody, Vec::new(), &msg)
 }

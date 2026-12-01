@@ -91,6 +91,7 @@ async fn engine_up(live: &mut Live, s: &Setup, slack_ms: u64) -> Res<Deployment>
         ref_oracle: None,
         protocol_genesis: None,
         ext: risk_core::EngineExtArgs::legacy(),
+        clock_granularity_ms: live.clock_granularity_ms,
     };
     let init = sdk::plan_init(s.p.engine, admin.account, args)?;
     live.run("engine: Init", &init).await?;
@@ -98,7 +99,7 @@ async fn engine_up(live: &mut Live, s: &Setup, slack_ms: u64) -> Res<Deployment>
     let config = engine_core::actors::config_actor(s.p.engine, admin.account, SALT);
     let snapshot = live.snapshot(&[config.account_id]).await?;
     let d = Deployment::load(&snapshot, s.p.engine, config.account_id)?;
-    let now = live.now_ms().await?;
+    let now = live.claim_ms().await?;
     let set = sdk::plan_set_collateral(
         &d,
         s.collateral_def,
@@ -152,7 +153,7 @@ async fn auction(live: &mut Live, s: &Setup, d: &Deployment) -> Res<()> {
         collateral_def: s.collateral_def,
         position,
         nonce,
-        now_ms: live.now_ms().await?,
+        now_ms: live.claim_ms().await?,
     };
     let host_actors = s.seized_actors(owner.account);
     let liq = sdk::plan_liquidate(d, &args, &host_actors)?;
@@ -171,7 +172,7 @@ async fn auction(live: &mut Live, s: &Setup, d: &Deployment) -> Res<()> {
             nonce,
             max_debt_in,
             min_collateral_out: 0,
-            now_ms: live.now_ms().await?,
+            now_ms: live.claim_ms().await?,
         };
         let bid = sdk::plan_bid(d, &args)?;
         live.run(label, &bid).await?;
@@ -217,14 +218,15 @@ async fn main() -> Res<()> {
     let programs = Programs::from_env()?;
     let slack_ms = sdk::session::slack_ms_from_env()?;
     let tag = std::env::var("RUN_TAG").unwrap_or_else(|_| "slice".into());
-    let mut live = Live::connect(tag)?;
+    let granularity_ms = sdk::recommended_clock_granularity(slack_ms);
+    let mut live = Live::connect(tag, granularity_ms)?;
     println!(
         "payer {} balance {}",
         live.payer,
         live.client.get_account_balance(live.payer).await?
     );
     println!(
-        "head clock {} ms, slack {slack_ms} ms",
+        "head clock {} ms, slack {slack_ms} ms, clock granularity {granularity_ms} ms",
         live.now_ms().await?
     );
     let first_price = ("oracle: safe price", SAFE_PRICE_RAY);

@@ -164,6 +164,7 @@ async fn engine_up(live: &mut Live, s: &Setup, slack_ms: u64) -> Res<Deployment>
         ref_oracle: None,
         protocol_genesis: None,
         ext: risk_core::EngineExtArgs::legacy(),
+        clock_granularity_ms: live.clock_granularity_ms,
     };
     let init = sdk::plan_init(s.p.engine, admin.account, args)?;
     live.run("engine: Init", &init).await?;
@@ -171,7 +172,7 @@ async fn engine_up(live: &mut Live, s: &Setup, slack_ms: u64) -> Res<Deployment>
     let config = engine_core::actors::config_actor(s.p.engine, admin.account, SALT);
     let snapshot = live.snapshot(&[config.account_id]).await?;
     let d = Deployment::load(&snapshot, s.p.engine, config.account_id)?;
-    let now = live.now_ms().await?;
+    let now = live.claim_ms().await?;
     let set =
         sdk::plan_set_collateral_with(&d, s.collateral_def, collateral_args(), risk_args(), now)?;
     live.run("engine: SetCollateral (R9-13)", &set).await?;
@@ -202,11 +203,12 @@ async fn oracle_ts(run: &Run) -> Res<u64> {
     Ok(oracle.await?.timestamp_ms)
 }
 
-/// Waits until the head clock reaches `at_ms`; returns it.
+/// Waits until the time claim at the head (the head clock rounded down to the config's
+/// granularity, what the engine compares with) reaches `at_ms`; returns it.
 async fn wait_for_head(run: &Run, at_ms: u64, what: &str) -> Res<u64> {
     let started = Instant::now();
     loop {
-        let now = run.live.now_ms().await?;
+        let now = run.live.claim_ms().await?;
         if now >= at_ms {
             return Ok(now);
         }
@@ -252,7 +254,7 @@ async fn open_positions(run: &mut Run) -> Res<Positions> {
 
 /// The keeper's `Liquidate` of `p`'s auction 0 at the head clock.
 async fn liquidate_plan(run: &mut Run, p: &Pos) -> Res<Plan> {
-    let now_ms = run.live.now_ms().await?;
+    let now_ms = run.live.claim_ms().await?;
     liquidate_plan_at(run, p, now_ms)
 }
 
@@ -312,7 +314,7 @@ async fn publish_observed(run: &mut Run, publish: &str, observe: &str) -> Res<u6
         .publish_with_confidence(&mut run.live, publish, PRICE_RAY, CONFIDENCE)
         .await?;
     let published = oracle_ts(run).await?;
-    let now = run.live.now_ms().await?;
+    let now = run.live.claim_ms().await?;
     let plan = sdk::plan_observe_feed(&run.d, run.s.collateral_def, now)?;
     run.live.run(observe, &plan).await?;
     Ok(published)
@@ -392,7 +394,7 @@ async fn liquidate_both(run: &mut Run, p1: &Pos, p2: &Pos) -> Res<()> {
 
 /// The admin sets the pause level, which must be stored.
 async fn set_level(run: &mut Run, level: u8) -> Res<()> {
-    let now = run.live.now_ms().await?;
+    let now = run.live.claim_ms().await?;
     let plan = sdk::plan_set_pause_level(&run.d, run.s.collateral_def, level, now)?;
     let label = format!("engine: SetPauseLevel {level}");
     run.live.run(&label, &plan).await?;
@@ -412,7 +414,7 @@ async fn bid(run: &mut Run, bidder: &Signer, p1: &Pos, max_debt_in: u128, label:
         nonce: 0,
         max_debt_in,
         min_collateral_out: 0,
-        now_ms: run.live.now_ms().await?,
+        now_ms: run.live.claim_ms().await?,
     };
     let plan = sdk::plan_bid(&run.d, &args)?;
     run.live.run(label, &plan).await
@@ -421,7 +423,7 @@ async fn bid(run: &mut Run, bidder: &Signer, p1: &Pos, max_debt_in: u128, label:
 /// Step 6: at level 1, a partial bid on P1 fills on the live feed.
 async fn level_1_partial(run: &mut Run, p1: &Pos, bidder: &Signer, newest: u64) -> Res<()> {
     set_level(run, 1).await?;
-    let now = run.live.now_ms().await?;
+    let now = run.live.claim_ms().await?;
     let stale_at = newest.checked_add(MAX_AGE_MS).ok_or("time overflows")?;
     if now.saturating_add(run.slack_ms) > stale_at {
         return Err(format!(
@@ -490,7 +492,7 @@ async fn grace_refused(run: &mut Run, p3: &Pos) -> Res<()> {
     )
     .await?;
     let ext = collateral(run).await?.ext;
-    let now = run.live.now_ms().await?;
+    let now = run.live.claim_ms().await?;
     println!(
         "grace: outage since {since}, feed back at {back}, grace until {}, head {now}",
         ext.grace_until_ms
@@ -518,7 +520,7 @@ async fn position_state(run: &Run, p: &Pos) -> Res<Position> {
 
 /// Liquidates P4's auction `nonce` at the head clock.
 async fn liquidate_chunk(run: &mut Run, p4: &Pos, nonce: u64) -> Res<AuctionState> {
-    let now = run.live.now_ms().await?;
+    let now = run.live.claim_ms().await?;
     let liq = liquidate_plan_nth(run, p4, nonce, now)?;
     let label = format!("engine: Liquidate P4 (chunk {nonce})");
     run.live.run(&label, &liq).await?;
@@ -540,7 +542,7 @@ async fn health_cap_and_chunks(run: &mut Run) -> Res<()> {
     let now = wait_for_head(run, until, "the end of the grace").await?;
     println!("health cap: grace until {until}, head {now}");
 
-    let at = run.live.now_ms().await?;
+    let at = run.live.claim_ms().await?;
     let set = sdk::plan_set_collateral_with(
         &run.d,
         run.s.collateral_def,
@@ -670,10 +672,12 @@ async fn main() -> Res<()> {
     let programs = Programs::from_env()?;
     let slack_ms = sdk::session::slack_ms_from_env()?;
     let run_tag = std::env::var("RUN_TAG").unwrap_or_else(|_| "e2e".into());
-    let mut live = Live::connect(format!("{run_tag}/tier2"))?;
+    let granularity_ms = sdk::recommended_clock_granularity(slack_ms);
+    let mut live = Live::connect(format!("{run_tag}/tier2"), granularity_ms)?;
     let wallet = Wallet::from_env_with_client(live.client.clone())?;
     println!(
-        "payer {} balance {}, head clock {} ms, slack {slack_ms} ms",
+        "payer {} balance {}, head clock {} ms, slack {slack_ms} ms, clock granularity \
+         {granularity_ms} ms",
         live.payer,
         live.client.get_account_balance(live.payer).await?,
         live.now_ms().await?

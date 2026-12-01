@@ -11,7 +11,7 @@ use harness::Key;
 use harness::{
     Chain, World,
     tier2::tier2_collateral_args,
-    world::{RAY, SALT, SLACK_MS},
+    world::{CLOCK_GRANULARITY_MS, RAY, SALT, SLACK_MS},
 };
 use lee::{AccountId, Actor};
 use risk_core::EngineExtArgs;
@@ -151,6 +151,7 @@ fn init_and_set_engine_params_plans_declare_every_touched_actor() {
             ref_oracle: None,
             protocol_genesis: None,
             ext: clamped,
+            clock_granularity_ms: CLOCK_GRANULARITY_MS,
         },
     )
     .expect("the init plan builds");

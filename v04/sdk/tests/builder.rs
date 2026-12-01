@@ -13,7 +13,7 @@ use harness::{
     Chain, World,
     bidding::Bidder,
     system::{TAKER, TAKER_GENESIS},
-    world::{RAY, SALT, SLACK_MS},
+    world::{CLOCK_GRANULARITY_MS, RAY, SALT, SLACK_MS},
 };
 use lee::{AccountId, Actor, PublicAccountEvidence};
 use sdk::{
@@ -123,6 +123,7 @@ fn plans_declare_every_touched_actor() {
             ref_oracle: None,
             protocol_genesis: None,
             ext: risk_core::EngineExtArgs::legacy(),
+            clock_granularity_ms: CLOCK_GRANULARITY_MS,
         },
     )
     .expect("init plan");

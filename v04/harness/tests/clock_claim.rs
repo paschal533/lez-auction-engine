@@ -3,12 +3,14 @@
 //! the reply itself. A claim outside the window, a reply that is not a timestamp and a clock
 //! that never answers all refuse with 6078 (`ClockClaim`) and leave no scratch behind.
 
+use auction_engine_params::args::EngineParamsArgs;
 use engine_core::{
     msg::{ClockReply, EngineMsg},
     state::{CollateralState, ConfigState},
 };
 use harness::{
     World, expect_revert, invariants,
+    system::TAKER,
     world::{Forward, RAY, SLACK_MS},
 };
 use lee::Actor;
@@ -193,4 +195,69 @@ fn a_clock_reply_outside_an_observation_is_not_a_message() {
     }
     assert_eq!(collateral_state(&w), coll_before);
     assert_eq!(config_state(&w), config_before);
+}
+
+/// The system world (protocol token enabled) at chain time `T`.
+fn system_world() -> World {
+    let mut w = World::with_system(EngineParamsArgs {
+        protocol_token_enabled: true,
+        ..World::engine_params()
+    });
+    w.set_now_ms(T);
+    w
+}
+
+/// R13-4 on the take path: a `TakeSurplus` claiming `T + 1` at clock `T` (granularity 1) is
+/// refused and leaves the auction and the config as they were; the same take claiming `T`
+/// applies.
+#[test]
+fn a_take_surplus_claim_outside_the_window_is_refused() {
+    let mut w = system_world();
+    let buffer = w.buffer().account_id;
+    w.donate_stable(buffer, 1_500);
+    w.start_surplus(0).expect("starts");
+    let taker = w.chain.key(TAKER).1;
+    let take = |now_ms| EngineMsg::TakeSurplus {
+        taker,
+        config: w.config.account_id,
+        nonce: 0,
+        amount_coin: 500,
+        max_protocol_in: 263,
+        now_ms,
+    };
+    let (late, on_time) = (take(T + 1), take(T));
+    let (auction, config) = (w.surplus_state(0), config_state(&w));
+    expect_revert(w.send_system(&late, TAKER, &[]), CLOCK_CLAIM);
+    assert_eq!(w.surplus_state(0), auction);
+    assert_eq!(config_state(&w), config);
+    w.send_system(&on_time, TAKER, &[])
+        .expect("a claim at the clock is admitted");
+    assert_eq!(config_state(&w).pending_clock, None);
+    invariants::check(&w);
+}
+
+/// R13-4 on the close path: a `CloseDebt` claiming one past the clock after the TTL is refused
+/// and leaves the auction and the config as they were; the same close claiming the clock
+/// applies.
+#[test]
+fn a_close_debt_claim_outside_the_window_is_refused() {
+    let mut w = system_world();
+    w.book_shortfall();
+    w.start_debt(0).expect("starts");
+    let at = T + World::engine_params().system_ttl_ms;
+    w.set_now_ms(at);
+    let close = |now_ms| EngineMsg::CloseDebt {
+        config: w.config.account_id,
+        nonce: 0,
+        now_ms,
+    };
+    let (late, on_time) = (close(at + 1), close(at));
+    let (auction, config) = (w.debt_state(0), config_state(&w));
+    expect_revert(w.send_system(&late, "", &[]), CLOCK_CLAIM);
+    assert_eq!(w.debt_state(0), auction);
+    assert_eq!(config_state(&w), config);
+    w.send_system(&on_time, "", &[])
+        .expect("a claim at the clock is admitted");
+    assert_eq!(config_state(&w).pending_clock, None);
+    invariants::check(&w);
 }

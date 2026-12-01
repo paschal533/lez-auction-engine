@@ -28,6 +28,7 @@
 //!   config's `Mint` (variants 34-42, one [`debt::dispatch`] call).
 //! - `pause`: the config's `SetPauseLevel` and the collateral actor's `PauseLevelUpdate`
 //!   (ADR-073); the gates themselves are `engine_core::gate`.
+//! - `grants`: the payer's token-actor grant lent on the `Bid` and take paths (ADR-084).
 //!
 //! Errors are panics with the v0.2.4 text (`engine_core::check::fail`).
 
@@ -42,6 +43,8 @@ mod bid;
 mod claim;
 #[path = "engine/debt.rs"]
 mod debt;
+#[path = "engine/grants.rs"]
+mod grants;
 #[path = "engine/liquidate.rs"]
 mod liquidate;
 #[path = "engine/observe.rs"]

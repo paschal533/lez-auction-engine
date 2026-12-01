@@ -14,8 +14,11 @@
 //!    floor and the discount frozen over the open pause. Every refusal of the quote (`NotAuctioning`,
 //!    `ZeroFill`, `Slippage`, `BelowMinBid`, `DustRemainder`) happens here, before any token
 //!    moves. Then, in order (debt first, ADR-010):
-//!    - `Burn(debt part)` at the bidder's holding `(bidder, T)` (authorized by its signature);
-//!    - `Transfer(penalty part)` from the bidder's holding to the buffer `(pda(E, BUFFER), T)`;
+//!    - `Burn(debt part)` at the bidder's holding `(bidder, T)`, carrying exactly the grant over
+//!      `(bidder, T)` that the bidder's signature gave the root and `Proceed` and `BidCtx` lent
+//!      on (ADR-084); without it the token refuses (`token: Unauthorized`);
+//!    - `Transfer(penalty part)` from the bidder's holding to the buffer `(pda(E, BUFFER), T)`,
+//!      with the same grant;
 //!    - the payout from the vault (VAULT seed, R-8b's token exception): `Transfer(collateral_out)`,
 //!      or for the lot-emptying fill `Sweep { at_least: collateral_out }`, which pays donations
 //!      too (ADR-033) and refuses a vault below the booked remainder (R6 floor, ruling R-5e);
@@ -42,7 +45,7 @@ use lee_core::{
 };
 use token_core::TokenMsg;
 
-use crate::{admin::engine, observe, proxy::auction_probe};
+use crate::{admin::engine, grants, observe, proxy::auction_probe};
 
 /// The root `Bid`'s routing fields; the rest is the request.
 pub struct BidRoute {
@@ -127,13 +130,15 @@ pub fn on_bid_ctx(input: &ReceiveInput, c: &BidCtxArgs) -> Response {
     let fill = outcome.fill;
     let me = input.receiver.account_id;
     let holding = Actor::new(c.bidder, a.token);
+    // ADR-084: each debit carries exactly the bidder's token-actor grant, if it was lent.
+    let lent = grants::lend_actor(input, holding);
     let mut response = Response::set_state(outcome.next.encode());
     if fill.debt_part > 0 {
         let burn = TokenMsg::Burn {
             definition: a.stable_def,
             amount: fill.debt_part,
         };
-        response = response.send_sync(holding, &burn);
+        response = response.send(SyncMessage::new(holding, &burn).with_grants(lent));
     }
     if fill.penalty_part > 0 {
         let penalty = TokenMsg::Transfer {
@@ -141,7 +146,7 @@ pub fn on_bid_ctx(input: &ReceiveInput, c: &BidCtxArgs) -> Response {
             to: buffer_holding(e, a.token, a.config).account_id,
             amount: fill.penalty_part,
         };
-        response = response.send_sync(holding, &penalty);
+        response = response.send(SyncMessage::new(holding, &penalty).with_grants(lent));
     }
     let payout = if outcome.lot_empties {
         TokenMsg::Sweep {

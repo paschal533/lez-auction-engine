@@ -2,7 +2,10 @@
 //! built only from the design's blocks (§4.1).
 //!
 //! - Owner actions use the **Proxy** block: root at `(owner, H)`, forwarded to the params actor
-//!   `P` only if the owner signed; `P` takes the owner from the proxy's account.
+//!   `P` only if the owner signed; `P` takes the owner from the proxy's account. `OpenPosition`'s
+//!   forward and its deposit are the only sends that lend a grant, and the deposit carries only
+//!   the owner's token actor `(owner, T)` (ADR-084; LEZ v0.4.1 hands no grant down unless its
+//!   sender attaches it).
 //! - `P` **Relays** to positions (POSITION seed granted on creation); a position obeys only the
 //!   `P` that created it. The position sweeps its vault holding with the VAULT seed.
 //! - `LiquidatePosition` is accepted only from exactly the bound engine actor. `P` **Reads** the
@@ -138,15 +141,37 @@ fn handle_message(input: &ReceiveInput) -> Response {
 }
 
 /// Proxy block: the owner's root message at `(owner, H)`, forwarded only if the owner signed.
+///
+/// `OpenPosition` deposits from the owner's token actor, so it carries the grants the owner's
+/// signature gave the root over the owner's actors (ADR-084; the proxy does not know `T`, `P`
+/// narrows to `(owner, T)`). `GenerateDebt` debits nothing and carries no grant.
 fn proxy(input: &ReceiveInput, params: AccountId, message: HostMsg) -> Response {
     assert!(input.from.is_none(), "host: NotRoot");
     assert!(input.is_authorized(), "host: Unauthorized");
-    let is_owner_action = matches!(
-        message,
-        HostMsg::OpenPosition { .. } | HostMsg::GenerateDebt { .. }
-    );
-    assert!(is_owner_action, "host: NotAnOwnerAction");
-    Response::keep_state().send_sync(host_actor(input, params), &message)
+    let lent: Vec<Actor> = match &message {
+        HostMsg::OpenPosition { .. } => {
+            let owner = input.receiver.account_id;
+            input
+                .grants
+                .iter()
+                .filter(|grant| grant.account_id == owner)
+                .copied()
+                .collect()
+        }
+        HostMsg::GenerateDebt { .. } => Vec::new(),
+        HostMsg::Init { .. }
+        | HostMsg::SetLiquidationEngine { .. }
+        | HostMsg::LiquidatePosition { .. }
+        | HostMsg::ReadState
+        | HostMsg::Proxy { .. }
+        | HostMsg::CreatePosition { .. }
+        | HostMsg::AddDebt { .. }
+        | HostMsg::Seize(_)
+        | HostMsg::Finish
+        | HostMsg::EngineFreezeNewDebt => panic!("host: NotAnOwnerAction"),
+    };
+    Response::keep_state()
+        .send(SyncMessage::new(host_actor(input, params), &message).with_grants(lent))
 }
 
 /// The owner of a forwarded owner action: the account of the host-program proxy that sent it.
@@ -173,12 +198,15 @@ fn open_position(input: &ReceiveInput, owner: AccountId, collateral: u128) -> Re
         to: vault,
         amount: collateral,
     };
+    // The deposit carries exactly the owner's token-actor grant, if the proxy lent it.
+    let payer = Actor::new(owner, params.token);
+    let lent = input.grants.get(&payer).copied();
     Response::keep_state()
         .send(
             SyncMessage::new(host_actor(input, position_id(host, owner)), &create)
                 .with_pda_seeds([position_seed(owner)]),
         )
-        .send_sync(Actor::new(owner, params.token), &deposit)
+        .send(SyncMessage::new(payer, &deposit).with_grants(lent))
 }
 
 fn generate_debt(input: &ReceiveInput, normalized_debt: u128) -> Response {

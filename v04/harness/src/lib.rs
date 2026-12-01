@@ -24,6 +24,7 @@ use sha2::{Digest as _, Sha256};
 
 pub mod bidding;
 pub mod cycles;
+pub mod grant_fixtures;
 pub mod impostor;
 pub mod init;
 pub mod invariants;

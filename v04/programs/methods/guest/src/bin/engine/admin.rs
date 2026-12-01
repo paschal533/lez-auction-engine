@@ -171,7 +171,8 @@ fn protocol_token(engine: AccountId, k: AccountId, enabled: bool) -> Option<Acco
 }
 
 /// Creates the config (v0.2.4 checks and codes) with its oracle and host reads pending, and sends
-/// nothing: the seed it was granted stays with this message (ruling R-8b). `InitReads` follows.
+/// nothing (ruling R-8b's shape, kept by R13-7: on LEZ v0.4.1 the seed's grant would not reach
+/// a later message anyway, since nothing is inherited). `InitReads` follows.
 fn init_config(input: &ReceiveInput, c: &InitConfig<'_>) -> Response {
     // Uninitialised = empty state; without the proxy's seed grant the PDA is not ours to create.
     if !input.pre_state.as_ref().is_empty() || !input.is_authorized() {

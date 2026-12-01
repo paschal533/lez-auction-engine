@@ -10,7 +10,8 @@
 //! - **Take** (root `TakeSurplus` at `K`): `K` refuses a config without protocol token, asserts
 //!   the clock, sends a seeded `Probe { Surplus }` (an absent `S` fails with the engine's
 //!   `WrongAccount("surplus_auction")`) and `SurplusTake`. `S` runs `auction_core`'s
-//!   `take_surplus` and sends the taker's protocol `Burn` (the taker signs), the vault's
+//!   `take_surplus` and sends the taker's protocol `Burn` (the taker signs; `SurplusTake` and the
+//!   `Burn` carry exactly its token-actor grant `(taker, T)`, ADR-084), the vault's
 //!   `Transfer` of the filled amount (`SURPVAULT` seed) and `SurplusTaken` to the accounting.
 //! - **Close** (root `CloseSurplus` at `K`): clock, probe, `SurplusClose`. `S` runs
 //!   `close_surplus`, ends, reads its vault holding and sends `Proceed` to itself; the reply from
@@ -42,7 +43,7 @@ use lee_core::{
 use risk_core::pause::Op;
 use token_core::{TokenMsg, holding_actor};
 
-use crate::{admin::engine, proxy::surplus_probe, system};
+use crate::{admin::engine, grants, proxy::surplus_probe, system};
 
 /// Root `StartSurplus` at the named config (row 10).
 pub fn on_start(input: &ReceiveInput, config: AccountId, nonce: u64, now_ms: u64) -> Response {
@@ -156,6 +157,8 @@ pub struct TakeArgs {
 /// Root `TakeSurplus` at the named config (row 11).
 pub fn on_take_root(input: &ReceiveInput, at: (AccountId, u64), t: &TakeArgs) -> Response {
     let (response, surplus, ctx, c) = root_at_config(input, at, t.now_ms, true);
+    // ADR-084: the take carries exactly the taker's token-actor grant, if the root holds it.
+    let lent = grants::lend_actor(input, Actor::new(t.taker, ctx.token));
     let take = EngineMsg::SurplusTake {
         taker: t.taker,
         amount_coin: t.amount_coin,
@@ -163,7 +166,8 @@ pub fn on_take_root(input: &ReceiveInput, at: (AccountId, u64), t: &TakeArgs) ->
         now_ms: t.now_ms,
         ctx,
     };
-    system::end_at_config(input, response.send_sync(surplus, &take), &c)
+    let response = response.send(SyncMessage::new(surplus, &take).with_grants(lent));
+    system::end_at_config(input, response, &c)
 }
 
 /// Root `CloseSurplus` at the named config (row 12).
@@ -218,8 +222,10 @@ pub fn on_take(input: &ReceiveInput, t: &TakeArgs, ctx: &SystemCtx) -> Response 
         ended: next.phase == SystemPhase::Ended,
         now_ms: t.now_ms,
     };
+    let payer = Actor::new(t.taker, ctx.token);
+    let lent = grants::lend_actor(input, payer);
     Response::set_state(next.encode())
-        .send_sync(Actor::new(t.taker, ctx.token), &burn)
+        .send(SyncMessage::new(payer, &burn).with_grants(lent))
         .send(SyncMessage::new(vault, &pay).with_pda_seeds([surplus_vault_seed(me)]))
         .send_sync(accounting_actor(e, s.config), &taken)
 }

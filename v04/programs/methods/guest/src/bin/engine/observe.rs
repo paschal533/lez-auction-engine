@@ -5,7 +5,8 @@
 //! 1. `start` stores a [`PendingObserve`] and sends `ReadState` to the host params actor
 //!    (redemption price; its oracle must be ours, ADR-028, and its collateral definition the
 //!    type's, ruling R-F2), `ReadState` to the oracle,
-//!    `ReadTimestamp { granularity }` to the clock (ADR-083), and `Proceed` to itself.
+//!    `ReadTimestamp { granularity }` to the clock (ADR-083), and `Proceed` to itself; for a
+//!    `Bid`, `Proceed` and then `BidCtx` carry the bidder's grants (ADR-084, `grants::lend`).
 //! 2. `on_reply` takes each reading only from exactly the actor asked, once; the clock's reply
 //!    only from exactly `ctx.clock`, once, and only if the claim holds against it
 //!    (`check::clock_reply_holds`, 6078), which sets `clock_ok`.
@@ -31,13 +32,16 @@ use engine_core::{
 };
 use lee_core::{
     account::{AccountId, Actor},
-    program::{ReceiveInput, Response, StateReply},
+    program::{ReceiveInput, Response, StateReply, SyncMessage},
 };
 use mock_host_core::{HostMsg, Params};
 use oracle_core::{OracleMsg, OracleState};
 use risk_core::RiskError;
 
-use crate::admin::{engine, engine_sender};
+use crate::{
+    admin::{engine, engine_sender},
+    grants,
+};
 
 /// A keeper's `Liquidate`, as the proxy forwarded it.
 pub struct LiquidateRequest {
@@ -106,6 +110,12 @@ pub fn start(
         fail(EngineError::WrongAccount("pending"));
     }
     let ctx = coll.ctx;
+    // ADR-084: a bid's `Proceed` carries the bidder's grants on to `BidCtx` (the collateral actor
+    // does not know `T`; the auction narrows to `(bidder, T)`). The reads carry none.
+    let lent = match &then {
+        ObserveThen::Bid(request) => grants::lend(input, request.bidder),
+        ObserveThen::Record | ObserveThen::Liquidate { .. } => Vec::new(),
+    };
     let pending = PendingObserve {
         now_ms,
         redemption_ray: None,
@@ -125,7 +135,7 @@ pub fn start(
         .send_sync(ctx.host, &HostMsg::ReadState)
         .send_sync(ctx.oracle, &OracleMsg::ReadState)
         .send_sync(ctx.clock, &read)
-        .send_sync(input.receiver, &EngineMsg::Proceed)
+        .send(SyncMessage::new(input.receiver, &EngineMsg::Proceed).with_grants(lent))
 }
 
 /// A reading for a pending observation, from exactly the host, the oracle or the clock, each
@@ -241,7 +251,8 @@ struct Seen {
 }
 
 /// `Bid`'s continuation: the bid price (`gate::bid_pricing`: live, or the D4 fallback on an
-/// invalid feed), then `BidCtx` to the auction with the whole pricing.
+/// invalid feed), then `BidCtx` to the auction with the whole pricing, carrying the bidder's
+/// grants this `Proceed` holds (ADR-084).
 fn bid_then(
     input: &ReceiveInput,
     response: Response,
@@ -252,7 +263,10 @@ fn bid_then(
         .unwrap_or_else(|err| fail(err));
     let (probe, auction, ctx) =
         crate::bid::bid_ctx(input, &seen.observed, (&pricing, seen.now_ms), request);
-    response.send(probe).send_sync(auction, &ctx)
+    let lent = grants::lend(input, request.bidder);
+    response
+        .send(probe)
+        .send(SyncMessage::new(auction, &ctx).with_grants(lent))
 }
 
 /// `Liquidate`'s continuation: the TWAP-backed liquidation price (`gate::liquidation_price`),

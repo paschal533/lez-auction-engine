@@ -178,9 +178,11 @@ pub enum EngineMsg {
         /// The validated `SetCollateral` risk parameters (Plan 9 ruling R9-4).
         risk: Box<RiskArgs>,
     },
-    /// 16. A seeded probe (ruling R-8b): its handler only asserts the receiver holds a `kind`
-    ///     state and sends nothing, so the PDA seed it carries is inherited by no other message.
-    ///     The real message follows it unseeded, as its next sibling.
+    /// 16. A seeded probe (ruling R-8b, kept by R13-7): its handler only asserts the receiver
+    ///     holds a `kind` state and sends nothing, so an absent PDA fails with the engine's own
+    ///     error. The real message follows it unseeded, as its next sibling. (LEZ v0.4.1
+    ///     inherits no grant, so R-8b's reason is gone; the probes keep the conversations and
+    ///     refusal texts unchanged.)
     Probe { kind: ProbeKind },
     /// 17. After the seeded `Init` created the config: proxy to config, the config's reads and
     ///     the accounting's creation; config to accounting (ACCT seed), the creation itself.

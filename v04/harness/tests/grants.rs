@@ -8,7 +8,9 @@
 //! - a bid cannot spend another signer's holding;
 //! - no grant reaches the host or the oracle (`grant_probe` stand-ins panic `probe: authorized`
 //!   on any delivery that carries one);
-//! - a `Signer` mark on an account that does not sign is refused before execution.
+//! - a `Signer` mark on an account that does not sign is refused before execution;
+//! - each debit at `(payer, T)` carries exactly `{(payer, T)}` even when the payer also marked its
+//!   engine proxy `(payer, E)` (a `token_probe` stand-in as `T` records the grants it receives).
 
 use auction_engine_params::{EngineError, args::EngineParamsArgs};
 use engine_core::{check::fail_text, msg::EngineMsg};
@@ -17,6 +19,7 @@ use harness::{
     bidding::Bidder,
     expect_revert, invariants,
     system::{TAKER, TAKER_GENESIS},
+    token_probe::debits_seen,
     world::RAY,
 };
 use lee::{AccountId, Actor, Authority, error::LeeError};
@@ -392,4 +395,128 @@ fn no_grant_reaches_the_host_or_the_oracle() {
 /// The engine proxy `(account, E)`.
 fn root_of(w: &World, account: AccountId) -> Actor {
     Actor::new(account, w.engine)
+}
+
+/// Engine parameters with the protocol token enabled.
+fn protocol_params() -> EngineParamsArgs {
+    EngineParamsArgs {
+        protocol_token_enabled: true,
+        ..World::engine_params()
+    }
+}
+
+/// A token-stand-in world (`World::bare_token_probe`) initialised with `params`, at `T`.
+fn probe_world(redemption_price_ray: u128, params: EngineParamsArgs) -> World {
+    let mut w = World::bare_token_probe(redemption_price_ray);
+    w.init_token_probe(params);
+    w.set_now_ms(T);
+    w
+}
+
+/// The keeper liquidates `position` as auction 0 at `T` (missing accounts funded).
+fn probe_liquidate(w: &mut World, position: AccountId) {
+    let liquidate = w.liquidate_msg(position, 0, T);
+    let actors = w.proxy_actors(w.keeper, &liquidate);
+    let (root, key) = (root_of(w, w.keeper), w.keeper_key.clone());
+    w.send_funded(root, &actors, &[&key], &liquidate)
+        .expect("the keeper liquidates against the token stand-in");
+}
+
+/// The `"taker"` signs the system root `msg`, declaring its engine proxy too, so the root holds
+/// grants over both `(taker, E)` and `(taker, T)`. Returns the taker's token actor.
+fn probe_take(w: &mut World, msg: &EngineMsg) -> Actor {
+    let (key, taker) = w.chain.key(TAKER);
+    let actors = with_extra(w.system_actors(msg), &[root_of(w, taker)]);
+    let root = w.config;
+    w.send_funded(root, &actors, &[&key], msg)
+        .expect("the take applies against the token stand-in");
+    Actor::new(taker, w.token)
+}
+
+/// R13-6a at the bid's debits: with the bidder's proxy and token actor both marked, the `Burn`
+/// and the penalty `Transfer` at `(bidder, T)` each carry exactly `{(bidder, T)}`. The collateral
+/// actor lends both grants on (`lend`); the auction must narrow (`lend_actor`).
+#[test]
+fn a_bids_debits_carry_only_the_bidders_token_grant() {
+    let mut w = probe_world(RAY / 2, World::engine_params());
+    let position = w.open_probe_position("owner", COLLATERAL, DEBT);
+    w.set_price(RAY / 2);
+    let vault = w.vault(position, 0).account_id;
+    let cdef = w.collateral_def;
+    w.seed_holding(vault, cdef, COLLATERAL);
+    probe_liquidate(&mut w, position);
+    let (bidder_key, bidder) = w.chain.key("bidder");
+    let actors = with_extra(w.bid_actors(bidder, position, 0), &[root_of(&w, bidder)]);
+    let bid = w.bid_msg(bidder, position, 0, (TARGET, OUT_TARGET), T);
+    let root = w.collateral;
+    w.send_funded(root, &actors, &[&bidder_key], &bid)
+        .expect("the bid applies against the token stand-in");
+    let token = Actor::new(bidder, w.token);
+    assert_eq!(
+        debits_seen(&w, token),
+        vec![vec![token], vec![token]],
+        "the Burn and the penalty Transfer each carry exactly the bidder's token grant"
+    );
+}
+
+/// R13-6a at the surplus take's `Burn` (surplus.rs numbers: a 500 lot for 263 tokens).
+#[test]
+fn a_surplus_takes_burn_carries_only_the_takers_token_grant() {
+    let mut w = probe_world(RAY, protocol_params());
+    let (buffer, sdef) = (w.buffer().account_id, w.stable_def);
+    w.seed_holding(buffer, sdef, 1_500);
+    let config = w.config.account_id;
+    let start = EngineMsg::StartSurplus {
+        config,
+        nonce: 0,
+        now_ms: T,
+    };
+    let actors = w.system_actors(&start);
+    let root = w.config;
+    w.send_funded(root, &actors, &[], &start)
+        .expect("the surplus auction starts");
+    let take = EngineMsg::TakeSurplus {
+        taker: w.chain.key(TAKER).1,
+        config,
+        nonce: 0,
+        amount_coin: 500,
+        max_protocol_in: 263,
+        now_ms: T,
+    };
+    let token = probe_take(&mut w, &take);
+    assert_eq!(debits_seen(&w, token), vec![vec![token]]);
+}
+
+/// R13-6a at the debt take's `Burn` (debt.rs numbers: Plan 5's lot-3 shortfall, a 500 lot for
+/// 250 tokens).
+#[test]
+fn a_debt_takes_burn_carries_only_the_takers_token_grant() {
+    let mut w = probe_world(RAY, protocol_params());
+    let position = w.open_probe_position("short", 3, 10_000);
+    w.set_price(RAY);
+    probe_liquidate(&mut w, position);
+    let settle = w.settle_empty_msg(position, 0);
+    let actors = w.settle_empty_actors(position, 0);
+    let root = w.config;
+    w.send_funded(root, &actors, &[], &settle)
+        .expect("the empty lot settles as a shortfall");
+    let config = w.config.account_id;
+    let start = EngineMsg::StartDebt {
+        config,
+        nonce: 0,
+        now_ms: T,
+    };
+    let actors = w.system_actors(&start);
+    w.send_funded(root, &actors, &[], &start)
+        .expect("the debt auction starts");
+    let take = EngineMsg::TakeDebt {
+        taker: w.chain.key(TAKER).1,
+        config,
+        nonce: 0,
+        amount_coin: 500,
+        min_protocol_out: 250,
+        now_ms: T,
+    };
+    let token = probe_take(&mut w, &take);
+    assert_eq!(debits_seen(&w, token), vec![vec![token]]);
 }

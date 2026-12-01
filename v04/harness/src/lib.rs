@@ -32,6 +32,7 @@ pub mod levels;
 pub mod levels_fixtures;
 pub mod system;
 pub mod tier2;
+pub mod token_probe;
 pub mod world;
 pub use world::World;
 

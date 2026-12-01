@@ -24,7 +24,7 @@ use crate::{
     bidding::Bidder,
     system::{TAKER, TAKER_GENESIS},
     tier2::tier2_collateral_args,
-    world::RAY,
+    world::{CLOCK_GRANULARITY_MS, RAY},
 };
 
 const COLLATERAL: u128 = 500_000;
@@ -320,7 +320,7 @@ fn transaction(w: &mut World, op: Op, t: &Target) -> Tx {
             admin_tx(w, w.set_collateral_msg_with(tier2_collateral_args(), risk))
         }
         Op::SetEngineParams => admin_tx(w, set_engine_params(w)),
-        Op::SetSlack => admin_tx(w, w.set_slack_msg(NEW_SLACK_MS)),
+        Op::SetSlack => admin_tx(w, w.set_slack_msg(NEW_SLACK_MS, CLOCK_GRANULARITY_MS)),
         Op::SetPauseLevel => admin_tx(w, w.set_pause_level_msg(Level::NoLiquidations.as_u8())),
     }
 }

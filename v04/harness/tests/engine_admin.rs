@@ -71,6 +71,8 @@ fn expected_config(w: &World) -> ConfigState {
         collateral_def: None,
         pending_host_read: false,
         ext: ConfigExt::new(risk_core::EngineExtArgs::legacy()),
+        clock_granularity_ms: 1,
+        pending_clock: None,
     }
 }
 
@@ -117,6 +119,7 @@ fn expected_collateral(w: &World) -> CollateralState {
             oracle: w.oracle,
             clock: w.chain.clock(),
             slack_ms: SLACK_MS,
+            clock_granularity_ms: 1,
         },
         pending: None,
         // `SetCollateral` observes the feed and `record` stores the reading time (Plan 10, R10-10).

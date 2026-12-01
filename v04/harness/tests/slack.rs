@@ -14,7 +14,7 @@ use engine_core::{
 };
 use harness::{
     World, expect_revert, invariants,
-    world::{RAY, SALT, SLACK_MS},
+    world::{CLOCK_GRANULARITY_MS, RAY, SALT, SLACK_MS},
 };
 use lee::Actor;
 use lee::error::LeeError;
@@ -41,7 +41,19 @@ fn collateral_state(w: &World) -> CollateralState {
 
 /// The admin sends `SetSlack { slack_ms }`.
 fn set_slack(w: &mut World, slack_ms: u64) -> Result<Vec<TransactionEvent>, LeeError> {
-    let (key, msg) = (w.admin_key.clone(), w.set_slack_msg(slack_ms));
+    set_slack_with(w, slack_ms, CLOCK_GRANULARITY_MS)
+}
+
+/// The admin sends `SetSlack { slack_ms, clock_granularity_ms }`.
+fn set_slack_with(
+    w: &mut World,
+    slack_ms: u64,
+    clock_granularity_ms: u64,
+) -> Result<Vec<TransactionEvent>, LeeError> {
+    let (key, msg) = (
+        w.admin_key.clone(),
+        w.set_slack_msg(slack_ms, clock_granularity_ms),
+    );
     let sent = w.send_engine(w.admin, &[&key], &msg);
     invariants::check(w);
     sent
@@ -56,7 +68,7 @@ fn set_slack_updates_config_and_next_observation_uses_it() {
 
     // Before: a claim 20 s behind the clock is outside the 6 s window.
     let claim = T - 20_000;
-    expect_revert(w.observe_feed(claim), "Clock timestamp");
+    expect_revert(w.observe_feed(claim), "6078");
 
     set_slack(&mut w, WIDER_MS).expect("the admin widens the slack");
     assert_eq!(config_state(&w).slack_ms, WIDER_MS);
@@ -75,7 +87,7 @@ fn set_slack_without_collateral_type_only_updates_config() {
     w.send_engine(w.admin, &[&key], &init)
         .expect("the admin initialises");
     assert_eq!(config_state(&w).collateral_def, None);
-    let actors = w.proxy_actors(w.admin, &w.set_slack_msg(WIDER_MS));
+    let actors = w.proxy_actors(w.admin, &w.set_slack_msg(WIDER_MS, CLOCK_GRANULARITY_MS));
     assert_eq!(actors, vec![Actor::new(w.admin, w.engine), w.config]);
     set_slack(&mut w, WIDER_MS).expect("no relay, and the update succeeds");
     assert_eq!(config_state(&w).slack_ms, WIDER_MS);
@@ -93,7 +105,10 @@ fn slack_update_rejected_from_non_config_sender() {
         .expect("the stranger's own config");
     let k2 = config_actor(w.engine, stranger, SALT).account_id;
     let before = collateral_state(&w);
-    let msg = EngineMsg::SlackUpdate { slack_ms: WIDER_MS };
+    let msg = EngineMsg::SlackUpdate {
+        slack_ms: WIDER_MS,
+        clock_granularity_ms: CLOCK_GRANULARITY_MS,
+    };
     let to = w.collateral;
     let needle = fail_text(EngineError::NotAdmin);
     expect_revert(w.chain.send(to, &[to], &[], &msg), &needle);
@@ -131,7 +146,7 @@ fn set_slack_rejects_out_of_range() {
 fn set_slack_rejects_non_admin() {
     let mut w = World::new();
     let before = config_state(&w);
-    let msg = w.set_slack_msg(WIDER_MS);
+    let msg = w.set_slack_msg(WIDER_MS, CLOCK_GRANULARITY_MS);
     let (stranger_key, stranger) = w.chain.key("stranger");
     w.chain.fund(stranger, 1);
     let needle = fail_text(EngineError::NotAdmin);
@@ -164,4 +179,27 @@ fn init_rejects_out_of_range_slack() {
             "no config for {slack_ms}"
         );
     }
+}
+
+/// Ruling R13-2: `SetSlack` bounds the clock's read step to `1..=slack_ms + 1` (`InvalidConfig`)
+/// and carries an accepted one to the config and the collateral actor.
+#[test]
+fn set_slack_rejects_a_granularity_out_of_range() {
+    let mut w = World::new();
+    let (before, coll_before) = (config_state(&w), collateral_state(&w));
+    for granularity in [0, 6_002] {
+        expect_revert(
+            set_slack_with(&mut w, 6_000, granularity),
+            &fail_text(EngineError::InvalidConfig),
+        );
+        assert_eq!(config_state(&w), before, "granularity {granularity}");
+        assert_eq!(
+            collateral_state(&w),
+            coll_before,
+            "granularity {granularity}"
+        );
+    }
+    set_slack_with(&mut w, 6_000, 6_001).expect("the widest step applies");
+    assert_eq!(config_state(&w).clock_granularity_ms, 6_001);
+    assert_eq!(collateral_state(&w).ctx.clock_granularity_ms, 6_001);
 }

@@ -24,7 +24,8 @@ pub enum EngineMsg {
     ///    `protocol_genesis.to` (none without a genesis). The config names that definition only
     ///    while `params.protocol_token_enabled`; `ref_oracle` fills the reference-oracle slot,
     ///    present iff `params.ref_oracle_enabled`. `ext` is the engine's reference-oracle and
-    ///    relist parameters (Plan 10, R10-1), appended last.
+    ///    relist parameters (Plan 10, R10-1). `clock_granularity_ms` is the step the clock's
+    ///    timestamp is read at, `1..=slack_ms + 1` (ruling R13-2), appended last.
     Init {
         salt: u64,
         params: Box<EngineParamsArgs>,
@@ -37,6 +38,7 @@ pub enum EngineMsg {
         ref_oracle: Option<Actor>,
         protocol_genesis: Option<ProtocolGenesis>,
         ext: Box<EngineExtArgs>,
+        clock_granularity_ms: u64,
     },
     /// 1. Sets (or replaces) a collateral type's parameters, then observes the feed with the new
     ///    admin flag at the clock claim `now_ms` (row 2). `risk` is the type's Tier 2 parameters
@@ -228,7 +230,8 @@ pub enum EngineMsg {
     ///     `min(amount, buffer, unbacked - debt_on_auction)` from it.
     SettleDebt { config: AccountId, amount: u128 },
     /// 25. Config to its accounting `accounting_actor(E, config)`: run `op` with the config's
-    ///     context at the clock claim `now_ms` (asserted by `K` for every op but `SettleDebt`).
+    ///     context at the clock claim `now_ms` (checked by `K` against the clock's reading, ADR-083, for every op but
+    ///     `SettleDebt`).
     ///     The accounting reads the buffer (and the reference oracle), then acts at `Proceed`.
     System {
         op: SystemOp,
@@ -375,14 +378,23 @@ pub enum EngineMsg {
     Freeze,
     /// 45. Root at the admin's proxy (ADR-064): a seeded `Probe { Config }`, then this message
     ///     unseeded to the config, which checks the admin and
-    ///     [`slack_in_range`](crate::check::slack_in_range), writes `slack_ms` and sends
-    ///     the recorded collateral actor a [`EngineMsg::SlackUpdate`], if any. The system
-    ///     instructions copy the new value from the config at their next relay.
-    SetSlack { salt: u64, slack_ms: u64 },
+    ///     [`clock_in_range`](crate::check::clock_in_range), writes `slack_ms` and
+    ///     `clock_granularity_ms` (ruling R13-2, appended last) and sends the recorded collateral
+    ///     actor a [`EngineMsg::SlackUpdate`], if any. The system instructions copy the new
+    ///     values from the config at their next relay.
+    SetSlack {
+        salt: u64,
+        slack_ms: u64,
+        clock_granularity_ms: u64,
+    },
     /// 46. Config to its recorded collateral actor, behind a seeded `Probe { Collateral }`, from
     ///     `SetSlack` (ADR-064): the collateral actor accepts it only from its own config, writes
-    ///     `ctx.slack_ms` and sends nothing. Not sent while the config has no collateral type.
-    SlackUpdate { slack_ms: u64 },
+    ///     `ctx.slack_ms` and `ctx.clock_granularity_ms` and sends nothing. Not sent while the
+    ///     config has no collateral type.
+    SlackUpdate {
+        slack_ms: u64,
+        clock_granularity_ms: u64,
+    },
     /// 47. Root at the admin's proxy (ADR-073, spec §3.2.1): a seeded `Probe { Config }`, then
     ///     this message unseeded to the config, which checks the admin, `level <= 3`
     ///     (`InvalidConfig`) and that `collateral_def` is its recorded type
@@ -422,23 +434,31 @@ pub enum ProbeKind {
     Debt,
 }
 
-/// The clock program's message set (`clock_core::Message` at LEZ v0.4.0-rc1), mirrored so the
-/// guest needs no clock crate; only `AssertTimestamp` is sent. Pinned by a test.
+/// The clock program's message set (`clock_core::Message` at LEZ v0.4.1), mirrored so the guest
+/// needs no clock crate; only `ReadTimestamp` is sent (ruling R13-3). Pinned by a test.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, BorshSerialize, BorshDeserialize)]
 pub enum ClockMsg {
     Tick {
         timestamp: u64,
         block_id: u64,
     },
-    Record {
-        block_id: u64,
-        timestamp: u64,
+    /// The clock replies [`ClockReply::BlockId`] with its block id rounded down to `granularity`.
+    ReadBlockId {
+        granularity: u64,
     },
-    /// The clock asserts its timestamp lies in `[at_least, at_most]`.
-    AssertTimestamp {
-        at_least: u64,
-        at_most: u64,
+    /// The clock replies [`ClockReply::Timestamp`] with its timestamp, ms, rounded down to
+    /// `granularity` (at least 1).
+    ReadTimestamp {
+        granularity: u64,
     },
+}
+
+/// The clock's reply to a read (`clock_core::Reply` at LEZ v0.4.1), a sync message from
+/// `clock_core::clock_actor()` back to the reader. Pinned by a test.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, BorshSerialize, BorshDeserialize)]
+pub enum ClockReply {
+    BlockId(u64),
+    Timestamp(u64),
 }
 
 #[cfg(test)]

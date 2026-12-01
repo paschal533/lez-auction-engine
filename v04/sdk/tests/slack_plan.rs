@@ -32,7 +32,7 @@ fn plan_set_slack_declares_proxy_config_and_collateral() {
     assert!(plan.evidence.is_empty());
     assert_eq!(
         plan.message,
-        borsh::to_vec(&w.set_slack_msg(30_000)).expect("encodes")
+        borsh::to_vec(&w.set_slack_msg(30_000, 1)).expect("encodes")
     );
     let decoded: EngineMsg = borsh::from_slice(&plan.message).expect("an engine message");
     assert!(matches!(

@@ -192,13 +192,14 @@ fn on_open(
 }
 
 /// Root `TakeDebt` / `CloseDebt` at `K`: the named config, the clock claim and the auction probe;
-/// the caller sends its message unseeded as the probe's next sibling.
+/// the caller sends its message unseeded as the probe's next sibling, then ends with
+/// [`system::end_at_config`] on the returned config.
 fn root_at_config(
     input: &ReceiveInput,
     (config, nonce): (AccountId, u64),
     now_ms: u64,
     token_required: bool,
-) -> (Response, Actor, Box<SystemCtx>) {
+) -> (Response, Actor, Box<SystemCtx>, ConfigState) {
     expect_root(input);
     let (c, response) = system::config_root(input, config, Some(now_ms));
     // The pause gate (ADR-073): level 3 stops the takes; a close always runs.
@@ -209,7 +210,7 @@ fn root_at_config(
     }
     let (debt, probe) = debt_probe(engine(input), config, nonce);
     let ctx = Box::new(SystemCtx::from_config(config, &c));
-    (response.send(probe), debt, ctx)
+    (response.send(probe), debt, ctx, c)
 }
 
 /// `TakeDebt` without its routing fields.
@@ -222,7 +223,7 @@ struct TakeArgs {
 
 /// Root `TakeDebt` at the named config (row 14).
 fn on_take_root(input: &ReceiveInput, at: (AccountId, u64), t: &TakeArgs) -> Response {
-    let (response, debt, ctx) = root_at_config(input, at, t.now_ms, true);
+    let (response, debt, ctx, c) = root_at_config(input, at, t.now_ms, true);
     let take = EngineMsg::DebtTake {
         taker: t.taker,
         amount_coin: t.amount_coin,
@@ -230,13 +231,14 @@ fn on_take_root(input: &ReceiveInput, at: (AccountId, u64), t: &TakeArgs) -> Res
         now_ms: t.now_ms,
         ctx,
     };
-    response.send_sync(debt, &take)
+    system::end_at_config(input, response.send_sync(debt, &take), &c)
 }
 
 /// Root `CloseDebt` at the named config (row 15).
 fn on_close_root(input: &ReceiveInput, at: (AccountId, u64), now_ms: u64) -> Response {
-    let (response, debt, ctx) = root_at_config(input, at, now_ms, false);
-    response.send_sync(debt, &EngineMsg::DebtClose { now_ms, ctx })
+    let (response, debt, ctx, c) = root_at_config(input, at, now_ms, false);
+    let close = EngineMsg::DebtClose { now_ms, ctx };
+    system::end_at_config(input, response.send_sync(debt, &close), &c)
 }
 
 /// The receiving auction, which must be the one its config `ctx.config` derives, and the message

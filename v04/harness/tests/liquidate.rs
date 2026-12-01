@@ -211,7 +211,7 @@ fn stale_feed_pauses_and_reverts_liquidate() {
 fn liquidate_with_now_outside_the_clock_window_reverts() {
     let (mut w, position) = world_with_position();
     for now_ms in [T - SLACK_MS - 1, T + 1] {
-        expect_revert(w.liquidate_at(position, 0, now_ms), "Clock timestamp");
+        expect_revert(w.liquidate_at(position, 0, now_ms), "6078");
         invariants::check(&w);
     }
     assert_eq!(auction_state(&w, position, 0), None);

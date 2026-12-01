@@ -213,7 +213,7 @@ fn plain_rows(rows: &mut Vec<Row>) {
     let mut w = World::new();
     w.set_now_ms(T);
     assert_eq!(w.book_shortfall(), SHORTFALL);
-    let (admin_key, slack) = (w.admin_key.clone(), w.set_slack_msg(30_000));
+    let (admin_key, slack) = (w.admin_key.clone(), w.set_slack_msg(30_000, 1));
     rows.push(measured(
         "SetSlack",
         SET_SLACK_EXECUTIONS,

@@ -27,8 +27,9 @@ impl OracleReadingRec {
     }
 }
 
-/// An observation in flight at the collateral actor: `now_ms` is the caller's clock claim (asserted
-/// against the clock), the readings arrive as `StateReply`s, `then` runs at `Proceed`.
+/// An observation in flight at the collateral actor: `now_ms` is the caller's clock claim (checked
+/// against the clock's reading, ADR-083), the readings arrive as `StateReply`s, `then` runs at
+/// `Proceed`.
 #[derive(Debug, Clone, PartialEq, Eq, BorshSerialize, BorshDeserialize)]
 pub struct PendingObserve {
     pub now_ms: u64,
@@ -37,8 +38,11 @@ pub struct PendingObserve {
     /// The oracle's publication, once its reply is in.
     pub reading: Option<OracleReadingRec>,
     pub then: ObserveThen,
-    /// The host's minimum collateral ratio, once its reply is in (Plan 11, appended last).
+    /// The host's minimum collateral ratio, once its reply is in (Plan 11).
     pub min_cr_ray: Option<u128>,
+    /// Whether the clock's reply is in and the claim `now_ms` held against it (ruling R13-4);
+    /// `Proceed` refuses without it (6078). Appended last.
+    pub clock_ok: bool,
 }
 
 /// What the collateral actor does once an observation is complete.

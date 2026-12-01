@@ -10,7 +10,7 @@
 //!   each accepting only the one actor that may send it (Relay block, whole-actor checks).
 //! - `read`: the config's oracle read at `Init` (Read block), the `Proceed` sentinels, and the
 //!   routing of every `StateReply` to the actor kind awaiting it.
-//! - `observe`: the collateral actor's Observe block (host and oracle reads, clock assert,
+//! - `observe`: the collateral actor's Observe block (host, oracle and clock reads,
 //!   `Proceed`), run by `SetCollateral`, root `ObserveFeed`, `Liquidate` and `Bid`.
 //! - `liquidate`: the config's liquidation context, the record's `Bump`, and the reservations.
 //! - `auction`: the auction's `Open`, `Seized` (the quote), vault check and `Finish` sentinel.
@@ -284,7 +284,10 @@ fn handle_message(input: &ReceiveInput) -> Response {
         } => settle::on_settle_empty(input, config, position, nonce),
         EngineMsg::SetEngineParams { .. } => admin::on_set_engine_params(input, &message),
         EngineMsg::SetSlack { .. } => admin::on_set_slack(input, &message),
-        EngineMsg::SlackUpdate { slack_ms } => admin::on_slack_update(input, slack_ms),
+        EngineMsg::SlackUpdate {
+            slack_ms,
+            clock_granularity_ms,
+        } => admin::on_slack_update(input, slack_ms, clock_granularity_ms),
         EngineMsg::SetPauseLevel { .. } => pause::on_set_pause_level(input, &message),
         EngineMsg::PauseLevelUpdate { level } => pause::on_pause_level_update(input, level),
         EngineMsg::ObserveFeed {

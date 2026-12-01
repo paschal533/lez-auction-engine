@@ -9,6 +9,7 @@ pub mod args;
 #[cfg(all(test, feature = "presets"))]
 mod args_health_tests;
 pub mod chunk;
+pub mod clock;
 pub mod engine_ext;
 pub mod error;
 pub mod feed;

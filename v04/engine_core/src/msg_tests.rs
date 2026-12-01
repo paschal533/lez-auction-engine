@@ -24,6 +24,7 @@ fn root_variant_indices_are_fixed() {
                 supply: 13,
             }),
             ext: Box::new(EngineExtArgs::legacy()),
+            clock_granularity_ms: 1,
         },
         EngineMsg::SetCollateral {
             salt: 1,
@@ -151,6 +152,7 @@ fn internal_variant_indices_are_fixed() {
                 oracle: actor(6, 7),
                 clock: actor(8, 9),
                 slack_ms: 10,
+                clock_granularity_ms: 1,
             },
             risk: Box::new(RiskArgs::legacy()),
         },
@@ -364,26 +366,56 @@ fn system_op_indices_are_fixed() {
     );
 }
 
+/// Ruling R13-3: our `ClockMsg` is `clock_core::Message` byte for byte, every variant.
 #[test]
-#[ignore = "Task 3"]
-fn clock_assert_matches_the_clock_program() {
-    /// The rc1 pin, compiled out: `clock_core::Message` at v0.4.1 has no `AssertTimestamp`.
-    #[cfg(any())]
-    fn rc1_pin() {
-        let ours = ClockMsg::AssertTimestamp {
-            at_least: 5,
-            at_most: 9,
-        };
-        let theirs = clock_core::Message::AssertTimestamp {
-            at_least: 5,
-            at_most: 9,
-        };
+fn clock_msg_matches_clock_core() {
+    use clock_core::Message;
+    let pairs = [
+        (
+            ClockMsg::Tick {
+                timestamp: 5,
+                block_id: 9,
+            },
+            Message::Tick {
+                timestamp: 5,
+                block_id: 9,
+            },
+        ),
+        (
+            ClockMsg::ReadBlockId { granularity: 50 },
+            Message::ReadBlockId { granularity: 50 },
+        ),
+        (
+            ClockMsg::ReadTimestamp {
+                granularity: 60_000,
+            },
+            Message::ReadTimestamp {
+                granularity: 60_000,
+            },
+        ),
+    ];
+    for (ours, theirs) in pairs {
         assert_eq!(
             borsh::to_vec(&ours).expect("encodes"),
-            borsh::to_vec(&theirs).expect("encodes")
+            borsh::to_vec(&theirs).expect("encodes"),
+            "{ours:?}"
         );
     }
-    panic!("Task 3: re-pin against v0.4.1's clock (ReadTimestamp)");
+}
+
+/// Ruling R13-3: our `ClockReply` is `clock_core::Reply` byte for byte, every variant.
+#[test]
+fn clock_reply_matches_clock_core() {
+    use clock_core::Reply;
+    let pairs = [
+        (ClockReply::BlockId(57), Reply::BlockId(57)),
+        (ClockReply::Timestamp(125_000), Reply::Timestamp(125_000)),
+    ];
+    for (ours, theirs) in pairs {
+        let bytes = borsh::to_vec(&theirs).expect("encodes");
+        assert_eq!(borsh::to_vec(&ours).expect("encodes"), bytes, "{ours:?}");
+        assert_eq!(ClockReply::try_from_slice(&bytes).expect("decodes"), ours);
+    }
 }
 
 #[test]
@@ -418,6 +450,7 @@ fn set_slack_round_trips_at_index_45() {
     let msg = EngineMsg::SetSlack {
         salt: 7,
         slack_ms: 30_000,
+        clock_granularity_ms: 1,
     };
     let bytes = borsh::to_vec(&msg).expect("encodes");
     assert_eq!(bytes.first(), Some(&45));
@@ -430,7 +463,10 @@ fn set_slack_round_trips_at_index_45() {
 /// `SlackUpdate` (Plan 7 fix round 1) is appended after `SetSlack`: variant 46.
 #[test]
 fn slack_update_round_trips_at_index_46() {
-    let msg = EngineMsg::SlackUpdate { slack_ms: 30_000 };
+    let msg = EngineMsg::SlackUpdate {
+        slack_ms: 30_000,
+        clock_granularity_ms: 1,
+    };
     let bytes = borsh::to_vec(&msg).expect("encodes");
     assert_eq!(bytes.first(), Some(&46));
     assert_eq!(
@@ -550,6 +586,7 @@ fn init_and_set_engine_params_carry_the_ext() {
         ref_oracle: None,
         protocol_genesis: None,
         ext: Box::new(ext),
+        clock_granularity_ms: 1,
     };
     let set = EngineMsg::SetEngineParams {
         salt: 1,
@@ -560,6 +597,42 @@ fn init_and_set_engine_params_carry_the_ext() {
     for (msg, index) in [(init, 0), (set, 20)] {
         let bytes = borsh::to_vec(&msg).expect("encodes");
         assert_eq!(bytes.first(), Some(&index), "{msg:?}");
+        assert_eq!(EngineMsg::try_from_slice(&bytes).expect("decodes"), msg);
+    }
+}
+
+/// `Init`, `SetSlack` and `SlackUpdate` carry `clock_granularity_ms` as their last field
+/// (ruling R13-2), so the fields before it keep their layout.
+#[test]
+fn the_clock_granularity_is_the_last_field() {
+    let g = 0x0102_0304_0506_0708_u64;
+    let init = EngineMsg::Init {
+        salt: 1,
+        params: Box::new(EngineParamsArgs::defaults_for_tests()),
+        host: Actor::new(id(1), id(2)),
+        token: id(3),
+        stable_def: id(4),
+        oracle: Actor::new(id(5), id(6)),
+        clock: Actor::new(id(7), id(8)),
+        slack_ms: 9,
+        ref_oracle: None,
+        protocol_genesis: None,
+        ext: Box::new(EngineExtArgs::legacy()),
+        clock_granularity_ms: g,
+    };
+    let set = EngineMsg::SetSlack {
+        salt: 1,
+        slack_ms: 2,
+        clock_granularity_ms: g,
+    };
+    let update = EngineMsg::SlackUpdate {
+        slack_ms: 2,
+        clock_granularity_ms: g,
+    };
+    for (msg, index) in [(init, 0), (set, 45), (update, 46)] {
+        let bytes = borsh::to_vec(&msg).expect("encodes");
+        assert_eq!(bytes.first(), Some(&index), "{msg:?}");
+        assert!(bytes.ends_with(&g.to_le_bytes()), "{msg:?}");
         assert_eq!(EngineMsg::try_from_slice(&bytes).expect("decodes"), msg);
     }
 }

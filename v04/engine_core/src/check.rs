@@ -6,8 +6,15 @@ use lee_core::{
     program::ReceiveInput,
 };
 
-use crate::state::{AuctionPhase, AuctionState, ConfigState};
-use risk_core::RiskError;
+use crate::{
+    msg::ClockReply,
+    state::{AuctionPhase, AuctionState, ConfigState},
+};
+use borsh::BorshDeserialize;
+use risk_core::{
+    RiskError,
+    clock::{check_claim, granularity_in_range},
+};
 
 /// The least clock slack the config accepts, ms (ADR-064): below it a timed transaction can
 /// miss the claim window at the sequencer's block spacing and revert at its full gas.
@@ -25,6 +32,40 @@ pub const fn slack_in_range(slack_ms: u64) -> Result<(), EngineError> {
         return Err(EngineError::InvalidConfig);
     }
     Ok(())
+}
+
+/// `slack_ms` must lie in `MIN_SLACK_MS..=MAX_SLACK_MS` and `clock_granularity_ms` in
+/// `1..=slack_ms + 1` (ruling R13-2).
+///
+/// # Errors
+/// [`EngineError::InvalidConfig`] if either is outside its range.
+pub fn clock_in_range(slack_ms: u64, clock_granularity_ms: u64) -> Result<(), EngineError> {
+    slack_in_range(slack_ms)?;
+    if !granularity_in_range(slack_ms, clock_granularity_ms) {
+        return Err(EngineError::InvalidConfig);
+    }
+    Ok(())
+}
+
+/// The clock's reply `message` to a `ReadTimestamp { granularity: clock_granularity_ms }`
+/// against the claim `now_ms` with `slack_ms` (rulings R13-1, R13-5). The caller has checked the
+/// sender is the configured clock.
+///
+/// # Errors
+/// [`RiskError::ClockClaim`] if `message` is not exactly a [`ClockReply::Timestamp`] or the claim
+/// does not hold against it.
+pub fn clock_reply_holds(
+    message: &[u8],
+    now_ms: u64,
+    slack_ms: u64,
+    clock_granularity_ms: u64,
+) -> Result<(), RiskError> {
+    match ClockReply::try_from_slice(message) {
+        Ok(ClockReply::Timestamp(reading_ms)) => {
+            check_claim(now_ms, slack_ms, clock_granularity_ms, reading_ms)
+        }
+        Ok(ClockReply::BlockId(_)) | Err(_) => Err(RiskError::ClockClaim),
+    }
 }
 
 /// What the host's parameters must say about the config that names it (ADR-065): its stablecoin
@@ -239,6 +280,51 @@ mod tests {
     #[should_panic(expected = "Program error [6075]: Program error 75: BidsPaused")]
     fn fail_panics_with_a_risk_error() {
         fail(RiskError::BidsPaused)
+    }
+
+    #[test]
+    fn clock_in_range_bounds_slack_and_granularity() {
+        assert_eq!(clock_in_range(MIN_SLACK_MS, 1), Ok(()));
+        assert_eq!(clock_in_range(6_000, 6_001), Ok(()));
+        for (slack, g) in [
+            (6_000, 0),
+            (6_000, 6_002),
+            (MIN_SLACK_MS - 1, 1),
+            (u64::MAX, 1),
+        ] {
+            assert_eq!(
+                clock_in_range(slack, g),
+                Err(EngineError::InvalidConfig),
+                "{slack} {g}"
+            );
+        }
+    }
+
+    #[test]
+    fn only_a_timestamp_reply_that_holds_is_accepted() {
+        let reply = |r: ClockReply| borsh::to_vec(&r).expect("encodes");
+        let at = reply(ClockReply::Timestamp(10_000));
+        assert_eq!(clock_reply_holds(&at, 10_000, 6_000, 1), Ok(()));
+        assert_eq!(clock_reply_holds(&at, 4_000, 6_000, 1), Ok(()));
+        let refused = Err(RiskError::ClockClaim);
+        assert_eq!(clock_reply_holds(&at, 10_001, 6_000, 1), refused);
+        assert_eq!(clock_reply_holds(&at, 3_999, 6_000, 1), refused);
+        let block = reply(ClockReply::BlockId(10_000));
+        assert_eq!(clock_reply_holds(&block, 10_000, 6_000, 1), refused);
+        let mut long = at.clone();
+        long.push(0);
+        let short = at.get(..8).expect("nine bytes");
+        for junk in [&[][..], short, &long[..], &[2, 0, 0, 0, 0, 0, 0, 0, 0][..]] {
+            assert_eq!(
+                clock_reply_holds(junk, 10_000, 6_000, 1),
+                refused,
+                "{junk:?}"
+            );
+        }
+        assert_eq!(
+            fail_text(RiskError::ClockClaim),
+            "Program error [6078]: Program error 78: ClockClaim"
+        );
     }
 
     #[test]

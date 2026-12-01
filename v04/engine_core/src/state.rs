@@ -150,7 +150,7 @@ pub struct ConfigState {
     pub stablecoin_definition_id: AccountId,
     /// The oracle actor read for collateral prices.
     pub oracle: Actor,
-    /// The clock actor that `AssertTimestamp` goes to.
+    /// The clock actor the config and its collateral actor read (`ReadTimestamp`, ADR-083).
     pub clock: Actor,
     /// Slack of the claimed `now` against the clock, ms.
     pub slack_ms: u64,
@@ -179,8 +179,14 @@ pub struct ConfigState {
     /// `Proceed` sentinel, so it is `false` in every committed state. Appended last, so the
     /// layout of the fields before it is unchanged.
     pub pending_host_read: bool,
-    /// Tier 2 engine-level state (spec §3.0), appended last.
+    /// Tier 2 engine-level state (spec §3.0).
     pub ext: ConfigExt,
+    /// The step the clock's timestamp is read at, ms, `1..=slack_ms + 1` (ruling R13-2).
+    pub clock_granularity_ms: u64,
+    /// Clock-read scratch (ruling R13-4): a system root's claim, awaiting the clock's reply.
+    /// Set by the root, cleared by the reply, refused by the `Proceed` sentinel (6078), so
+    /// `None` in every committed state. Appended last.
+    pub pending_clock: Option<u64>,
 }
 tagged_state!(ConfigState, TAG_CONFIG);
 
@@ -223,13 +229,15 @@ pub struct CollateralState {
 tagged_state!(CollateralState, TAG_COLL);
 
 /// What the collateral actor needs from its config to observe: the host params actor (redemption
-/// price, ADR-028 oracle), the oracle, the clock and the clock slack.
+/// price, ADR-028 oracle), the oracle, the clock, the clock slack and the clock's read step.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, BorshSerialize, BorshDeserialize)]
 pub struct ObserveCtx {
     pub host: Actor,
     pub oracle: Actor,
     pub clock: Actor,
     pub slack_ms: u64,
+    /// The config's `clock_granularity_ms` (ruling R13-2), appended last.
+    pub clock_granularity_ms: u64,
 }
 
 impl CollateralState {
@@ -560,6 +568,8 @@ pub(crate) mod fixtures {
             collateral_def: None,
             pending_host_read: false,
             ext: ConfigExt::new(risk_core::EngineExtArgs::legacy()),
+            clock_granularity_ms: 1,
+            pending_clock: None,
         }
     }
 
@@ -591,6 +601,7 @@ pub(crate) mod fixtures {
                 oracle: actor(10, 11),
                 clock: actor(12, 13),
                 slack_ms: 6_000,
+                clock_granularity_ms: 1,
             },
             pending: None,
             ext: CollateralExt::new(risk_core::RiskArgs::legacy()),
@@ -639,131 +650,5 @@ pub(crate) mod fixtures {
 }
 
 #[cfg(test)]
-mod tests {
-    use super::{fixtures::*, *};
-
-    #[test]
-    fn every_state_encodes_non_empty() {
-        let encodings = [
-            config().encode(),
-            coll().encode(),
-            AccountingState::new().encode(),
-            liqrec().encode(),
-            auction(AuctionPhase::AwaitingSeize).encode(),
-        ];
-        for bytes in &encodings {
-            assert!(bytes.len() > 8, "tag plus fields");
-        }
-        let tags = [
-            TAG_CONFIG,
-            TAG_COLL,
-            TAG_ACCOUNTING,
-            TAG_LIQREC,
-            TAG_AUCTION,
-        ];
-        for (bytes, tag) in encodings.iter().zip(tags) {
-            assert_eq!(bytes.get(..8), Some(&tag[..]), "tag is the 8-byte prefix");
-        }
-    }
-
-    #[test]
-    fn every_state_round_trips_and_rejects_foreign_tags() {
-        let (c, k, a, l, u) = (
-            config(),
-            coll(),
-            AccountingState::new(),
-            liqrec(),
-            auction(AuctionPhase::Auctioning),
-        );
-        assert_eq!(ConfigState::decode(&c.encode()), Some(c.clone()));
-        assert_eq!(CollateralState::decode(&k.encode()), Some(k.clone()));
-        assert_eq!(AccountingState::decode(&a.encode()), Some(a.clone()));
-        assert_eq!(LiquidationRecordState::decode(&l.encode()), Some(l.clone()));
-        assert_eq!(AuctionState::decode(&u.encode()), Some(u.clone()));
-        // A correctly sized buffer with the wrong tag is rejected by the tag check, not by length.
-        let wrong = LiquidationRecordState {
-            tag: TAG_AUCTION,
-            ..l
-        };
-        assert_eq!(LiquidationRecordState::decode(&wrong.encode()), None);
-        let wrong = ConfigState {
-            tag: TAG_COLL,
-            ..c.clone()
-        };
-        assert_eq!(ConfigState::decode(&wrong.encode()), None);
-        // Cross-kind and empty decoding fail.
-        assert_eq!(ConfigState::decode(&k.encode()), None);
-        assert_eq!(AuctionState::decode(&c.encode()), None);
-        assert_eq!(ConfigState::decode(&[]), None);
-    }
-
-    #[test]
-    fn pause_clock_round_trips() {
-        let k = coll();
-        let clock = k.pause_clock();
-        assert_eq!(clock.paused_since_ms, Some(5));
-        assert_eq!(clock.paused_total_ms, 6);
-        assert_eq!(clock.last_seen_oracle_ts, Some(7));
-        let moved = k.with_pause_clock(PauseClock {
-            paused_since_ms: None,
-            paused_total_ms: 60,
-            last_seen_oracle_ts: Some(70),
-        });
-        assert_eq!(moved.paused_since_ms, None);
-        assert_eq!(moved.paused_total_ms, 60);
-        assert_eq!(moved.last_seen_oracle_ts, Some(70));
-        assert_eq!(moved.penalty_bps, k.penalty_bps, "other fields untouched");
-        assert_eq!(k.with_pause_clock(clock), k);
-    }
-
-    #[test]
-    fn system_params_rec_converts_and_validates() {
-        let rec = sys();
-        let core = rec.to_core().expect("valid");
-        assert_eq!(core.debt_lot, 500);
-        assert_eq!(SystemParamsRec::from_core(&core), rec);
-        let bad = SystemParamsRec {
-            surplus_lot: 0,
-            ..rec.clone()
-        };
-        assert_eq!(bad.to_core(), Err(EngineError::InvalidConfig));
-        let empty = SystemParamsRec {
-            debt_growth: vec![],
-            ..rec
-        };
-        assert!(empty.to_core().is_err());
-    }
-
-    #[test]
-    fn core_views_round_trip() {
-        let a = AccountingState::new();
-        assert_eq!(AccountingState::with_core(&a, &a.core()), a);
-        let k = coll();
-        assert_eq!(k.collateral_params().expect("valid").penalty_bps, 1_000);
-        assert!(k.feed_params().is_ok());
-        let bad = CollateralState {
-            oracle_scale: 2,
-            ..k
-        };
-        assert_eq!(bad.feed_params(), Err(EngineError::InvalidConfig));
-    }
-
-    #[test]
-    fn auction_core_view_follows_the_phase() {
-        let live = auction(AuctionPhase::Auctioning);
-        let core = live.to_core().expect("auctioning has a core view");
-        assert_eq!(core.status, Status::Auctioning);
-        assert_eq!(AuctionState::from_core(&live, &core), live);
-        let settled = Auction {
-            status: Status::Settled,
-            ..core
-        };
-        let after = AuctionState::from_core(&live, &settled);
-        assert_eq!(after.phase, AuctionPhase::Settled);
-        assert_eq!(after.host, live.host, "identity fields are kept");
-        assert_eq!(
-            auction(AuctionPhase::AwaitingSeize).to_core(),
-            Err(EngineError::NotAuctioning)
-        );
-    }
-}
+#[path = "state_tests.rs"]
+mod tests;

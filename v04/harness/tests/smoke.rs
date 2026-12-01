@@ -59,49 +59,35 @@ fn keys_are_deterministic_per_label() {
     assert_ne!(a.key("alice").1, a.key("bob").1);
 }
 
+/// After `set_now_ms(ms)` the one clock account holds `ms`, and an actor that reads the clock
+/// (the relay, forwarding `ReadTimestamp`; it stores the reply) gets `ClockReply::Timestamp(ms)`,
+/// rounded down to the read's granularity.
 #[test]
-#[ignore = "Task 3"]
 fn clock_actor_holds_now_after_set_now_ms() {
-    /// The rc1 body, compiled out: `clock_core::Message` at v0.4.1 has no `AssertTimestamp`.
-    #[cfg(any())]
-    fn rc1_body() {
-        use clock_core::Message as ClockMsg;
+    use clock_core::{CLOCK_PROGRAM_ACCOUNT_ID, ClockAccountData};
+    use engine_core::msg::{ClockMsg, ClockReply};
+    use harness::world::Forward;
 
-        let mut chain = echo_chain();
-        chain.set_now_ms(1_700_000_000_000);
-        let clock = chain.clock();
+    const NOW: u64 = 1_700_000_000_123;
+    let mut chain = Chain::new(&[("relay", methods::RELAY_ELF)]);
+    chain.set_now_ms(NOW);
+    let clock = chain.clock();
+    assert_eq!(clock.account_id, CLOCK_PROGRAM_ACCOUNT_ID);
+    let data = ClockAccountData::from_bytes(&chain.raw_state(clock).expect("the clock's state"));
+    assert_eq!(data.timestamp, NOW);
 
-        let inside = ClockMsg::AssertTimestamp {
-            at_least: 1_700_000_000_000,
-            at_most: 1_700_000_000_500,
-        };
+    let (_key, reader) = chain.key("reader");
+    chain.fund(reader, 1);
+    let relay = Actor::new(reader, chain.program("relay"));
+    for (granularity, reading) in [(1, NOW), (1_000, 1_700_000_000_000)] {
+        let read = Forward::new(clock, &ClockMsg::ReadTimestamp { granularity });
         chain
-            .send(clock, &[clock], &[], &inside)
-            .expect("now is inside the window");
-
-        let behind = ClockMsg::AssertTimestamp {
-            at_least: 1_700_000_000_001,
-            at_most: 1_700_000_000_500,
-        };
-        assert!(
-            chain.send(clock, &[clock], &[], &behind).is_err(),
-            "now is before the window"
-        );
-
-        let ahead = ClockMsg::AssertTimestamp {
-            at_least: 1_699_999_999_000,
-            at_most: 1_699_999_999_999,
-        };
-        assert!(
-            chain.send(clock, &[clock], &[], &ahead).is_err(),
-            "now is after the window"
-        );
-
-        chain.set_now_ms(1_700_000_000_501);
-        assert!(
-            chain.send(clock, &[clock], &[], &inside).is_err(),
-            "time moved past the window"
+            .send(relay, &[relay, clock], &[], &read)
+            .expect("the relay reads the clock");
+        let reply = chain.raw_state(relay).expect("the relay stored the reply");
+        assert_eq!(
+            borsh::from_slice::<ClockReply>(&reply).expect("a clock reply"),
+            ClockReply::Timestamp(reading)
         );
     }
-    panic!("Task 3: re-pin against v0.4.1's clock (ReadTimestamp)");
 }

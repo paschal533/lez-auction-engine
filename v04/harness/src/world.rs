@@ -38,6 +38,8 @@ pub const SALT: u64 = 1;
 /// The config's clock slack, ms. In-process only: a 15 s-block sequencer needs >= 60 s (ADR-058;
 /// the SDK example's `SLACK_MS` default).
 pub const SLACK_MS: u64 = 6_000;
+/// The config's clock read step, ms (ruling R13-2): 1, so every claim window is rc1's.
+pub const CLOCK_GRANULARITY_MS: u64 = 1;
 /// The collateral supply, all minted to the whale that funds position owners.
 pub const WHALE_COLLATERAL: u128 = 1_000_000_000_000;
 
@@ -329,6 +331,7 @@ impl World {
             ref_oracle,
             protocol_genesis: genesis,
             ext: Box::new(ext),
+            clock_granularity_ms: CLOCK_GRANULARITY_MS,
         }
     }
 
@@ -357,11 +360,12 @@ impl World {
         }
     }
 
-    /// `SetSlack` for salt [`SALT`] with `slack_ms`.
-    pub fn set_slack_msg(&self, slack_ms: u64) -> EngineMsg {
+    /// `SetSlack` for salt [`SALT`] with `slack_ms` and `clock_granularity_ms`.
+    pub fn set_slack_msg(&self, slack_ms: u64, clock_granularity_ms: u64) -> EngineMsg {
         EngineMsg::SetSlack {
             salt: SALT,
             slack_ms,
+            clock_granularity_ms,
         }
     }
 

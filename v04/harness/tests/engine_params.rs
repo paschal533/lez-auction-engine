@@ -567,7 +567,7 @@ fn observe_feed_with_now_outside_the_clock_window_reverts() {
     w.set_now_ms(T);
     let before = collateral_state(&w);
     for now_ms in [T - SLACK_MS - 1, T + 1] {
-        expect_revert(w.observe_feed(now_ms), "Clock timestamp");
+        expect_revert(w.observe_feed(now_ms), "6078");
         invariants::check(&w);
     }
     assert_eq!(collateral_state(&w), before);

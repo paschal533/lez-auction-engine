@@ -290,6 +290,8 @@ pub fn plan_init(engine: AccountId, admin: AccountId, args: InitArgs) -> Result<
         ref_oracle: args.ref_oracle,
         protocol_genesis: args.protocol_genesis,
         ext: Box::new(args.ext),
+        // Plan 13 Task 3 placeholder: the SDK task replaces it with a caller-chosen value.
+        clock_granularity_ms: 1,
     };
     Plan::new(proxy, actors, vec![admin], Vec::new(), &msg)
 }

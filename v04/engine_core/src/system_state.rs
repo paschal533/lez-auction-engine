@@ -31,6 +31,8 @@ pub struct SystemCtx {
     pub system: SystemParamsRec,
     /// The engine's reference-oracle and relist parameters (Plan 10 ruling R10-6).
     pub ext: EngineExtArgs,
+    /// The config's `clock_granularity_ms` (ruling R13-2), appended last.
+    pub clock_granularity_ms: u64,
 }
 
 impl SystemCtx {
@@ -50,6 +52,7 @@ impl SystemCtx {
             bad_debt_freeze_threshold: c.bad_debt_freeze_threshold,
             system: c.system.clone(),
             ext: c.ext.engine,
+            clock_granularity_ms: c.clock_granularity_ms,
         }
     }
 }
@@ -81,7 +84,8 @@ pub enum RefReading {
 #[derive(Debug, Clone, PartialEq, Eq, BorshSerialize, BorshDeserialize)]
 pub struct SystemPending {
     pub op: SystemOp,
-    /// The caller's clock claim (asserted by `K`); 0 for `SettleDebt`, which claims no time.
+    /// The caller's clock claim (checked by `K`, ADR-083); 0 for `SettleDebt`, which claims no
+    /// time.
     pub now_ms: u64,
     pub ctx: SystemCtx,
     /// The buffer's stablecoin balance, once its reply is in.
@@ -326,6 +330,7 @@ mod tests {
             (ctx.ref_price_ray, ctx.ref_max_age_ms, ctx.slack_ms),
             (42, 3_600_000, 6_000)
         );
+        assert_eq!(ctx.clock_granularity_ms, c.clock_granularity_ms);
         assert_eq!(
             (ctx.freeze_on_bad_debt, ctx.bad_debt_freeze_threshold),
             (true, 600)

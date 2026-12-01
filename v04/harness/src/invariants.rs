@@ -8,8 +8,8 @@
 //! - **Reservations:** the collateral actor's `type_reserved` and the config's `global_reserved`
 //!   both equal the sum of `reserved_amount` over live (`Auctioning`) auctions (inv. 2/7).
 //! - **F6:** every auction is `Auctioning` or `Settled`, never `AwaitingSeize`, and no engine
-//!   scratch (`pending_read`, `pending_genesis`, `pending`, `scratch`, the accounting's system
-//!   `pending`) survives a transaction.
+//!   scratch (`pending_read`, `pending_genesis`, `pending_clock`, `pending`, `scratch`, the
+//!   accounting's system `pending`) survives a transaction.
 //! - **R-F3:** the config's recorded collateral type, if any, has its collateral actor.
 //! - **Tier 2 (ADR-073, spec §3.1.1):** the type's `pause_level` is at most 3 and equals the
 //!   config's `system_level`; the TWAP ring holds at most 8 samples, timestamps strictly rising.
@@ -78,6 +78,10 @@ pub fn check(w: &World) {
         assert_eq!(config.pending_read, None, "F6: config scratch cleared");
         assert!(!config.pending_host_read, "F6: config host read answered");
         assert_eq!(config.pending_genesis, None, "F6: config genesis consumed");
+        assert_eq!(
+            config.pending_clock, None,
+            "F6: config clock claim answered"
+        );
         if let Some(def) = config.collateral_def {
             let recorded = collateral_actor(w.engine, w.config.account_id, def);
             assert!(

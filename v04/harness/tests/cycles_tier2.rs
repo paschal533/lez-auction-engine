@@ -90,9 +90,11 @@ const AFTER_SAMPLE_MS: u64 = 1_000;
 const PARTIAL_BID_BUDGET: u64 = 520_000;
 const FINAL_BID_BUDGET: u64 = 720_000;
 const LIQUIDATE_BUDGET: u64 = 1_000_000;
-/// R9-10 set 400_000 over a measured 360_206, a margin of 39_794. On LEZ v0.4.1 the row measures
-/// 428_895 (the clock's read-and-reply, ADR-083, and the platform; `v04/CYCLES.md`, "Plan 13
-/// re-measure"), so the budget is that plus the same margin, 468_689, rounded up to 470_000.
+/// R9-10 set 400_000 as 4 % of the gas cap; over the 360_206 then measured that choice happened to
+/// leave 39_794. On LEZ v0.4.1 the row measures 428_895 (the clock's read-and-reply, ADR-083, and the
+/// platform; `v04/CYCLES.md`, "Plan 13 re-measure"). The budget is that plus the same 39_794,
+/// 468_689, rounded up to 470_000 (4.7 % of the cap): a judgment made during the port, for Plan 12
+/// to re-read.
 const SET_PAUSE_LEVEL_BUDGET: u64 = 470_000;
 /// Most a row may cost at [`HIGH`]'s price over the same row at [`BASE`]'s. The frozen division
 /// costs about 10,000 cycles a call (spike S4) and a full ring has 6 terms past u128, so a TWAP

@@ -23,7 +23,7 @@ use harness::{
     world::{Forward, RAY, SALT, SLACK_MS},
 };
 use lee::{AccountId, Actor};
-use risk_core::RiskArgs;
+use risk_core::{RiskArgs, RiskError};
 use token_core::{Definition, TokenMsg};
 
 /// The genesis supply of the protocol token.
@@ -567,7 +567,7 @@ fn observe_feed_with_now_outside_the_clock_window_reverts() {
     w.set_now_ms(T);
     let before = collateral_state(&w);
     for now_ms in [T - SLACK_MS - 1, T + 1] {
-        expect_revert(w.observe_feed(now_ms), "6078");
+        expect_revert(w.observe_feed(now_ms), &fail_text(RiskError::ClockClaim));
         invariants::check(&w);
     }
     assert_eq!(collateral_state(&w), before);

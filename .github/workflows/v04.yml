@@ -62,3 +62,5 @@ jobs:
           [[ ${#elfs[@]} -gt 0 ]] || { echo "no guest ELFs in $guests" >&2; exit 1; }
           bash scripts/check-elf-limits.sh "${elfs[@]}"
       - run: cargo test --locked --workspace
+      # `--workspace` leaves the `session` feature off, so the SDK's session-plan tests run here.
+      - run: cargo test --locked -p sdk --features session

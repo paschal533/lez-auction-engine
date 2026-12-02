@@ -5,6 +5,7 @@
 
 use auction_engine_params::args::EngineParamsArgs;
 use engine_core::{
+    check::fail_text,
     msg::{ClockReply, EngineMsg},
     state::{CollateralState, ConfigState},
 };
@@ -14,11 +15,14 @@ use harness::{
     world::{Forward, RAY, SLACK_MS},
 };
 use lee::Actor;
+use risk_core::RiskError;
 
 /// The chain time the tests start at, ms.
 const T: u64 = 1_000_000;
-/// `ClockClaim`'s wire code.
-const CLOCK_CLAIM: &str = "6078";
+/// The exact refusal text of `ClockClaim` (6078).
+fn clock_claim() -> String {
+    fail_text(RiskError::ClockClaim)
+}
 
 fn collateral_state(w: &World) -> CollateralState {
     w.chain
@@ -60,7 +64,7 @@ fn a_claim_outside_the_window_is_refused_and_leaves_no_scratch() {
     let mut w = world_at(T);
     let before = collateral_state(&w);
     for claim in [T + 1, T - SLACK_MS - 1] {
-        expect_revert(w.observe_feed(claim), CLOCK_CLAIM);
+        expect_revert(w.observe_feed(claim), &clock_claim());
         assert_eq!(collateral_state(&w), before, "claim {claim}");
         assert!(w.chain.changed_actors().is_empty(), "claim {claim}");
     }
@@ -75,7 +79,7 @@ fn a_system_root_claim_outside_the_window_is_refused_and_leaves_no_claim() {
     let mut w = world_at(T);
     let before = config_state(&w);
     for claim in [T + 1, T - SLACK_MS - 1] {
-        expect_revert(check_solvency_at(&mut w, claim), CLOCK_CLAIM);
+        expect_revert(check_solvency_at(&mut w, claim), &clock_claim());
         assert_eq!(config_state(&w), before, "claim {claim}");
     }
     check_solvency_at(&mut w, T).expect("a claim at the clock is admitted");
@@ -97,7 +101,7 @@ fn a_coarse_granularity_accepts_the_rounded_claim() {
     // The clock reads 9_500 rounded down to 9_000; the true clock is in 9_000..=11_999.
     let before = collateral_state(&w);
     for claim in [9_001, 5_998] {
-        expect_revert(w.observe_feed(claim), CLOCK_CLAIM);
+        expect_revert(w.observe_feed(claim), &clock_claim());
         assert_eq!(collateral_state(&w), before, "claim {claim}");
     }
     w.observe_feed(9_000)
@@ -144,7 +148,7 @@ fn a_silent_clock_fails_the_observation() {
     let actors = with_clock(&w, w.proxy_actors(w.admin, &set), silent);
     assert!(actors.contains(&silent));
     let (root, key) = (Actor::new(w.admin, w.engine), w.admin_key.clone());
-    expect_revert(w.chain.send(root, &actors, &[&key], &set), CLOCK_CLAIM);
+    expect_revert(w.chain.send(root, &actors, &[&key], &set), &clock_claim());
     assert_eq!(w.chain.raw_state(w.collateral), None);
     assert_eq!(config_state(&w).collateral_def, None);
 }
@@ -163,7 +167,7 @@ fn a_silent_clock_fails_a_system_root() {
     expect_revert(
         w.chain
             .send_with_evidence(root, &actors, &[], &evidence, &msg),
-        CLOCK_CLAIM,
+        &clock_claim(),
     );
     assert_eq!(config_state(&w), before);
 
@@ -227,7 +231,7 @@ fn a_take_surplus_claim_outside_the_window_is_refused() {
     };
     let (late, on_time) = (take(T + 1), take(T));
     let (auction, config) = (w.surplus_state(0), config_state(&w));
-    expect_revert(w.send_system(&late, TAKER, &[]), CLOCK_CLAIM);
+    expect_revert(w.send_system(&late, TAKER, &[]), &clock_claim());
     assert_eq!(w.surplus_state(0), auction);
     assert_eq!(config_state(&w), config);
     w.send_system(&on_time, TAKER, &[])
@@ -253,7 +257,7 @@ fn a_close_debt_claim_outside_the_window_is_refused() {
     };
     let (late, on_time) = (close(at + 1), close(at));
     let (auction, config) = (w.debt_state(0), config_state(&w));
-    expect_revert(w.send_system(&late, "", &[]), CLOCK_CLAIM);
+    expect_revert(w.send_system(&late, "", &[]), &clock_claim());
     assert_eq!(w.debt_state(0), auction);
     assert_eq!(config_state(&w), config);
     w.send_system(&on_time, "", &[])

@@ -22,7 +22,7 @@ use harness::{
 };
 use lee::{AccountId, Actor};
 use mock_host_core::{Params, Position, TAG_PARAMS};
-use risk_core::RiskArgs;
+use risk_core::{RiskArgs, RiskError};
 use token_core::TokenMsg;
 
 const COLLATERAL: u128 = 500_000;
@@ -211,7 +211,10 @@ fn stale_feed_pauses_and_reverts_liquidate() {
 fn liquidate_with_now_outside_the_clock_window_reverts() {
     let (mut w, position) = world_with_position();
     for now_ms in [T - SLACK_MS - 1, T + 1] {
-        expect_revert(w.liquidate_at(position, 0, now_ms), "6078");
+        expect_revert(
+            w.liquidate_at(position, 0, now_ms),
+            &fail_text(RiskError::ClockClaim),
+        );
         invariants::check(&w);
     }
     assert_eq!(auction_state(&w, position, 0), None);

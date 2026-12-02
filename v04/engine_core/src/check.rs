@@ -313,7 +313,7 @@ mod tests {
         assert_eq!(clock_reply_holds(&block, 10_000, 6_000, 1), refused);
         let mut long = at.clone();
         long.push(0);
-        let short = at.get(..8).expect("nine bytes");
+        let short = at.get(..8).expect("eight bytes");
         for junk in [&[][..], short, &long[..], &[2, 0, 0, 0, 0, 0, 0, 0, 0][..]] {
             assert_eq!(
                 clock_reply_holds(junk, 10_000, 6_000, 1),

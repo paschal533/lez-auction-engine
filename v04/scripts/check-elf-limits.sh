@@ -7,8 +7,8 @@
 # (`.../riscv32im-risc0-zkvm-elf/release/<guest>`, not the `.bin` program binaries).
 #
 # Usage: check-elf-limits.sh <elf>...
-# Prints "<elf>: <n> PT_LOAD, <bytes> B MemSiz" per file; exits 1 naming every file over a limit
-# (or unreadable). Needs `readelf` (binutils).
+# Prints "<elf>: <n> PT_LOAD, <bytes> B MemSiz" per file; exits 1 naming every file over a limit,
+# unreadable, or with no PT_LOAD segment (an object file or stub is not a loadable program). Needs `readelf` (binutils).
 # Env (for testing the refusal only): ELF_MAX_LOAD_SEGMENTS, ELF_MAX_LOADABLE_MEMORY.
 set -euo pipefail
 
@@ -35,6 +35,9 @@ failed=0
 for elf in "$@"; do
   if ! read -r segments memory < <(measure "$elf"); then
     echo "check-elf-limits: $elf: not a readable ELF" >&2; failed=1; continue
+  fi
+  if (( segments == 0 )); then
+    echo "check-elf-limits: $elf: not a loadable ELF (no PT_LOAD segment)" >&2; failed=1; continue
   fi
   echo "$elf: $segments PT_LOAD, $memory B MemSiz"
   if (( segments > MAX_SEGMENTS )); then

@@ -19,6 +19,7 @@ use harness::{
 use lee::Actor;
 use lee::error::LeeError;
 use lee_core::program::TransactionEvent;
+use risk_core::RiskError;
 
 /// The chain time the observation tests start at, ms.
 const T: u64 = 1_000_000;
@@ -68,7 +69,7 @@ fn set_slack_updates_config_and_next_observation_uses_it() {
 
     // Before: a claim 20 s behind the clock is outside the 6 s window.
     let claim = T - 20_000;
-    expect_revert(w.observe_feed(claim), "6078");
+    expect_revert(w.observe_feed(claim), &fail_text(RiskError::ClockClaim));
 
     set_slack(&mut w, WIDER_MS).expect("the admin widens the slack");
     assert_eq!(config_state(&w).slack_ms, WIDER_MS);

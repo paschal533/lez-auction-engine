@@ -17,9 +17,9 @@ account is absent (`StartDebt` below).
   2 * TARGET_GAS_EXEC` in `lez/programs/fee/core/src/market.rs`). The test asserts every row succeeds
   and stays below it. On v0.4.1 the most expensive row is `Liquidate` at a price of 2,000,000, 998,889
   (9.99 %, Plan 13 re-measure). On rc1 the most expensive measured instruction, `Liquidate` under the
-  Tier 2 preset with a full ring, uses under 10% of it, at the price 0.5 (909,608) and at a price
-  of 2,000,000 (913,706; Plan 10 re-measure, 2026-11-16, at the end; Plan 9's figures were 884,567
-  and 888,662, see "Price and cost" in the Tier 2 section).
+  Tier 2 preset with a full ring, uses under 10% of it, at the price 0.5 (926,673) and at a price
+  of 2,000,000 (933,428; Plan 11 re-measure, the rc1 column of the Plan 13 table; Plan 10's figures
+  were 909,608 and 913,706, Plan 9's 884,567 and 888,662, see "Price and cost" in the Tier 2 section).
 - **Gas limit:** the SDK simulates, then declares `ceil(cycles x 1.2)` (ADR-061): 20% headroom over
   the simulated cycles, still far below the cap for every row. A revert is charged its whole limit.
 - **Executions** are counted from the message sequences: every message delivered in the
@@ -417,6 +417,11 @@ At a price of 2,000,000, and the two other `Liquidate` rows (each 30 executions 
 - **Headroom is thin on `Liquidate`.** At a price of 2,000,000 it is 1,111 cycles under its 1,000,000
   budget (9.99 % of the gas cap); the chunk row is 7,118 under. A change that adds about 1,200 cycles to
   the `Liquidate` path fails `tier2_rows_fit_the_budget_at_a_high_price`.
+- **Open decision: the `Liquidate` budget.** On v0.4.1 the four `Liquidate` rows are within 1,111 to 7,957
+  cycles of the 1,000,000 test budget. That budget is a regression gate, not the chain cap (10,000,000):
+  every row is far below the cap. A hosted build whose guest ELF differs slightly from the local one could
+  still tip the high-price row red. Whether to raise the budget or trim the path is not decided; it is to be
+  decided before Plan 12 adds to the liquidation path.
 - `Liquidate` at 2,000,000 costs 6,755 more than at 0.5 (`HIGH_PRICE_EXTRA` 20,000) and a partial `Bid`
   3,186 more, the same differences as on rc1.
 - **Ring fill:** a partial bid with `twap_min_obs` 1 costs 487,069 cycles with 1 sample and 506,221 with
@@ -445,10 +450,12 @@ At a price of 2,000,000, and the two other `Liquidate` rows (each 30 executions 
   sum, 44,951, is within 143 of `SetPauseLevel`'s 44,808, so the growth is the Observe block plus the
   prefix's share of the platform. The split of the Observe block's 34,216 between the extra execution
   and the platform was not measured.
-- **New budget.** No per-row margin is written next to the constant, so the margin is the one R9-10 left
-  when it set the budget: 400,000 - 360,206 = 39,794. 428,895 + 39,794 = 468,689, rounded up to
-  **470,000** (4.7 % of the gas cap). Headroom now: **41,105**. The budget had to rise because the row
-  no longer fits 400,000, and Plan 13 does not slim the path.
+- **New budget.** R9-10 set the budget at 4 % of the gas cap (400,000), not as a margin over a
+  measurement; that choice happened to leave 400,000 - 360,206 = 39,794 over the rc1 measurement of the
+  time. The new budget is the v0.4.1 measurement plus that same amount, rounded up: 428,895 + 39,794 =
+  468,689, so **470,000** (4.7 % of the gas cap). Headroom now: **41,105**. This is a judgment made during
+  the port, not a rule, and Plan 12 is to re-read it. The budget had to rise because the row no longer
+  fits 400,000, and Plan 13 does not slim the path.
 
 ### Gas fitting and the fees the e2e paid
 

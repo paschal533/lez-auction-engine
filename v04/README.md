@@ -41,7 +41,10 @@ re-resolved against the v0.4.1 tag in Plan 13 (one `risc0-zkvm`, 3.1.0). `crates
 pins risc0-zkvm 3.0.5 for the v0.2.4 guest, so the workspace compiles its unchanged sources through the
 twin manifest `params/` (ADR-085).
 
-CI: `.github/workflows/v04.yml` runs fmt, clippy and `cargo test --workspace` on changes under `v04/`,
+CI: `.github/workflows/v04.yml` runs fmt, clippy (default features, then `sdk` with `--features session`),
+the guest build (`cargo build -p methods`) with every guest ELF checked against LEZ v0.4.1's deploy limits
+(`scripts/check-elf-limits.sh`), `cargo test --workspace`, and `cargo test -p sdk --features session` (the
+session-plan tests the workspace run leaves out) on changes under `v04/`,
 `crates/auction_core/` or `crates/auction_engine_params/`. The e2e below also runs on hosted runners
 (`.github/workflows/v04-e2e.yml`: pushes to `main` that touch those paths, weekly, and on dispatch); it needs
 a LEZ build and about 25 minutes of 15 s blocks.
@@ -202,7 +205,7 @@ stays under 3 % of the cap.
   signer's engine proxy or, for a payer, its token actor.
 - **The re-pin** (ADR-085): LEZ v0.4.1, risc0-zkvm 3.1.0 (r0vm 3.1.0), zone-bound signatures, the deploy
   limits checked in CI, and the `params/` twin of the frozen `auction_engine_params`.
-- **Migration.** Local 0.4 state from rc1 does not decode: `ConfigState`, `CollateralCtx`, `SystemCtx` and
+- **Migration.** Local 0.4 state from rc1 does not decode: `ConfigState`, `ObserveCtx`, `SystemCtx` and
   `PendingObserve` gained appended fields. Recreate local state.
 - **Evidence scope.** The e2e (`slice`, `system`, `tier2`) passed on a standalone v0.4.1 sequencer run locally
   on 2026-12-01 (no 6078 refusal at a 1 s granularity, 100 transactions, none reverted). There is no hosted

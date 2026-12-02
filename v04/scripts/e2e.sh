@@ -1,9 +1,12 @@
 #!/usr/bin/env bash
-# The liquidation slice end to end on a standalone LEZ v0.4.0-rc1 sequencer (spikes S8, S9):
-#   1. build (or reuse) LEZ's sequencer_service (standalone) and wallet at v0.4.0-rc1,
-#   2. build the v04 guests and the SDK example `slice`,
-#   3. set up a fresh sequencer home from lez/sequencer/service/networks/local.json and start it,
-#   4. import the public dev key A (genesis-funded) into a fresh wallet: the fee payer,
+# The liquidation slice end to end on a standalone LEZ v0.4.1 sequencer (spikes S8, S9, S10; Plan 13):
+#   1. build (or reuse) LEZ's sequencer_service (standalone) and wallet at v0.4.1,
+#   2. build the v04 guests and the SDK examples, and check the deployed guests' ELFs against
+#      the loader's deploy limits (scripts/check-elf-limits.sh),
+#   3. set up a fresh sequencer home from v0.4.1's lez/sequencer/service/networks/local.json and
+#      start it,
+#   4. import the public dev secret A (genesis-funded) into a fresh wallet; the account it adds to
+#      `wallet account list` is the fee payer,
 #   5. deploy token, oracle, mock_host, relay and engine with `wallet program-loader deploy`,
 #   6. run `cargo run -p sdk --example slice` against it (expects "slice complete"),
 #   7. run `cargo run -p sdk --example system` (Plan 6: settle_debt, one debt auction, one surplus
@@ -23,13 +26,19 @@
 # LEZ build and about 50 minutes of 15 s blocks (the tier2 stage alone about 25).
 #
 # Environment (all optional):
-#   LEZ_DIR        LEZ checkout at v0.4.0-rc1      (default ~/lez-spikes/lez-v04, cloned if absent)
-#   LEZ_TARGET     cargo target dir for LEZ        (default ~/lez-target/v04)
-#   CARGO_TARGET_DIR  target dir for v04           (default ~/lez-target/v04-port)
-#   E2E_HOME       sequencer home + wallet, wiped  (default ~/lez-e2e/v04)
+#   LEZ_DIR        LEZ checkout at v0.4.1          (default ~/lez-spikes/lez-v041, cloned if absent)
+#   LEZ_TARGET     cargo target dir for LEZ        (default ~/lez-target/lez-v041)
+#   CARGO_TARGET_DIR  target dir for v04           (default ~/lez-target/v041)
+#   E2E_HOME       sequencer home + wallet, wiped  (default ~/lez-e2e/v041)
 #   ENV_SH         sourced first (libclang, libpcsclite sysroot; default ~/lez-spikes/s1/env.sh if present)
-#   RUN_TAG, SLACK_MS  passed to the example (SLACK_MS default 60000: a 15 s-block sequencer needs
-#                  >= 60 s of clock slack, ADR-058; the in-process harness uses 6 s)
+#   RUN_TAG        passed to the examples: fresh session keys per tag
+#   SLACK_MS       passed to the examples: the config's clock slack (default 60000: a 15 s-block
+#                  sequencer needs >= 60 s of clock slack, ADR-058; the in-process harness uses 6 s)
+#   CLOCK_GRANULARITY_MS  passed to the examples: the config's clock granularity; time claims and
+#                  oracle publish stamps are the head clock rounded down to it (default 1000,
+#                  sdk::session::DEFAULT_CLOCK_GRANULARITY_MS; Init refuses a value outside
+#                  1..=SLACK_MS+1). A claim c holds while the engine's reading r satisfies
+#                  r - c <= SLACK_MS - CLOCK_GRANULARITY_MS + 1; a refused claim fails with 6078.
 set -euo pipefail
 
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
@@ -38,21 +47,25 @@ ENV_SH="${ENV_SH:-$HOME/lez-spikes/s1/env.sh}"
 # shellcheck disable=SC1090
 [[ -f "$ENV_SH" ]] && source "$ENV_SH"
 
-LEZ_TAG="v0.4.0-rc1"
-LEZ_DIR="${LEZ_DIR:-$HOME/lez-spikes/lez-v04}"
-LEZ_TARGET="${LEZ_TARGET:-$HOME/lez-target/v04}"
-export CARGO_TARGET_DIR="${CARGO_TARGET_DIR:-$HOME/lez-target/v04-port}"
+LEZ_TAG="v0.4.1"
+LEZ_DIR="${LEZ_DIR:-$HOME/lez-spikes/lez-v041}"
+LEZ_TARGET="${LEZ_TARGET:-$HOME/lez-target/lez-v041}"
+export CARGO_TARGET_DIR="${CARGO_TARGET_DIR:-$HOME/lez-target/v041}"
 export CARGO_BUILD_JOBS="${CARGO_BUILD_JOBS:-2}"
-E2E_HOME="${E2E_HOME:-$HOME/lez-e2e/v04}"
+E2E_HOME="${E2E_HOME:-$HOME/lez-e2e/v041}"
 BIN="$LEZ_TARGET/release"
 GUESTS="$CARGO_TARGET_DIR/riscv-guest/methods/v04-guests/riscv32im-risc0-zkvm-elf/release"
 RPC_PORT=3040
 export SEQUENCER_URL="http://127.0.0.1:$RPC_PORT"
 # Funding key used by S8's setup; standalone mode never posts to Bedrock, any valid key works.
 FUNDING_KEY="2e03b2eff5a45478e7e79668d2a146cf2c5c7925bce927f2b1c67f2ab4fc0d26"
-# lez/testnet_initial_state PRIVATE_KEY_PUB_ACC_A, funded by local.json's genesis (S8).
-DEV_KEY_A="10a26a9aec7d34b82364eeae45c5294dbb0a764b000b94eeb9b58511dc487c4d"
-DEV_ACCOUNT_A="Public/6iArKUXxhUJqS7kCaPNhwMWt3ro71PDyBj7jwAyE2VQV"
+# lez/testnet_initial_state PRIVATE_KEY_PUB_ACC_A, a PublicAccountSecret funded by local.json's
+# genesis (S8, S10). Its account id is the wallet's to derive; setup_wallet reads it back.
+DEV_SECRET_A="10a26a9aec7d34b82364eeae45c5294dbb0a764b000b94eeb9b58511dc487c4d"
+# The guests e2e deploys.
+DEPLOYED_GUESTS=(token oracle mock_host relay engine)
+# lee/program_loader MAX_SEGMENT_DATA_LEN: the loader stores a user ELF in chunks of this size.
+SEGMENT_DATA_LEN=$((96 * 1024))
 export LEE_WALLET_HOME_DIR="$E2E_HOME/wallet"
 export LEE_WALLET_PASSWORD=""
 
@@ -82,9 +95,12 @@ build_lez() {
 
 build_v04() {
   ( cd "$V04" && cargo build -p methods && cargo build -p sdk --features session --example slice --example system --example tier2 )
-  for g in token oracle mock_host relay engine; do
-    [[ -f "$GUESTS/$g.bin" ]] || die "missing guest $GUESTS/$g.bin"
+  local g elfs=()
+  for g in "${DEPLOYED_GUESTS[@]}"; do
+    [[ -f "$GUESTS/$g.bin" && -f "$GUESTS/$g" ]] || die "missing guest $GUESTS/$g or $GUESTS/$g.bin"
+    elfs+=("$GUESTS/$g")
   done
+  bash "$HERE/check-elf-limits.sh" "${elfs[@]}" || die "a guest is over LEZ's deploy limits"
 }
 
 stop_sequencer() {
@@ -111,25 +127,29 @@ start_sequencer() {
 }
 
 new_public() { wallet account new public 2>&1 | grep -oE 'Public/[1-9A-HJ-NP-Za-km-z]+' | head -1; }
+public_accounts() { wallet account list 2>&1 | grep -oE 'Public/[1-9A-HJ-NP-Za-km-z]+' | LC_ALL=C sort -u || true; }
 
 setup_wallet() {
+  local before added
   mkdir -p "$LEE_WALLET_HOME_DIR"
   cp "$LEZ_DIR/lez/wallet/configs/debug/wallet_config.json" "$LEE_WALLET_HOME_DIR/"
   wallet check-health
-  wallet account import public --private-key "$DEV_KEY_A" | tail -2
-  wallet account list 2>&1 | grep -q "$DEV_ACCOUNT_A" || die "dev key A did not import"
-  export PAYER="$DEV_ACCOUNT_A"
+  before="$(public_accounts)"
+  wallet account import public --secret "$DEV_SECRET_A" | tail -2
+  # The payer is the one public account the import added to `wallet account list`.
+  added="$(LC_ALL=C comm -13 <(echo "$before") <(public_accounts) | sed '/^$/d')"
+  [[ -n "$added" && "$(wc -l <<< "$added")" -eq 1 ]] || die "dev secret A did not add one account: '$added'"
+  export PAYER="$added"
   echo "payer $PAYER"
 }
 
 # deploy <guest>: prints the program account (the loader's header account).
 deploy() {
   local elf="$GUESTS/$1.bin" n header segs=()
-  # The loader chunks the ELF inside the .bin, so ask it (S8): a dry run with one segment fails
-  # with "splits into N segment(s)" unless N is 1.
-  n=$(wallet program-loader deploy --elf "$elf" --header "$(new_public)" --segments "$(new_public)" \
-        --payer "$PAYER" --dry-run 2>&1 | grep -oE 'splits into [0-9]+' | grep -oE '[0-9]+' | head -1 || true)
-  n=${n:-1}
+  # The wallet uploads the user ELF inside the .bin (the raw ELF risc0_build writes beside it) in
+  # SEGMENT_DATA_LEN chunks, one segment account each. v0.4.1 has no --dry-run to ask; a wrong
+  # count is refused before any upload ("splits into N segment(s) but M were supplied").
+  n=$(( ($(stat -c %s "$GUESTS/$1") + SEGMENT_DATA_LEN - 1) / SEGMENT_DATA_LEN ))
   header=$(new_public)
   for _ in $(seq 1 "$n"); do segs+=("$(new_public)"); done
   echo "deploy $1: $(stat -c %s "$elf") bytes, $n segment(s), program $header" >&2

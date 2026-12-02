@@ -7,8 +7,8 @@
 //!   [`start`] runs `start_surplus_op` and sends, in order, the buffer's `Burn` of the implicit
 //!   settle (if any) and its `Transfer` of the lot to the vault (both `BUFFER` seed), then the
 //!   seeded leaf `SurplusOpen` that creates `S = surplus_actor(E, K, nonce)`.
-//! - **Take** (root `TakeSurplus` at `K`): `K` refuses a config without protocol token, asserts
-//!   the clock, sends a seeded `Probe { Surplus }` (an absent `S` fails with the engine's
+//! - **Take** (root `TakeSurplus` at `K`): `K` refuses a config without protocol token, reads
+//!   the clock (ADR-083), sends a seeded `Probe { Surplus }` (an absent `S` fails with the engine's
 //!   `WrongAccount("surplus_auction")`) and `SurplusTake`. `S` runs `auction_core`'s
 //!   `take_surplus` and sends the taker's protocol `Burn` (the taker signs; `SurplusTake` and the
 //!   `Burn` carry exactly its token-actor grant `(taker, T)`, ADR-084), the vault's

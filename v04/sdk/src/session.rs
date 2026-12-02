@@ -43,7 +43,7 @@ pub const WHALE_COLLATERAL: u128 = 1_000_000_000_000;
 pub const DEFAULT_SLACK_MS: u64 = 60_000;
 /// The examples' clock granularity: public transactions only, so a fine step keeps nearly the
 /// whole slack as inclusion-lag tolerance (a claim is accepted while the engine's reading is at
-/// most `slack_ms - g + 1` past it, ruling R13-12).
+/// most `slack_ms - g + 1` past it, ADR-083).
 pub const DEFAULT_CLOCK_GRANULARITY_MS: u64 = 1_000;
 const POLL: Duration = Duration::from_secs(1);
 const INCLUSION_TIMEOUT: Duration = Duration::from_secs(180);
@@ -338,7 +338,7 @@ impl Live {
     /// [`Live::clock_granularity_ms`] `g`, as the engine reads the clock (ruling R13-1). The
     /// engine's reading `r` (the rounded clock of the block before the one including it) is never
     /// earlier than the claim `c`, and the claim is accepted iff `r - c <= slack_ms - g + 1`
-    /// (ruling R13-12). At `g = 1` that is the full slack; at `g = slack_ms / 2` at most one
+    /// (ADR-083). At `g = 1` that is the full slack; at `g = slack_ms / 2` at most one
     /// rounding boundary may be crossed, so an inclusion lag of `g + 1` ms can already be
     /// refused in the worst case.
     ///

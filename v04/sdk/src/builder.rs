@@ -27,7 +27,7 @@
 //! `clock_granularity_ms` `g` and accepts a claim `now_ms` iff `now_ms <= r` and
 //! `r + (g - 1) <= now_ms + slack_ms`, where `r` is the rounded reading of the previous block's
 //! time. A claim `c` = [`rounded_claim_ms`] of a clock reading at or before that block satisfies
-//! `c <= r`, and is accepted iff `r - c <= slack_ms - g + 1` (ruling R13-12): at `g = 1` the
+//! `c <= r`, and is accepted iff `r - c <= slack_ms - g + 1` (ADR-083): at `g = 1` the
 //! full slack, at `g = slack_ms / 2` at most one rounding boundary crossed (an inclusion lag of
 //! `g + 1` ms can already be refused in the worst case).
 
@@ -128,7 +128,7 @@ impl Marks {
 /// floored at 1 ms. It lies in the engine's `1..=slack_ms + 1`.
 ///
 /// A claim `c` is accepted while the engine's reading `r` satisfies `r - c <= slack_ms - g + 1`
-/// (ruling R13-12): at this granularity at most one rounding boundary may be crossed (in the
+/// (ADR-083): at this granularity at most one rounding boundary may be crossed (in the
 /// worst case an inclusion lag of `g + 1` ms is refused), where `g = 1` would tolerate the full
 /// slack. The coarse step trades a public transaction's lag tolerance for how long a private
 /// transaction that reads the clock stays valid.

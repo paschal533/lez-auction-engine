@@ -102,6 +102,11 @@ cluster just after each riser. With the health cap on, its upper steps are flatt
 unsafe owner. Tests: `stairstep_is_a_valid_schedule`, `stairstep_quote_constant_within_a_step`
 (`v04/risk_core/src/presets.rs`), `stairstep_step_exceeds_measured_private_proving_time`,
 `stairstep_auction_quote_survives_a_proving_window` (`v04/harness/tests/stairstep.rs`).
+On LEZ v0.4.1 the step is not the only condition (ADR-083): a private transaction that reads the clock
+stays valid only while the clock's rounded reading is unchanged, so `clock_granularity_ms` must also be at
+least the proving time. The engine bounds it by `slack_ms + 1` and `slack_ms` by 300_000, below the
+measured 938_200, so at the measured proving time no admissible granularity covers a private bid's proof.
+This is open (owner decision D13-1 in ADR-083).
 
 **Why there is no `redo`, `cusp` or `tail`.** Maker's Clipper sets a starting price
 `top = feed x buf` at `kick` and lets it decay along an Abacus curve. The decay knows nothing
@@ -335,6 +340,11 @@ and a partial bid 434,981, inside the same budgets. The final bid is not measure
 and one call (`conf_bps`) can still take one frozen division at a confidence of about 34,000,000 or
 more (ADR-070).
 
+**On LEZ v0.4.1** (Plan 13, re-measured 2026-12-02, `v04/CYCLES.md` "Plan 13 re-measure"): `Liquidate`
+is 30 executions and 948,895 cycles under the legacy preset, 992,134 under the recommended preset with a
+full ring and 998,889 at a price of 2,000,000, 9.99 % of the gas cap. The extra execution is the clock's
+reply (ADR-083, below). The breakdown below keeps the rc1 figures.
+
 These figures include the whole conversation, not only the engine's counters: real token transfers
 through the token program, custody of the seized collateral in a per-auction vault, the host's own
 seizure, and the cap reservations.
@@ -347,13 +357,13 @@ seizure, and the cap reservations.
 | Part | Executions | Messages |
 |---|---|---|
 | Entry | 2 | keeper's proxy; seeded `Probe { Collateral }` |
-| Feed observation | 7 | `Liquidate` at the collateral actor (starts the Observe block); `ReadState` to the host and its reply; `ReadState` to the oracle and its reply; `AssertTimestamp`; `Proceed` |
+| Feed observation | 7 | `Liquidate` at the collateral actor (starts the Observe block); `ReadState` to the host and its reply; `ReadState` to the oracle and its reply; `AssertTimestamp` (on v0.4.1: `ReadTimestamp` and its `ClockReply`, so 8, ADR-083); `Proceed` |
 | Engine state | 4 | `LiqCtx` at the config; record `Bump`; auction `Open`; auction `Finish` |
 | Host seizure | 6 | `LiquidatePosition`; the host's oracle `ReadState` and reply; `Seize`; `Seized` report; host `Finish` |
 | Token transfers | 6 | vault sweep to the auction vault (3); keeper reward from the auction vault (3) |
 | Custody check | 2 | `ReadState` to the auction vault's holding and its reply |
 | Cap reservations | 2 | `Reserve` at the collateral actor and at the config |
-| **Total** | **29** | matches `LIQUIDATE_EXECUTIONS` in `v04/harness/tests/cycles.rs` |
+| **Total** | **29** | rc1; 30 on v0.4.1, `LIQUIDATE_EXECUTIONS` in `v04/harness/tests/cycles.rs` |
 
 `Liquidate` does not touch the system buffer. Buffer accounting (shortfall booking, settle, burn)
 shows up in the final bid and in the system instructions (`v04/CYCLES.md`, system table).

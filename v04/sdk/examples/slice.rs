@@ -1,4 +1,4 @@
-//! The liquidation slice end to end on a live LEZ v0.4.0-rc1 sequencer, through the SDK:
+//! The liquidation slice end to end on a live LEZ v0.4.1 sequencer, through the SDK:
 //! `init → set collateral → open an unsafe position (mock host) → liquidate → partial bid →
 //! final bid → claim leftover`, printing each transaction's hash, simulated cycles, declared
 //! `gas_limit` and the fee charged (the payer's balance before and after), and asserting the end

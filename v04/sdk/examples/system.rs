@@ -1,4 +1,4 @@
-//! The system instructions end to end on a live LEZ v0.4.0-rc1 sequencer, through the SDK (Plan 6
+//! The system instructions end to end on a live LEZ v0.4.1 sequencer, through the SDK (Plan 6
 //! Task 9): `Init` with the protocol token enabled (genesis to the taker) → `SetCollateral` → a
 //! lot-3 position liquidated and settled empty (a shortfall `U`) → `StartDebt` (the buffer
 //! holding still absent: the SDK attaches its `Pda` evidence) → `TakeDebt` of the whole lot →

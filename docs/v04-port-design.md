@@ -7,7 +7,9 @@ Written 2026-10-31 from code reading only. Nothing was built. Update 2026-11-01:
 (owner, definition), `set_engine_params`, `observe_feed`, `settle_debt`, both system auctions and `check_solvency`
 (ADR-062, ADR-063; §4.2 "As built (Plan 6)", §6, §8). Baseline: this repo on LEZ v0.2.4 (ADR-001).
 Target: LEZ **v0.4.0-rc1** (`1806e873`). Every LEZ claim below cites a file at that tag; paths are relative
-to `logos-blockchain/logos-execution-zone`. Claims I could not check in source are marked **[unverified]**.
+to `logos-blockchain/logos-execution-zone`. Update 2026-12-02: since Plan 13 the workspace targets LEZ
+**v0.4.1** (`34782113`). The citations below stay at rc1; where v0.4.1 differs (the clock's read-and-reply,
+explicit grants, zone-bound signing, deploy limits) ADR-083 to ADR-085 and spike S10 record it. Claims I could not check in source are marked **[unverified]**.
 Background and upstream status: `docs/research/2026-10-31-lez-0.4-port-research.md` (the "research").
 
 Scope: how each engine instruction becomes an actor conversation, where each piece of state lives, how

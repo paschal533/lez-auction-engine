@@ -7,7 +7,7 @@ and surplus, M4 private path and bot SDK, M5 Basecamp mini-app, M6 testnet 0.4, 
 Dependencies: the runtime, framework, host, token, oracle and authority implementations this engine builds
 against, with versions and what happens if one is late, are listed in [README §Dependencies](README.md#dependencies).
 
-Two engines, two evidence columns. The **v04** engine (`v04/`, LEZ v0.4.0-rc1, actor model) is the primary
+Two engines, two evidence columns. The **v04** engine (`v04/`, LEZ v0.4.1, actor model) is the primary
 engine. The **v0.2.4** engine (`programs/`, LEZ v0.2.4) is the engine of the public legacy-testnet run, the
 CLI and the Basecamp app; it is kept as public-chain evidence and is byte-frozen (the `rfp014-poc` ImageID).
 Both engines share the pure core `crates/auction_core`; a test of that crate is evidence for both and is

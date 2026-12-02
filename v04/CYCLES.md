@@ -1,5 +1,9 @@
 # Cycles and fees per instruction
 
+Since Plan 13 the workspace is on LEZ `v0.4.1` (`34782113`, ADR-085). The current figures are in "Plan 13
+re-measure (LEZ v0.4.1, 2026-12-02)" at the end; the sections before it are the `v0.4.0-rc1` records,
+kept as measured.
+
 Measured 2026-11-03 on LEZ `v0.4.0-rc1` (`1806e873`) and re-measured 2026-11-11 after Plan 9 (the
 legacy preset: TWAP, breaker and D4 off) by `harness/tests/cycles.rs`
 (`cargo test -p harness --test cycles -- --nocapture`; the shared helpers are in
@@ -9,8 +13,10 @@ tests send. Fresh holdings are granted by the token's `HOLDING` seed (ADR-062), 
 admission evidence is the buffer holding's `Pda`, on a system op that reads that holding while its
 account is absent (`StartDebt` below).
 
-- **Gas cap:** 10,000,000 cycles per transaction (`max_gas_exec`, spike S8). The test asserts every
-  row succeeds and stays below it; the most expensive measured instruction, `Liquidate` under the
+- **Gas cap:** 10,000,000 cycles per transaction (`max_gas_exec`, spike S8; on v0.4.1 `MAX_GAS_EXEC =
+  2 * TARGET_GAS_EXEC` in `lez/programs/fee/core/src/market.rs`). The test asserts every row succeeds
+  and stays below it. On v0.4.1 the most expensive row is `Liquidate` at a price of 2,000,000, 998,889
+  (9.99 %, Plan 13 re-measure). On rc1 the most expensive measured instruction, `Liquidate` under the
   Tier 2 preset with a full ring, uses under 10% of it, at the price 0.5 (909,608) and at a price
   of 2,000,000 (913,706; Plan 10 re-measure, 2026-11-16, at the end; Plan 9's figures were 884,567
   and 888,662, see "Price and cost" in the Tier 2 section).
@@ -336,3 +342,135 @@ seizes part of the position (the test asserts the auction's `debt_principal` is 
 - `Liquidate` at 2,000,000 costs 6,755 more than at 0.5 (`HIGH_PRICE_EXTRA` 20,000) and a partial
   `Bid` 3,186 more. The most expensive row, `Liquidate` at a price of 2,000,000, is 9.3 % of the
   gas cap.
+
+## Plan 13 re-measure (LEZ v0.4.1, 2026-12-02)
+
+Re-measured during Plan 13 Task 7 on LEZ `v0.4.1` with risc0-zkvm 3.1.0 (r0vm 3.1.0), same scenarios as
+above. Commands, in WSL from `v04/` with `CARGO_TARGET_DIR=$HOME/lez-target/v041` and `RISC0_SERVER_PATH`
+at the r0vm 3.1.0 binary: `cargo test --locked -p harness --test cycles -- --nocapture` (2026-12-02 10:10
+UTC, exit 0) and `cargo test --locked --no-fail-fast -p harness --test cycles_tier2 -- --nocapture`
+(10:16 UTC; every figure printed, then `tier2_rows_fit_the_budget` failed on `SetPauseLevel` 428,895
+against the old 400,000 budget). After the budget below was set, `cargo test --locked --no-fail-fast -p
+harness --test cycles --test cycles_tier2 -- --nocapture` (10:25 UTC, exit 0) printed the same cycles
+for every row and passed every test. "rc1" is the Plan 11 figure (2026-11-24, LEZ `v0.4.0-rc1`).
+
+**Executions.** The simulator still reports cycles only; the counts are hand-counted from the as-built
+message sequences (`cycles.rs`, `cycles_tier2.rs`). A clock read is now `ReadTimestamp` and its
+`ClockReply`, two executions where rc1's `AssertTimestamp` was one (ADR-083), so every observing row
+gains one. A system root that claims time also ends with `Proceed` at the config, so it gains two.
+`Init`, `ClaimLeftover`, `SettleEmpty`, `SetEngineParams`, `SetSlack` and `SettleDebt` read no clock
+and keep their counts. Grants (ADR-084) add no message.
+
+Slice (legacy preset):
+
+| Instruction | Executions rc1 | Executions v0.4.1 | Cycles rc1 | Cycles v0.4.1 | Delta | Fee at base fee 8 |
+|---|---|---|---|---|---|---|
+| Init | 9 | 9 | 273,994 | 290,356 | +16,362 | 2,322,848 |
+| SetCollateral | 11 | 12 | 342,153 | 383,235 | +41,082 | 3,065,880 |
+| Liquidate | 29 | 30 | 885,304 | 948,895 | +63,591 | 7,591,160 |
+| Bid (partial) | 15 | 16 | 425,323 | 482,878 | +57,555 | 3,863,024 |
+| Bid (final) | 21 | 22 | 602,127 | 667,738 | +65,611 | 5,341,904 |
+| ClaimLeftover | 6 | 6 | 138,120 | 150,450 | +12,330 | 1,203,600 |
+| SettleEmpty | 6 | 6 | 219,091 | 224,435 | +5,344 | 1,795,480 |
+
+System:
+
+| Instruction | Executions rc1 | Executions v0.4.1 | Cycles rc1 | Cycles v0.4.1 | Delta | Fee at base fee 8 |
+|---|---|---|---|---|---|---|
+| SetEngineParams | 6 | 6 | 206,732 | 217,073 | +10,341 | 1,736,584 |
+| SetSlack | 5 | 5 | 168,018 | 178,753 | +10,735 | 1,430,024 |
+| ObserveFeed | 7 | 8 | 184,212 | 215,904 | +31,692 | 1,727,232 |
+| SettleDebt | 8 | 8 | 213,025 | 219,000 | +5,975 | 1,752,000 |
+| StartSurplus | 10 | 12 | 260,272 | 346,755 | +86,483 | 2,774,040 |
+| TakeSurplus (partial) | 11 | 13 | 244,770 | 342,282 | +97,512 | 2,738,256 |
+| TakeSurplus (final) | 11 | 13 | 246,999 | 344,520 | +97,521 | 2,756,160 |
+| CloseSurplus | 11 | 13 | 235,901 | 324,147 | +88,246 | 2,593,176 |
+| StartDebt | 7 | 9 | 223,284 | 303,459 | +80,175 | 2,427,672 |
+| TakeDebt | 11 | 13 | 274,642 | 368,974 | +94,332 | 2,951,792 |
+| CloseDebt | 5 | 7 | 113,205 | 193,670 | +80,465 | 1,549,360 |
+| CheckSolvency (Healthy, burns the buffer) | 9 | 11 | 223,526 | 303,583 | +80,057 | 2,428,664 |
+| CheckSolvency (Freeze) | 8 | 10 | 243,259 | 320,445 | +77,186 | 2,563,560 |
+
+Tier 2, `RiskArgs::recommended()`, ring full:
+
+| Instruction | Executions rc1 | Executions v0.4.1 | Cycles rc1 | Cycles v0.4.1 | Delta | Fee at base fee 8 | Budget | Headroom |
+|---|---|---|---|---|---|---|---|---|
+| Liquidate | 29 | 30 | 926,673 | 992,134 | +65,461 | 7,937,072 | <= 1,000,000 | 7,866 |
+| Bid (partial) | 15 | 16 | 446,164 | 506,314 | +60,150 | 4,050,512 | <= 520,000 | 13,686 |
+| Bid (final) | 21 | 22 | 626,451 | 694,600 | +68,149 | 5,556,800 | <= 720,000 | 25,400 |
+| ObserveFeed | 7 | 8 | 196,614 | 230,830 | +34,216 | 1,846,640 | gas cap | — |
+| SetCollateral | 11 | 12 | 383,290 | 427,557 | +44,267 | 3,420,456 | gas cap | — |
+| SetPauseLevel | 12 | 13 | 384,087 | 428,895 | +44,808 | 3,431,160 | <= 470,000 (was 400,000) | 41,105 |
+
+At a price of 2,000,000, and the two other `Liquidate` rows (each 30 executions on v0.4.1, 29 on rc1):
+
+| Instruction | Cycles rc1 | Cycles v0.4.1 | Delta | Fee at base fee 8 | Budget | Headroom |
+|---|---|---|---|---|---|---|
+| Liquidate (price 2,000,000) | 933,428 | 998,889 | +65,461 | 7,991,112 | <= 1,000,000 | 1,111 |
+| Bid (partial) (price 2,000,000) | 449,350 | 509,500 | +60,150 | 4,076,000 | <= 520,000 | 10,500 |
+| Liquidate (chunk) | 927,413 | 992,882 | +65,469 | 7,943,056 | <= 1,000,000 | 7,118 |
+| Liquidate (grace configured, inactive) | 926,582 | 992,043 | +65,461 | 7,936,344 | <= 1,000,000 | 7,957 |
+
+- **Budgets.** The budget constants carry no per-row margin, so every row that still fits keeps its
+  budget (`Liquidate`, both `Bid`s, `HIGH_PRICE_EXTRA`, `RING_FILL_SPREAD`). Only `SetPauseLevel` had to
+  rise, see below.
+- **Headroom is thin on `Liquidate`.** At a price of 2,000,000 it is 1,111 cycles under its 1,000,000
+  budget (9.99 % of the gas cap); the chunk row is 7,118 under. A change that adds about 1,200 cycles to
+  the `Liquidate` path fails `tier2_rows_fit_the_budget_at_a_high_price`.
+- `Liquidate` at 2,000,000 costs 6,755 more than at 0.5 (`HIGH_PRICE_EXTRA` 20,000) and a partial `Bid`
+  3,186 more, the same differences as on rc1.
+- **Ring fill:** a partial bid with `twap_min_obs` 1 costs 487,069 cycles with 1 sample and 506,221 with
+  8, a spread of 19,152 (asserted at most 40,000).
+- **Grace configured, not active:** 992,043, 91 below the Tier 2 `Liquidate` row, as before. The chunk
+  costs 748 more than the whole `Liquidate`.
+- **Where the growth is.** Rows that send no new message grew by 5,344 (`SettleEmpty`) to 16,362
+  (`Init`): the platform (LEZ v0.4.1, risc0 3.1.0) plus the appended state fields and `Init`'s and
+  `SetSlack`'s new field. Rows that observe grew by 31,692 to 68,149, and system roots that claim time
+  by 77,186 to 97,521. Not measured one by one: how much of each is the added executions and how much
+  the platform.
+
+### `SetPauseLevel` (reported separately: Plan 12 depends on its headroom)
+
+- **rc1:** 384,087 cycles, 12 executions, budget 400,000 (ruling R9-10), headroom 15,913.
+- **v0.4.1:** 428,895 cycles, 13 executions, 44,808 more. The same figure was measured in-process in
+  Plan 13 Task 4 (on the tree of commit `aa4c830`) and in each run above; the live e2e paid for 419,780 to 429,356 cycles
+  (`SetPauseLevel` 0, 1 and 3).
+- **Cause, from the code.** `SetPauseLevel` is the admin's proxy, `Probe { Config }`, `SetPauseLevel` at
+  the config, `Probe { Collateral }`, `PauseLevelUpdate`, then the Observe block. The one message Plan 13
+  added is in the Observe block: the clock's `ClockReply`, handled at the collateral actor
+  (`observe::on_reply`), which decodes and re-encodes the collateral state with its full ring, where
+  rc1's assert needed no reply (ADR-083). The path carries no grant (ADR-084: only a bid lends one).
+- **Cause, by comparison of measured rows.** `SetSlack` runs the same prefix without observing and grew
+  10,735; `ObserveFeed` is the Observe block alone at the same preset and ring and grew 34,216. Their
+  sum, 44,951, is within 143 of `SetPauseLevel`'s 44,808, so the growth is the Observe block plus the
+  prefix's share of the platform. The split of the Observe block's 34,216 between the extra execution
+  and the platform was not measured.
+- **New budget.** No per-row margin is written next to the constant, so the margin is the one R9-10 left
+  when it set the budget: 400,000 - 360,206 = 39,794. 428,895 + 39,794 = 468,689, rounded up to
+  **470,000** (4.7 % of the gas cap). Headroom now: **41,105**. The budget had to rise because the row
+  no longer fits 400,000, and Plan 13 does not slim the path.
+
+### Gas fitting and the fees the e2e paid
+
+- `MAX_GAS_EXEC` (`sdk/src/simulate.rs`) is 10,000,000, equal to v0.4.1's `MAX_GAS_EXEC` (source above).
+  `fit_gas` declares `ceil(cycles x 1.2)`, so it accepts up to 8,333,333 simulated cycles. Unchanged.
+- In-process (the rows above): `Liquidate` 948,895 fits to 1,138,674 and `Bid (final)` 667,738 to
+  801,286. The SDK test `plans_declare_every_touched_actor` simulates, fits and applies a `Liquidate`
+  and both `Bid`s on v0.4.1 (`cargo test --locked -p sdk --test builder`, run 2026-12-02).
+- Live (the e2e on a standalone LEZ v0.4.1 sequencer, run locally 2026-12-01 by `scripts/e2e.sh all`,
+  `SLACK_MS` 60,000, `CLOCK_GRANULARITY_MS` 1,000; figures from its stage logs as recorded in the Task 6
+  report): `Liquidate` (slice) simulated 949,037 cycles, `gas_limit` 1,138,845; `Bid (final)` (slice)
+  667,882, `gas_limit` 801,459; the largest, `Liquidate` P4 chunk 1, 994,320, `gas_limit` 1,193,184
+  (11.9 % of the cap), fee 7,967,448. Every `gas_limit` is `ceil(cycles x 1.2)`.
+
+| e2e stage (2026-12-01) | Fees charged | Transactions |
+|---|---|---|
+| slice | 29,528,184 | 20 |
+| system | 38,746,424 | 27 |
+| tier2 | 93,916,584 | 53 |
+| **all three** | **162,191,192** | **100** |
+| deploys (19 segment and 5 header transactions) | 34,825,016 | 24 |
+
+Other live figures from the same run: `SetPauseLevel` 3 429,356 cycles (fee 3,443,072), `SetCollateral`
+with the health cap 426,070 (fee 3,418,640), `ObserveFeed` at most 231,235. The live figures differ from
+the in-process rows by scenario (epoch-millisecond claims, the e2e's own amounts and presets).

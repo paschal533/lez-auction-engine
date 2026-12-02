@@ -8,11 +8,12 @@
 //!   relist delay at the claimed time (ADR-039) before its reads; at `Proceed`, [`start`] runs
 //!   `start_debt_op` and sends the buffer's `Burn` of the implicit settle (if any, `BUFFER` seed),
 //!   then the seeded leaf `DebtOpen` that creates `D = debt_actor(E, K, nonce)`.
-//! - **Take** (root `TakeDebt` at `K`): `K` refuses a config without protocol token, asserts the
-//!   clock, sends a seeded `Probe { Debt }` and `DebtTake`. `D` runs `take_debt` and sends the
-//!   taker's stablecoin `Burn` (the taker signs; `DebtTake` and the `Burn` carry exactly its
-//!   token-actor grant `(taker, T)`, ADR-084), `DebtTaken` to the accounting and `Mint` to `K`,
-//!   which accepts it only from `debt_actor(E, K, nonce)` and sends `MintTo` to its definition.
+//! - **Take** (root `TakeDebt` at `K`): `K` refuses a config without protocol token, reads the
+//!   clock (ADR-083), sends a seeded `Probe { Debt }` and `DebtTake`. `D` runs `take_debt` and
+//!   sends the taker's stablecoin `Burn` (the taker signs; `DebtTake` and the `Burn` carry exactly
+//!   its token-actor grant `(taker, T)`, ADR-084), `DebtTaken` to the accounting and `Mint` to
+//!   `K`, which accepts it only from `debt_actor(E, K, nonce)` and sends `MintTo` to its
+//!   definition.
 //! - **Close** (root `CloseDebt` at `K`): clock, probe, `DebtClose`; `D` runs `close_debt` and
 //!   reports `DebtClosed` with the released lot.
 //!

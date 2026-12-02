@@ -1447,7 +1447,7 @@ An engine actor cannot read the clock account, because 0.4 has no cross-program 
 - Harness: `Chain::set_now_ms` writes the clock actor as the sequencer's tick does (ruling R-P2). The live e2e exercises the same assert on the sequencer.
 
 **Status**
-Accepted (Plan 5, Tasks 2, 7-9, 13)
+Accepted (Plan 5, Tasks 2, 7-9, 13). The assert half is superseded by ADR-083 (Plan 13, LEZ v0.4.1): the claim is checked against the clock's rounded reading; the invariant and `slack_ms` stand.
 
 ---
 
@@ -2212,6 +2212,104 @@ A bidder on the private path (ADR-034) proves its bid off chain before sending i
 - No cycle cost: nothing on chain changes.
 
 **Status**
-Accepted (Plan 11, Task 7)
+Accepted (Plan 11, Task 7). Amended by ADR-083 (Plan 13): on LEZ v0.4.1 a private bid's proof also needs `clock_granularity_ms` at least the proving time, which the engine's bounds do not allow at the measured 938,200 ms (open decision D13-1).
+
+---
+
+## ADR-083: Time Claims Checked Against the Clock's Rounded Reading (Supersedes the Assert Half of ADR-058)
+
+**Context**
+LEZ v0.4.1 removed the clock's `AssertTimestamp` (PR #988). Its clock now answers `ReadBlockId { granularity }` and `ReadTimestamp { granularity }` with a reply to the sender, carrying the previous block's value rounded down to `granularity` (spike S10, answers 1 and 2). The engine still needs a time it can trust for discounts, the pause clock and feed age, and ADR-058's invariant `clock - slack_ms <= now_ms <= clock` still holds the design together. Upstream also states that a private transaction that reads the clock is valid only while the rounded value it read is unchanged (S10, step 4).
+
+**Options**
+- (A) Drop the claim and use the clock's reply as the time.
+- (B) Keep the claim `now_ms` and check it against the rounded reply inside the engine.
+
+**Decision**
+(B), as Plan 13 rulings R13-1 to R13-5 and R13-12.
+- **R13-1, the rule.** With reading `r` (the clock rounded down to `g = clock_granularity_ms`), the true clock lies in `[r, r + g - 1]`. A claim `now_ms` is accepted iff `now_ms <= r` and `r + (g - 1) <= now_ms + slack_ms` (`risk_core::clock::check_claim`). Every accepted claim therefore satisfies ADR-058's invariant for every clock the reading allows. With `g = 1` it is exactly rc1's `AssertTimestamp { at_least: now, at_most: now + slack }`.
+- **R13-2, the granularity.** `clock_granularity_ms` is an F8 init parameter, bounded `1 <= g <= slack_ms + 1`. It travels wherever `slack_ms` travels: `Init`, `SetSlack` and `SlackUpdate` carry it last, and `ConfigState`, `CollateralCtx` and `SystemCtx` store it, appended. The harness uses 1, so every existing time test keeps its numbers. It is not hardcoded to 1 because of the private-transaction rule above: at 1 ms a private transaction that reads the clock would be invalid by the next block.
+- **R13-3, the mirrors.** `engine_core::msg::ClockMsg` is `{ Tick { timestamp, block_id }, ReadBlockId { granularity }, ReadTimestamp { granularity } }` and `ClockReply` is `{ BlockId(u64), Timestamp(u64) }`, pinned byte for byte against `clock_core` (`clock_msg_matches_clock_core`, `clock_reply_matches_clock_core`). Only `ReadTimestamp` is sent.
+- **R13-4, where the reply lands.** At the collateral actor the reply is one more awaited reply of the Observe block, accepted only from exactly `ctx.clock`, once; it sets `PendingObserve.clock_ok`, and `Proceed` refuses without it. At the config (every system root except `SettleDebt`, which claims no time) `system::config_root` writes `pending_clock = Some(now_ms)` and sends `ReadTimestamp`; the root ends with `Proceed` to the config itself; the reply checks the stored claim and clears it, and `Proceed` refuses while it is set. A clock that never answers therefore fails the transaction. S10 confirmed that the reply runs before the sender's next sibling send.
+- **R13-5, the refusal.** A reply that is not `ClockReply::Timestamp`, or a claim that fails R13-1, is refused with 6078 (`RiskError::ClockClaim`). Arithmetic overflow in the check is the same refusal.
+- **R13-12, the SDK's recommendation.** `recommended_clock_granularity(slack_ms) = max(1, slack_ms / 2)` stays (R13-2), and its documentation states the real bound. A claim `c` built from a clock reading at or before the including block satisfies `c <= r`, and is accepted iff `r - c <= slack_ms - g + 1`. At `g = 1` that is the whole slack. At `g = slack_ms / 2` at most one rounding boundary may be crossed, so in the worst case an inclusion lag of `g + 1` ms is already refused. The examples send public transactions only, so they do not use the recommendation: they read `CLOCK_GRANULARITY_MS` from the environment, default 1,000 ms (`session::clock_granularity_ms_from_env`). The e2e initialises with 60 s of slack for a 15 s-block sequencer; halving that would make it fail on ordinary lag for a property (private validity) it does not exercise.
+- **ADR-058.** Its assert half (the message to the clock, and the trade-off "One Assert execution instead of a Read and a reply.") is superseded. Its claim, its invariant, `slack_ms` and the use of `now_ms + slack_ms` for feed age stand.
+- **ADR-079.** The stairstep's "the step outlasts private proving" now also needs `clock_granularity_ms` at least the proving time: a private bid reads the clock, and its proof stays valid only while the rounded reading is unchanged. See the open decision below.
+
+**Trade-offs**
+- A clock read is two executions (the read and the reply) where rc1's assert was one, and a system root that claims time also ends with `Proceed` at the config. Observing rows gain one execution and system roots that claim time two (`v04/CYCLES.md`, "Plan 13 re-measure").
+- A coarse granularity narrows the window by `g - 1`: the widest, `g = slack_ms + 1`, admits only the claim equal to the reading.
+- `Init` and `SetSlack` refuse a granularity outside `1..=slack_ms + 1` (`InvalidConfig`), so a too-large `CLOCK_GRANULARITY_MS` for a small `SLACK_MS` fails on chain.
+
+**Open owner decision (D13-1)**
+Is `slack_ms / 2` the right recommended granularity for deployments whose bidders prove privately, or should such deployments keep a fine granularity and raise `slack_ms` instead? Not decided. It bears on ADR-079: with `slack_ms <= MAX_SLACK_MS` (300,000) the largest admissible granularity is 300,001 ms, below the measured private proving time `PRIVATE_BID_PROVE_MS` (938,200 ms), so at that proving time no admissible setting keeps a private bid's clock reading unchanged while it proves. Either answer to D13-1 changes a bound or a recommendation; none is changed here.
+
+**Evidence**
+- Spike S10 (`docs/spikes/S10.md`), answers 1 and 2 and step 4.
+- Tests: `v04/risk_core/src/clock.rs` (`granularity_one_is_the_old_window`, `a_coarse_reading_narrows_the_window_by_its_step`, `the_widest_step_admits_only_the_reading_itself`, `overflow_is_a_refusal`, `granularity_bounds`, and the proptest `an_accepted_claim_is_within_slack_of_every_possible_clock`); `v04/harness/tests/clock_claim.rs` (`a_claim_outside_the_window_is_refused_and_leaves_no_scratch`, `a_system_root_claim_outside_the_window_is_refused_and_leaves_no_claim`, `a_coarse_granularity_accepts_the_rounded_claim`, `a_silent_clock_fails_the_observation`, `a_silent_clock_fails_a_system_root`, `a_clock_reply_outside_an_observation_is_not_a_message`, `a_take_surplus_claim_outside_the_window_is_refused`, `a_close_debt_claim_outside_the_window_is_refused`); `v04/harness/tests/slack.rs` (`set_slack_rejects_a_granularity_out_of_range`); `v04/engine_core/src/msg_tests.rs` (the two pins); `v04/sdk/tests/authority.rs` (`recommended_clock_granularity_is_half_the_slack_floored_at_one`, `a_claim_is_the_clock_reading_rounded_down_to_the_granularity`).
+- Live: the e2e on a standalone LEZ v0.4.1 sequencer (run locally 2026-12-01, `SLACK_MS` 60,000, `CLOCK_GRANULARITY_MS` 1,000) included every time-claiming transaction with no 6078 refusal across 15 s blocks.
+
+**Status**
+Accepted (Plan 13, Tasks 3 and 5); D13-1 open.
+
+---
+
+## ADR-084: Signer Authority Travels by Explicit Grants, Only to the Payer's Token Actor
+
+**Context**
+On LEZ v0.4.0-rc1 a signer's authority was inherited down the call tree. LEZ v0.4.1 (PR #1144) hands nothing down: a root handler holds one grant per declared actor marked `Authority::Signer`, a sync message carries exactly the grants its sender attaches with `with_grants`, and attaching a grant the sender does not hold fails the transaction (`UnheldGrant`). A `Signer` mark on an actor whose account does not sign is refused before execution (spike S10, answer 3). The engine's debits of a payer's tokens (a bid, a surplus take, a debt take) happen two or three hops below the root, so authority must now be passed on purpose.
+
+**Options**
+- (A) Forward every held grant on every send.
+- (B) Attach a grant only on the sends that lead to a debit of the payer's token actor, and only that actor.
+
+**Decision**
+(B), as Plan 13 rulings R13-6, R13-6a and R13-7 to R13-9.
+- **R13-6, where grants go.** A handler attaches a grant only when the next hop needs a signer's authority over that signer's token actor. The paths: `Bid` (the collateral root's `Proceed`, then `BidCtx`, then the auction's `Burn` and `Transfer` at `(bidder, T)`); `TakeSurplus` and `TakeDebt` (the config's `SurplusTake` / `DebtTake`, then the auction's `Burn` at `(taker, T)`); and the mock host's deposit (`Transfer` at `(owner, T)`). No other send carries a grant. Seeded sends are unchanged.
+- **R13-6a, what is lent.** Exactly the payer's token actor `(payer, T)`. A hop that does not know `T` (the collateral actor on a bid) passes on the grants it holds over the payer's account (`grants::lend`); the first hop that knows `T` narrows to `(payer, T)` (`grants::lend_actor`). An unheld grant is never attached, so a payer that did not mark its token actor meets the token's own `Unauthorized`.
+- **What a grant can and cannot reach.** It can reach only the payer's token actor on those debit paths. The host, the oracle, the clock and every seeded probe receive an empty grant set, whatever the root held. The payer's engine proxy `(payer, E)` is not forwarded past the hop that knows `T`. Known residue (Task 4 review, deferred): the mock host's proxy forwards every grant it holds over the owner's account, including `(owner, H)`; the host is a test stand-in.
+- **R13-7, the seeded probes stay.** ADR-057 (ruling R-8b) put a seed only on a message whose subtree is empty, because grants were inherited. That reason is gone on v0.4.1: a seed authorises exactly the destination actor (S10, answer 4). The probes stay anyway, because removing them would change every conversation and every refusal text the tests and the SDK rely on. Comments now give the v0.4.1 reason; the structure is unchanged.
+- **R13-8, harness marks.** `Chain::send` marks `Authority::Signer` on every declared actor whose account signs, and `Authority::None` on the rest. That reproduces rc1's root authority, so the existing tests exercise the engine's grant passing, not the harness's marks. `Chain::send_marked` takes explicit marks for the scope tests.
+- **R13-9, SDK marks.** A plan marks `Signer` only on the signer's engine proxy `(signer, E)` (admin and keeper plans) or, for a payer, on `(payer, T)` (a bid and the takes); permissionless plans mark nothing. Fee payment is separate from these marks.
+
+**Trade-offs**
+- Every debit path names its grant explicitly, so a new debit path that forgets one fails with the token's `Unauthorized` rather than spending silently.
+- The probes keep costing their executions although their original reason is gone.
+- The SDK's marks are narrower than the harness's: a plan that needs a mark it does not make fails in simulation, before it is sent.
+
+**Evidence**
+- Spike S10, answers 3 and 4.
+- Tests: `v04/harness/tests/grants.rs` (`a_bid_without_the_bidders_token_grant_moves_nothing`, `a_bid_with_only_the_token_grant_settles`, `the_token_debit_carries_only_the_payers_token_grant`, `a_bid_cannot_spend_another_signers_holding`, `a_signer_mark_on_an_account_that_does_not_sign_is_refused`, `a_taker_pays_only_with_its_own_grant`, `no_grant_reaches_the_host_or_the_oracle`, and the three debit pins `a_bids_debits_carry_only_the_bidders_token_grant`, `a_surplus_takes_burn_carries_only_the_takers_token_grant`, `a_debt_takes_burn_carries_only_the_takers_token_grant`, which use the `token_probe` guest); `v04/sdk/tests/authority.rs` (`slice_plans_mark_least_authority`, `permissionless_system_plans_mark_nothing`, `takes_mark_the_payers_token_actor`, `a_mark_on_an_account_that_does_not_sign_is_refused`, `opening_a_position_marks_the_owners_proxy_and_token_actor`, `binding_the_host_marks_its_params_actor`).
+- Live: the e2e on LEZ v0.4.1 (run locally 2026-12-01) included 100 transactions, none reverted, among them bids and both takes; the engine, host and token transactions are signed with session-derived keys the wallet does not store.
+
+**Status**
+Accepted (Plan 13, Tasks 4 and 5)
+
+---
+
+## ADR-085: The v04 Workspace on LEZ v0.4.1
+
+**Context**
+Plan 5 built `v04/` on LEZ `v0.4.0-rc1` (`1806e873`). LEZ `v0.4.1` (`34782113`) changed the clock (ADR-083), the grants (ADR-084), signing, genesis and deployment, and moved to risc0-zkvm 3.1.0. Plan 13 moves the workspace; this ADR records what the re-pin itself decided.
+
+**Decision**
+- **Versions.** `lee`, `lee_core`, `clock_core`, `programs` (the system artifacts), `common`, `sequencer_service_rpc` and `wallet` at tag `v0.4.1` (`v04/Cargo.toml`); risc0-zkvm 3.1.0 (r0vm 3.1.0), risc0-build 3.0.7, Rust 1.98.1. The lockfiles were re-resolved against the tag; each holds one `risc0-zkvm`, 3.1.0. The v0.2.4 workspace stays on risc0 3.0.5, so the rzup default stays 3.0.5 and v04 jobs point `RISC0_SERVER_PATH` at the 3.1.0 `r0vm` (CI: `install-risc0` with `r0vm: "3.1.0"`).
+- **R13-11, the parameters twin.** The frozen `crates/auction_engine_params` pins `risc0-zkvm = "=3.0.5"` (the v0.2.4 guest's image id depends on it), and one build cannot hold two 3.x versions. `v04/params/` is a crate with the same package name and its own manifest (`risc0-zkvm` 3.1.0), whose `src/lib.rs` compiles the frozen crate's sources unchanged through one `#[path]` include and re-exports them. Every v04 and guest manifest points at it; the frozen paths are untouched (ADR-069). Rejected: editing the frozen crate (ADR-069 forbids it) and a copied crate (it would drift). Guard: `v04/params/tests/seeds_match_frozen.rs` checks the twin's seed helpers against bytes recorded from the frozen crate. The frozen manifest's comment "shared by the v0.2.4 engine core and the v0.4 workspace" now describes its source files only.
+- **Zone binding.** A v0.4.1 signature covers the state's zone; a transaction signed for another zone is refused before execution (S10, answer 6; PRs #1135, #1168). The harness signs for `Chain::zone()`; the SDK reads the zone once per wallet (from its config or one `getZoneId`).
+- **Signing and genesis.** Keys are `PublicAccountSecret`s signed through `Signer` and `WitnessSet::sign` (rc1's `WitnessSet::for_message(&message, &[&PrivateKey])` is gone); the harness's genesis uses `with_programs` and the one clock account (rc1 had three).
+- **R13-10, deploy limits checked, not assumed.** LEZ v0.4.1 refuses a program with more than 8 `PT_LOAD` segments or more than 4 MiB (4,194,304 B) of summed `p_memsz` (PR #1165). `v04/scripts/check-elf-limits.sh` checks every guest ELF in CI (`v04.yml`) and before each e2e deploy. On v0.4.1 the engine is 4 `PT_LOAD` and 816,284 B (784,020 B before the port); its deploy `.bin` needs 9 of the chain's 20 upload segments of 96 KiB. v0.4.1 has no deploy dry run, so `e2e.sh` computes the segment count from the ELF size.
+- **Still blocked upstream** (as Plan 13 stated on 2026-11-30, not re-checked since): no public 0.4 testnet is published, and SPEL and the upstream stablecoin (lez-programs) are not on 0.4.1, so the IDL and SPEL entrypoint and the real host hooks still wait (README §Dependencies). The private-mode SDK and the removal of the seeded probes are outside Plan 13.
+
+**Trade-offs**
+- Cycles changed everywhere: even the rows that send no new message (no clock read) grew, by 5,344 to 16,362 cycles, and `SetPauseLevel`'s budget rose from 400,000 to 470,000 (`v04/CYCLES.md`, "Plan 13 re-measure").
+- Local 0.4 state from rc1 does not decode (appended state fields, ADR-083); recreate it.
+- Two risc0 versions on one machine: a v04 command run without `RISC0_SERVER_PATH` uses r0vm 3.0.5.
+
+**Evidence**
+- Spike S10 (`docs/spikes/S10.md`); `v04/harness/tests/zone.rs` (`a_transaction_signed_for_another_zone_is_refused`, `a_transaction_signed_for_the_chains_zone_applies`); `v04/params/tests/seeds_match_frozen.rs` (three tests).
+- e2e on a standalone LEZ v0.4.1 sequencer, run locally 2026-12-01: `slice complete`, `system complete`, `tier2 complete`, 100 transactions, fees 162,191,192 (the deploys 34,825,016 more). No hosted CI run on v0.4.1 exists yet.
+
+**Status**
+Accepted (Plan 13, Tasks 1, 2 and 6)
 
 ---

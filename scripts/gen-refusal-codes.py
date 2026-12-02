@@ -98,6 +98,7 @@ MEANINGS = {
     'LastGoodTwapTooOld': 'The last good TWAP is older than `stale_bid_max_age_ms`; stale-feed bid refused.',
     'GracePeriod': 'Liquidation refused during the grace period after a feed or chain gap (`grace_ms`).',
     'PriceFeedPinned': "The reading is at or beyond the feed's configured answer bound (`feed_min_raw` / `feed_max_raw`), which pauses the type.",
+    'ClockClaim': "The time claim `now_ms` does not hold against the clock's reading `r` rounded down to `clock_granularity_ms` `g` (`now_ms <= r` and `r + g - 1 <= now_ms + slack_ms`), the clock's reply is not a timestamp, or the clock never answered (ADR-083).",
     'Math': 'Arithmetic overflow, underflow or division by zero.',
 }
 

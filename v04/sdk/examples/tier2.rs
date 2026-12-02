@@ -1,4 +1,4 @@
-//! The Tier 2 risk features end to end on a live LEZ v0.4.0-rc1 sequencer, through the SDK (Plan 9
+//! The Tier 2 risk features end to end on a live LEZ v0.4.1 sequencer, through the SDK (Plan 9
 //! Task 12), with the time-compressed values of Plan 9 ruling R9-13 (its spacing raised from 10 s
 //! to 40 s, so the window is at most 8 spacings, the ring's capacity) and Plan 10 ruling R10-13
 //! (a 30 s grace after an outage of at least 30 s):

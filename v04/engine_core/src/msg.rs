@@ -232,26 +232,27 @@ pub enum EngineMsg {
     ///     `min(amount, buffer, unbacked - debt_on_auction)` from it.
     SettleDebt { config: AccountId, amount: u128 },
     /// 25. Config to its accounting `accounting_actor(E, config)`: run `op` with the config's
-    ///     context at the clock claim `now_ms` (checked by `K` against the clock's reading, ADR-083, for every op but
-    ///     `SettleDebt`).
-    ///     The accounting reads the buffer (and the reference oracle), then acts at `Proceed`.
+    ///     context at the clock claim `now_ms` (checked by `K` against the clock's reading,
+    ///     ADR-083, for every op but `SettleDebt`). The accounting reads the buffer (and the
+    ///     reference oracle), then acts at `Proceed`.
     System {
         op: SystemOp,
         now_ms: u64,
         ctx: Box<SystemCtx>,
     },
     /// 26. Root at the config `K`, permissionless (row 10; v0.2.4 `start_surplus_auction`): `K`
-    ///     asserts the clock claim and sends `System { StartSurplus { nonce } }` to its
-    ///     accounting, which reads the buffer (and the reference oracle), settles, moves the lot
-    ///     into the auction's vault and opens `surplus_actor(E, config, nonce)`.
+    ///     reads the clock to check the claim (ADR-083) and sends
+    ///     `System { StartSurplus { nonce } }` to its accounting, which reads the buffer (and the
+    ///     reference oracle), settles, moves the lot into the auction's vault and opens
+    ///     `surplus_actor(E, config, nonce)`.
     StartSurplus {
         config: AccountId,
         nonce: u64,
         now_ms: u64,
     },
     /// 27. Root at `K` (row 11; v0.2.4 `take_surplus`): `taker` pays protocol tokens from its own
-    ///     holding (so it signs) for up to `amount_coin` stablecoin. `K` asserts the clock,
-    ///     probes the auction and sends it `SurplusTake`.
+    ///     holding (so it signs) for up to `amount_coin` stablecoin. `K` reads the clock to check
+    ///     the claim (ADR-083), probes the auction and sends it `SurplusTake`.
     TakeSurplus {
         taker: AccountId,
         config: AccountId,
@@ -261,8 +262,8 @@ pub enum EngineMsg {
         now_ms: u64,
     },
     /// 28. Root at `K`, permissionless (row 12; v0.2.4 `close_surplus_auction`): after the TTL
-    ///     the vault's whole balance returns to the buffer. `K` asserts the clock, probes the
-    ///     auction and sends it `SurplusClose`.
+    ///     the vault's whole balance returns to the buffer. `K` reads the clock to check the
+    ///     claim (ADR-083), probes the auction and sends it `SurplusClose`.
     CloseSurplus {
         config: AccountId,
         nonce: u64,
@@ -303,9 +304,10 @@ pub enum EngineMsg {
         amount: u128,
         now_ms: u64,
     },
-    /// 34. Root at `K`, permissionless (row 13; v0.2.4 `start_debt_auction`): `K` asserts the
-    ///     clock and sends `System { StartDebt { nonce } }`; the accounting reads the buffer (and
-    ///     the reference oracle), settles, reserves the lot and opens `debt_actor(E, K, nonce)`.
+    /// 34. Root at `K`, permissionless (row 13; v0.2.4 `start_debt_auction`): `K` reads the
+    ///     clock to check the claim (ADR-083) and sends `System { StartDebt { nonce } }`; the
+    ///     accounting reads the buffer (and the reference oracle), settles, reserves the lot and
+    ///     opens `debt_actor(E, K, nonce)`.
     StartDebt {
         config: AccountId,
         nonce: u64,
@@ -370,10 +372,11 @@ pub enum EngineMsg {
         to: AccountId,
         amount: u128,
     },
-    /// 43. Root at `K`, permissionless (row 16; v0.2.4 `check_solvency`): `K` asserts the clock
-    ///     claim and sends `System { CheckSolvency }`; the accounting reads the buffer (and the
-    ///     reference oracle), settles what it can, then refuses while a debt auction is live
-    ///     (`RecoveryInProgress`) or, on a `Freeze` decision, sends [`EngineMsg::Freeze`].
+    /// 43. Root at `K`, permissionless (row 16; v0.2.4 `check_solvency`): `K` reads the clock
+    ///     to check the claim (ADR-083) and sends `System { CheckSolvency }`; the accounting reads
+    ///     the buffer (and the reference oracle), settles what it can, then refuses while a debt
+    ///     auction is live (`RecoveryInProgress`) or, on a `Freeze` decision, sends
+    ///     [`EngineMsg::Freeze`].
     CheckSolvency { config: AccountId, now_ms: u64 },
     /// 44. Accounting to its config `K`: freeze new debt at the host. `K` accepts it only from
     ///     `accounting_actor(E, K)` and sends `EngineFreezeNewDebt` to its bound host.

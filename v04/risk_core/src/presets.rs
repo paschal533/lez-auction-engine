@@ -7,6 +7,7 @@ use alloc::vec::Vec;
 use auction_core::{
     error::ConfigError,
     schedule::{Schedule, SchedulePoint},
+    system::MAX_MINT_HARD_CAP,
 };
 
 use crate::args::RiskArgs;
@@ -87,14 +88,38 @@ impl EngineExtArgs {
             ref_sanity_lo_bps: 5_000,
             ref_sanity_hi_bps: 20_000,
             ref_scale: 0,
+            mint_bucket_cap: 0,
+            mint_bucket_period_ms: 0,
+            loosen_delay_ms: 0,
         }
     }
 
-    /// The production proposal: the same values as [`Self::legacy`] (spec §3.9: E9 is about who
-    /// chooses, not what).
+    /// The production proposal: the E9 values of [`Self::legacy`] (spec §3.9: E9 is about who
+    /// chooses, not what), loosening changes delayed by 1 day and a 1 day mint-bucket period.
+    /// The bucket itself is off (cap 0) because its size depends on `max_mint_per_auction`:
+    /// [`Self::recommended_for`] fills it.
     #[must_use]
     pub const fn recommended() -> Self {
-        Self::legacy()
+        Self {
+            mint_bucket_period_ms: 86_400_000,
+            loosen_delay_ms: 86_400_000,
+            ..Self::legacy()
+        }
+    }
+
+    /// [`Self::recommended`] with the mint bucket on: a cap of four times the most one auction
+    /// may mint (at most `MAX_MINT_HARD_CAP`).
+    #[must_use]
+    pub const fn recommended_for(max_mint_per_auction: u128) -> Self {
+        let cap = max_mint_per_auction.saturating_mul(4);
+        Self {
+            mint_bucket_cap: if cap > MAX_MINT_HARD_CAP {
+                MAX_MINT_HARD_CAP
+            } else {
+                cap
+            },
+            ..Self::recommended()
+        }
     }
 }
 

@@ -360,6 +360,10 @@ pub enum EngineMsg {
         minted: u128,
         ended: bool,
         now_ms: u64,
+        /// The mint bucket's capacity from the config's engine parameters (spec 3.7); 0 = off.
+        mint_bucket_cap: u128,
+        /// The mint bucket's refill period, ms.
+        mint_bucket_period_ms: u64,
     },
     /// 41. Debt auction to its accounting: closed, `lot_left` released.
     DebtClosed {

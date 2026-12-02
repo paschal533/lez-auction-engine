@@ -19,7 +19,7 @@ pub use crate::scratch::{
     AuctionScratch, BidRequestRec, ObserveThen, OracleReadingRec, PendingObserve, QuoteCtx,
 };
 use crate::{
-    ext::{CollateralExt, ConfigExt},
+    ext::{AccountingExt, CollateralExt, ConfigExt},
     msg::ProtocolGenesis,
     system_state::SystemPending,
 };
@@ -315,6 +315,8 @@ pub struct AccountingState {
     /// System Read-block scratch (row 9 on): set by `System`, cleared by `Proceed`, so `None` in
     /// every committed state.
     pub pending: Option<SystemPending>,
+    /// The mint bucket (spec 3.7); the default until a bucketed debt take.
+    pub ext: AccountingExt,
 }
 tagged_state!(AccountingState, TAG_ACCOUNTING);
 
@@ -346,6 +348,7 @@ impl AccountingState {
             total_surplus_returned: 0,
             last_debt_end_ms: 0,
             pending: None,
+            ext: AccountingExt::default(),
         }
     }
 

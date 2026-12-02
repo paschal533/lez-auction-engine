@@ -24,6 +24,12 @@ pub enum RiskError {
     /// The caller's time claim does not hold against the clock's rounded reading, or the clock's
     /// reply is not a timestamp (6078, ADR-083).
     ClockClaim,
+    /// A debt take would mint more than the mint bucket holds for the current period (6079).
+    EpochMintCapReached,
+    /// `ApplyPending` was sent before the pending change's due time (6080).
+    ChangeNotDue,
+    /// `ApplyPending` or `CancelPending` found nothing pending (6081).
+    NoPendingChange,
 }
 
 impl RiskError {
@@ -40,6 +46,9 @@ impl RiskError {
             Self::PriceFeedPinned => 76,
             Self::LastGoodTwapTooOld => 77,
             Self::ClockClaim => 78,
+            Self::EpochMintCapReached => 79,
+            Self::ChangeNotDue => 80,
+            Self::NoPendingChange => 81,
         }
     }
 }
@@ -67,10 +76,13 @@ mod tests {
             PriceFeedPinned,
             LastGoodTwapTooOld,
             ClockClaim,
+            EpochMintCapReached,
+            ChangeNotDue,
+            NoPendingChange,
         ]
         .iter()
         .map(RiskError::code)
         .collect();
-        assert_eq!(codes, [70, 71, 72, 73, 74, 75, 76, 77, 78]);
+        assert_eq!(codes, [70, 71, 72, 73, 74, 75, 76, 77, 78, 79, 80, 81]);
     }
 }

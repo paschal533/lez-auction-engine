@@ -38,7 +38,7 @@ use lee_core::{
     account::{AccountId, Actor},
     program::{ReceiveInput, Response, SyncMessage},
 };
-use risk_core::pause::Op;
+use risk_core::{MintBucketArgs, pause::Op};
 use token_core::TokenMsg;
 
 use crate::{admin::engine, grants, proxy::debt_probe, system};
@@ -111,7 +111,19 @@ fn dispatch_internal(input: &ReceiveInput, message: EngineMsg) -> Response {
             minted,
             ended,
             now_ms,
-        } => on_taken(input, (config, nonce), (filled, minted), ended, now_ms),
+            mint_bucket_cap,
+            mint_bucket_period_ms,
+        } => on_taken(
+            input,
+            (config, nonce),
+            (filled, minted),
+            ended,
+            now_ms,
+            MintBucketArgs {
+                cap: mint_bucket_cap,
+                period_ms: mint_bucket_period_ms,
+            },
+        ),
         EngineMsg::DebtClosed {
             config,
             nonce,
@@ -286,6 +298,8 @@ fn on_take(input: &ReceiveInput, t: &TakeArgs, ctx: &SystemCtx) -> Response {
         minted,
         ended: next.phase == SystemPhase::Ended,
         now_ms: t.now_ms,
+        mint_bucket_cap: ctx.ext.mint_bucket_cap,
+        mint_bucket_period_ms: ctx.ext.mint_bucket_period_ms,
     };
     let mint = EngineMsg::Mint {
         nonce: d.nonce,
@@ -328,9 +342,10 @@ fn on_taken(
     amounts: (u128, u128),
     ended: bool,
     now_ms: u64,
+    bucket: MintBucketArgs,
 ) -> Response {
     let acc = accounting_from(input, config, nonce);
-    let next = book_debt_take(&acc, amounts, ended, now_ms).unwrap_or_else(|err| fail(err));
+    let next = book_debt_take(&acc, amounts, ended, now_ms, bucket).unwrap_or_else(|err| fail(err));
     Response::set_state(next.encode())
 }
 

@@ -196,4 +196,34 @@ mod proofs {
         assert!(first <= cap && cap <= max);
         assert!(cap >= max.min(floor.max(first)));
     }
+
+    /// Plan 12 (spec 3.7): within any window of one period, three takes, each limited to the
+    /// room, mint at most `2 * cap` together, whatever the order of their claimed times and the
+    /// initial bucket. Run it with
+    /// `cargo kani -p risk_core --harness bucket_minting_within_any_period_at_most_twice_cap`.
+    /// Status: written, not run (Kani is not installed). Do not cite it as proven.
+    #[kani::proof]
+    fn bucket_minting_within_any_period_at_most_twice_cap() {
+        use crate::bucket::{MintBucketArgs, room, take};
+        let cap: u128 = kani::any();
+        let period_ms: u64 = kani::any();
+        kani::assume(cap > 0 && cap < (1 << 64));
+        kani::assume((3_600_000..=604_800_000).contains(&period_ms));
+        let args = MintBucketArgs { cap, period_ms };
+        let w: u64 = kani::any();
+        kani::assume(w <= u64::MAX - period_ms);
+        let (mut level, mut stamp): (u128, u64) = (kani::any(), kani::any());
+        let mut total: u128 = 0;
+        for _ in 0..3 {
+            let now: u64 = kani::any();
+            kani::assume(now >= w && now <= w + period_ms);
+            let wanted: u128 = kani::any();
+            let taken = room(level, stamp, args, now).unwrap_or(0).min(wanted);
+            let (l, s) = take(level, stamp, args, now, taken).unwrap();
+            level = l;
+            stamp = s;
+            total += taken;
+        }
+        assert!(total <= 2 * cap);
+    }
 }

@@ -56,6 +56,16 @@ pub struct TypeLedger {
     pub deficit_booked: u128,
 }
 
+/// Engine-level Tier 2 state on the accounting (spec 3.7). A struct so later fields append.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, BorshSerialize, BorshDeserialize)]
+pub struct AccountingExt {
+    /// The mint bucket's level at `bucket_ts_ms`, in protocol-token units. Stays 0 while the
+    /// bucket is off.
+    pub bucket: u128,
+    /// The newest time the bucket has been credited up to, ms. Never moves back.
+    pub bucket_ts_ms: u64,
+}
+
 impl CollateralExt {
     /// A fresh extension: level 0, an empty ring and no grace history.
     #[must_use]

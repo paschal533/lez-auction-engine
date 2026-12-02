@@ -227,6 +227,8 @@ fn forged(w: &World, attacker: AccountId) -> Vec<(Actor, EngineMsg, String)> {
                 minted: 0,
                 ended: true,
                 now_ms: T0,
+                mint_bucket_cap: 0,
+                mint_bucket_period_ms: 0,
             },
             wrong("debt_auction"),
         ),
@@ -668,6 +670,8 @@ fn system_messages_for_another_nonce_cannot_book() {
             minted: 0,
             ended: true,
             now_ms: T0,
+            mint_bucket_cap: 0,
+            mint_bucket_period_ms: 0,
         },
         EngineMsg::DebtClosed {
             config: k,

@@ -324,6 +324,8 @@ fn debt_variant_indices_are_fixed() {
             minted: 5,
             ended: true,
             now_ms,
+            mint_bucket_cap: 6,
+            mint_bucket_period_ms: 7,
         },
         EngineMsg::DebtClosed {
             config,
@@ -652,5 +654,29 @@ fn release_carries_the_shortfall_last() {
     let bytes = borsh::to_vec(&msg).expect("encodes");
     assert_eq!(bytes.first(), Some(&10));
     assert!(bytes.ends_with(&shortfall.to_le_bytes()));
+    assert_eq!(EngineMsg::try_from_slice(&bytes).expect("decodes"), msg);
+}
+
+/// `DebtTaken` carries the mint-bucket parameters as its last two fields, so the fields before
+/// them keep their layout.
+#[test]
+fn debt_taken_carries_the_bucket_last() {
+    let cap = 0x0102_0304_0506_0708_090a_0b0c_0d0e_0f10_u128;
+    let period = 0x1112_1314_1516_1718_u64;
+    let msg = EngineMsg::DebtTaken {
+        config: id(1),
+        nonce: 7,
+        filled: 4,
+        minted: 5,
+        ended: true,
+        now_ms: 3,
+        mint_bucket_cap: cap,
+        mint_bucket_period_ms: period,
+    };
+    let bytes = borsh::to_vec(&msg).expect("encodes");
+    assert_eq!(bytes.first(), Some(&40));
+    let mut tail = cap.to_le_bytes().to_vec();
+    tail.extend_from_slice(&period.to_le_bytes());
+    assert!(bytes.ends_with(&tail));
     assert_eq!(EngineMsg::try_from_slice(&bytes).expect("decodes"), msg);
 }

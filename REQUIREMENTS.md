@@ -23,7 +23,7 @@ milestone named at the end of the row's note; **M#** a proposal milestone; **Des
 
 The checker resolves Rust tests by name only. The Basecamp app's QML tests (`apps/auctions/tests/qml`) and the
 core module's C++ tests (`modules/auction_engine/tests`) are cited as `doc:` paths, with test names in the notes.
-The v04 tests run in the `v04` job of `.github/workflows/v04.yml` (fmt, clippy, `cargo test --workspace`).
+The v04 tests run in the `v04` job of `.github/workflows/v04.yml` (fmt, clippy, the guest ELF deploy-limit check, `cargo test --workspace`, and `cargo test -p sdk --features session`).
 
 The checker proves that evidence exists, not that a CI job has run on a hosted runner. Where a row's
 evidence is a CI job that has not yet run on a hosted runner, the row says so in its notes and is at most

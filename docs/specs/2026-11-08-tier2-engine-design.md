@@ -1,7 +1,7 @@
 # Tier 2 engine: design
 
 Date: 2026-11-08. Status: designer's decisions (the author handed every choice to the designer).
-Parent: `docs/superpowers/specs/2026-11-07-rfp014-competitive-upgrade-design.md` (§2 D4/D6, §5 E1-E9,
+Parent: `docs/specs/2026-11-07-rfp014-competitive-upgrade-design.md` (§2 D4/D6, §5 E1-E9,
 §8, §10). Branch: `feat/tier2-engine`, cut from `docs/rfp014-bid-refresh` at `23a57bb`.
 
 Notation. `P` is a price in **collateral per coin**, RAY-scaled, as the engine uses it everywhere:

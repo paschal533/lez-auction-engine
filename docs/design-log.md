@@ -1765,7 +1765,7 @@ ADR-014 priced the build at ~$38–42k (planned ~$40k) with a separate audit lin
 - The new scope is paid from the existing milestones; weeks move from milestones whose work is already built (M5, M6) to the ones the refresh loads up (M1, M4).
 
 **Evidence**
-- Spec: `docs/superpowers/specs/2026-11-07-rfp014-competitive-upgrade-design.md`, D3 and §8 (milestone mapping and durations).
+- Spec: `docs/specs/2026-11-07-rfp014-competitive-upgrade-design.md`, D3 and §8 (milestone mapping and durations).
 
 **Status**
 Accepted (spec 2026-11-07, D3). Supersedes ADR-014.

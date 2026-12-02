@@ -264,6 +264,7 @@ What the engines build against today, and what happens if a dependency is late o
 - [docs/v04-port-design.md](docs/v04-port-design.md): the 0.4 engine's design and status table
 - [docs/architecture/pricing-model.md](docs/architecture/pricing-model.md): how an auction is priced, bad feeds, extractable value and costs
 - [REQUIREMENTS.md](REQUIREMENTS.md): the RFP-014 requirements, each mapped to evidence
+- [docs/PROPOSAL.md](docs/PROPOSAL.md): the RFP-014 proposal (milestones, budget, what is built and what is left), with a dated update log
 - [docs/design-log.md](docs/design-log.md): every design decision, ADR-001 to ADR-085
 
 **Architecture**

@@ -1,0 +1,94 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1200 380" role="img" aria-labelledby="life-title life-desc" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif">
+  <title id="life-title">Life of a liquidation</title>
+  <desc id="life-desc">Five steps: a position becomes unsafe, a keeper liquidates it, a collateral auction opens, bidders fill it, and it settles. A shortfall leads to a debt auction and a surplus to a surplus auction.</desc>
+  <defs>
+    <linearGradient id="lbg" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0" stop-color="#0a1020"/>
+      <stop offset="1" stop-color="#12203a"/>
+    </linearGradient>
+    <path id="rail" d="M130 120 L1070 120"/>
+    <style>
+      .node { fill: #0d1628; stroke: #2b3d5c; stroke-width: 2; }
+      .ring { fill: none; stroke: #2dd4bf; stroke-width: 3; opacity: 0; animation: lit 10s linear infinite; }
+      .r1 { animation-delay: 0s; } .r2 { animation-delay: 2s; } .r3 { animation-delay: 4s; } .r4 { animation-delay: 6s; } .r5 { animation-delay: 8s; }
+      @keyframes lit { 0% { opacity: 0; } 4% { opacity: 1; } 18% { opacity: 1; } 24% { opacity: 0; } 100% { opacity: 0; } }
+      .num { fill: #7ee7d8; font-size: 20px; font-weight: 700; text-anchor: middle; }
+      .head { fill: #f4f7fb; font-size: 16px; font-weight: 600; text-anchor: middle; }
+      .sub { fill: #9fb0c8; font-size: 13px; text-anchor: middle; }
+      .flow { stroke-dasharray: 6 8; animation: flow 1.2s linear infinite; }
+      @keyframes flow { to { stroke-dashoffset: -14; } }
+      @media (prefers-reduced-motion: reduce) {
+        .ring { animation: none; opacity: 0.6; }
+        .flow { animation: none; }
+        .packet { display: none; }
+      }
+    </style>
+  </defs>
+
+  <rect width="1200" height="380" rx="18" fill="url(#lbg)"/>
+  <rect x="0.5" y="0.5" width="1199" height="379" rx="18" fill="none" stroke="#24344f"/>
+  <text x="48" y="48" fill="#2dd4bf" font-size="14" font-weight="600" letter-spacing="2.5">LIFE OF A LIQUIDATION</text>
+
+  <!-- rail -->
+  <use href="#rail" fill="none" stroke="#24344f" stroke-width="3"/>
+  <use href="#rail" class="flow" fill="none" stroke="#2dd4bf" stroke-opacity="0.55" stroke-width="3"/>
+  <circle class="packet" r="7" fill="#f4f7fb">
+    <animateMotion dur="10s" repeatCount="indefinite" calcMode="linear" keyPoints="0;1;1" keyTimes="0;0.8;1"><mpath href="#rail"/></animateMotion>
+  </circle>
+
+  <!-- five steps -->
+  <g>
+    <circle class="node" cx="130" cy="120" r="30"/><circle class="ring r1" cx="130" cy="120" r="36"/>
+    <text class="num" x="130" y="127">1</text>
+    <text class="head" x="130" y="186">Position unsafe</text>
+    <text class="sub" x="130" y="208">price falls below the</text>
+    <text class="sub" x="130" y="226">host's safety ratio</text>
+  </g>
+  <g>
+    <circle class="node" cx="365" cy="120" r="30"/><circle class="ring r2" cx="365" cy="120" r="36"/>
+    <text class="num" x="365" y="127">2</text>
+    <text class="head" x="365" y="186">Liquidate</text>
+    <text class="sub" x="365" y="208">a keeper seizes a chunk</text>
+    <text class="sub" x="365" y="226">and earns a reward</text>
+  </g>
+  <g>
+    <circle class="node" cx="600" cy="120" r="30"/><circle class="ring r3" cx="600" cy="120" r="36"/>
+    <text class="num" x="600" y="127">3</text>
+    <text class="head" x="600" y="186">Auction opens</text>
+    <text class="sub" x="600" y="208">discount grows with time,</text>
+    <text class="sub" x="600" y="226">price re-read on every bid</text>
+  </g>
+  <g>
+    <circle class="node" cx="835" cy="120" r="30"/><circle class="ring r4" cx="835" cy="120" r="36"/>
+    <text class="num" x="835" y="127">4</text>
+    <text class="head" x="835" y="186">Bids fill it</text>
+    <text class="sub" x="835" y="208">partial fills allowed,</text>
+    <text class="sub" x="835" y="226">no expiry, no restart</text>
+  </g>
+  <g>
+    <circle class="node" cx="1070" cy="120" r="30"/><circle class="ring r5" cx="1070" cy="120" r="36"/>
+    <text class="num" x="1070" y="127">5</text>
+    <text class="head" x="1070" y="186">Settled</text>
+    <text class="sub" x="1070" y="208">debt repaid, leftover</text>
+    <text class="sub" x="1070" y="226">collateral back to owner</text>
+  </g>
+
+  <!-- what happens to the system's balance afterwards -->
+  <line x1="48" y1="262" x2="1152" y2="262" stroke="#1c2a44"/>
+  <text x="48" y="290" fill="#6b7d99" font-size="13" font-weight="600" letter-spacing="1.5">AFTER SETTLEMENT</text>
+  <g>
+    <rect x="48" y="304" width="350" height="50" rx="10" fill="#2a1626" stroke="#f472b6" stroke-opacity="0.5"/>
+    <text x="64" y="325" fill="#f9a8d4" font-size="14" font-weight="600">Shortfall → debt auction</text>
+    <text x="64" y="343" fill="#9fb0c8" font-size="12.5">mints protocol tokens to cover unbacked debt</text>
+  </g>
+  <g>
+    <rect x="425" y="304" width="350" height="50" rx="10" fill="#2a2413" stroke="#fbbf24" stroke-opacity="0.5"/>
+    <text x="441" y="325" fill="#fcd77a" font-size="14" font-weight="600">Surplus → surplus auction</text>
+    <text x="441" y="343" fill="#9fb0c8" font-size="12.5">sells buffer coin for protocol tokens, which burn</text>
+  </g>
+  <g>
+    <rect x="802" y="304" width="350" height="50" rx="10" fill="#132a3a" stroke="#2dd4bf" stroke-opacity="0.5"/>
+    <text x="818" y="325" fill="#7ee7d8" font-size="14" font-weight="600">Unrecoverable → freeze</text>
+    <text x="818" y="343" fill="#9fb0c8" font-size="12.5">the host stops issuing new debt</text>
+  </g>
+</svg>

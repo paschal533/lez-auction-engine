@@ -1,0 +1,88 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1200 340" role="img" aria-labelledby="hero-title hero-desc" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif">
+  <title id="hero-title">LEZ Auction Engine</title>
+  <desc id="hero-desc">Banner. A collateral auction's price falls over time as its discount grows, and bidders fill it in parts until it settles.</desc>
+  <defs>
+    <linearGradient id="bg" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0" stop-color="#0a1020"/>
+      <stop offset="1" stop-color="#12203a"/>
+    </linearGradient>
+    <linearGradient id="fill" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#2dd4bf" stop-opacity="0.32"/>
+      <stop offset="1" stop-color="#2dd4bf" stop-opacity="0"/>
+    </linearGradient>
+    <path id="curve" d="M706 96 L790 96 L868 128 L946 160 L1024 196 L1136 238"/>
+    <style>
+      .draw { stroke-dasharray: 460; stroke-dashoffset: 460; animation: draw 9s linear infinite; }
+      .area { opacity: 0; animation: area 9s ease-in-out infinite; }
+      .bid  { opacity: 0; transform-box: fill-box; transform-origin: center; }
+      .b1 { animation: pop1 9s ease-out infinite; }
+      .b2 { animation: pop2 9s ease-out infinite; }
+      .b3 { animation: pop3 9s ease-out infinite; }
+      @keyframes draw { 0% { stroke-dashoffset: 460; opacity: 1; } 62% { stroke-dashoffset: 0; } 94% { stroke-dashoffset: 0; opacity: 1; } 100% { stroke-dashoffset: 0; opacity: 0; } }
+      @keyframes area { 0%, 30% { opacity: 0; } 62%, 94% { opacity: 1; } 100% { opacity: 0; } }
+      @keyframes pop1 { 0%, 22% { opacity: 0; transform: scale(0.4); } 25%, 94% { opacity: 1; transform: scale(1); } 100% { opacity: 0; } }
+      @keyframes pop2 { 0%, 33% { opacity: 0; transform: scale(0.4); } 36%, 94% { opacity: 1; transform: scale(1); } 100% { opacity: 0; } }
+      @keyframes pop3 { 0%, 45% { opacity: 0; transform: scale(0.4); } 48%, 94% { opacity: 1; transform: scale(1); } 100% { opacity: 0; } }
+      @media (prefers-reduced-motion: reduce) {
+        .draw { animation: none; stroke-dashoffset: 0; }
+        .area, .bid { animation: none; opacity: 1; }
+        .runner { display: none; }
+      }
+    </style>
+  </defs>
+
+  <rect width="1200" height="340" rx="18" fill="url(#bg)"/>
+  <rect x="0.5" y="0.5" width="1199" height="339" rx="18" fill="none" stroke="#24344f"/>
+
+  <!-- left: name and scope -->
+  <text x="64" y="92" fill="#2dd4bf" font-size="15" font-weight="600" letter-spacing="3">LOGOS EXECUTION ZONE · RFP-014</text>
+  <text x="62" y="152" fill="#f4f7fb" font-size="54" font-weight="700" letter-spacing="-1">LEZ Auction Engine</text>
+  <text x="64" y="192" fill="#9fb0c8" font-size="19">Liquidations and auctions for an over-collateralised stablecoin.</text>
+
+  <g font-size="14" font-weight="600">
+    <rect x="64" y="226" width="166" height="34" rx="17" fill="#132a3a" stroke="#2dd4bf" stroke-opacity="0.55"/>
+    <text x="147" y="248" fill="#7ee7d8" text-anchor="middle">Collateral auction</text>
+    <rect x="242" y="226" width="142" height="34" rx="17" fill="#2a2413" stroke="#fbbf24" stroke-opacity="0.55"/>
+    <text x="313" y="248" fill="#fcd77a" text-anchor="middle">Surplus auction</text>
+    <rect x="396" y="226" width="124" height="34" rx="17" fill="#2a1626" stroke="#f472b6" stroke-opacity="0.55"/>
+    <text x="458" y="248" fill="#f9a8d4" text-anchor="middle">Debt auction</text>
+  </g>
+  <text x="64" y="294" fill="#6b7d99" font-size="14">Pure Rust core · LEZ v0.4.1 actors · SDK · CLI · Basecamp app</text>
+
+  <!-- right: the collateral auction's price over time -->
+  <g>
+    <rect x="672" y="46" width="484" height="248" rx="12" fill="#0d1628" stroke="#24344f"/>
+    <g stroke="#1c2a44" stroke-width="1">
+      <line x1="706" y1="132" x2="1136" y2="132"/>
+      <line x1="706" y1="168" x2="1136" y2="168"/>
+      <line x1="706" y1="204" x2="1136" y2="204"/>
+      <line x1="706" y1="240" x2="1136" y2="240"/>
+    </g>
+    <line x1="706" y1="70" x2="706" y2="258" stroke="#3a4c6b" stroke-width="1.5"/>
+    <line x1="706" y1="258" x2="1136" y2="258" stroke="#3a4c6b" stroke-width="1.5"/>
+    <text x="690" y="76" fill="#6b7d99" font-size="12" text-anchor="end" transform="rotate(-90 690 76)">price</text>
+    <text x="1136" y="280" fill="#6b7d99" font-size="12" text-anchor="end">time since the auction opened</text>
+    <text x="712" y="88" fill="#9fb0c8" font-size="12">live feed price</text>
+
+    <path class="area" d="M706 96 L790 96 L868 128 L946 160 L1024 196 L1136 238 L1136 258 L706 258 Z" fill="url(#fill)"/>
+    <use href="#curve" class="draw" fill="none" stroke="#2dd4bf" stroke-width="3" stroke-linecap="round" stroke-linejoin="round"/>
+
+    <circle class="runner" r="6" fill="#f4f7fb">
+      <animateMotion dur="9s" repeatCount="indefinite" keyPoints="0;1;1" keyTimes="0;0.62;1" calcMode="linear"><mpath href="#curve"/></animateMotion>
+      <animate attributeName="opacity" dur="9s" repeatCount="indefinite" values="1;1;0;0" keyTimes="0;0.62;0.66;1"/>
+    </circle>
+
+    <g class="bid b1">
+      <circle cx="868" cy="128" r="9" fill="#0d1628" stroke="#fbbf24" stroke-width="3"/>
+    </g>
+    <g class="bid b1"><text x="884" y="120" fill="#fcd77a" font-size="13" font-weight="600">partial bid</text></g>
+    <g class="bid b2">
+      <circle cx="946" cy="160" r="9" fill="#0d1628" stroke="#fbbf24" stroke-width="3"/>
+    </g>
+    <g class="bid b2"><text x="962" y="152" fill="#fcd77a" font-size="13" font-weight="600">partial bid</text></g>
+    <g class="bid b3">
+      <circle cx="1024" cy="196" r="10" fill="#fbbf24" stroke="#fbbf24" stroke-width="3"/>
+    </g>
+    <g class="bid b3"><text x="1040" y="188" fill="#fcd77a" font-size="13" font-weight="700">settled</text></g>
+  </g>
+</svg>

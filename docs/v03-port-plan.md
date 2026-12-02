@@ -1,5 +1,8 @@
 # Port plan: LEZ v0.3 and the "testnet 0.4" target
 
+> **Superseded.** This plan was never started. The engine was ported to LEZ 0.4 instead; see
+> [v04-port-design.md](v04-port-design.md). Kept because dated records cite it.
+
 Status: a plan, not started. The PoC targets LEZ v0.2.4 and SPEL `1ef0500f` (ADR-001). Upstream facts below
 were checked on 2026-10-17.
 

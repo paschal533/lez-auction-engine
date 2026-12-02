@@ -1,32 +1,196 @@
+<p align="center">
+  <img src="docs/assets/hero.svg" alt="LEZ Auction Engine: liquidation and auctions for an over-collateralised stablecoin on the Logos Execution Zone" width="100%">
+</p>
+
+<p align="center">
+  <a href="https://github.com/paschal533/lez-auction-engine/actions/workflows/v04.yml"><img alt="v04" src="https://github.com/paschal533/lez-auction-engine/actions/workflows/v04.yml/badge.svg?branch=main"></a>
+  <a href="https://github.com/paschal533/lez-auction-engine/actions/workflows/v04-e2e.yml"><img alt="v04 end to end" src="https://github.com/paschal533/lez-auction-engine/actions/workflows/v04-e2e.yml/badge.svg?branch=main"></a>
+  <a href="https://github.com/paschal533/lez-auction-engine/actions/workflows/core.yml"><img alt="core" src="https://github.com/paschal533/lez-auction-engine/actions/workflows/core.yml/badge.svg?branch=main"></a>
+  <a href="https://github.com/paschal533/lez-auction-engine/actions/workflows/e2e.yml"><img alt="e2e" src="https://github.com/paschal533/lez-auction-engine/actions/workflows/e2e.yml/badge.svg?branch=main"></a>
+  <a href="https://github.com/paschal533/lez-auction-engine/actions/workflows/real-proofs.yml"><img alt="real proofs" src="https://github.com/paschal533/lez-auction-engine/actions/workflows/real-proofs.yml/badge.svg?branch=main"></a>
+  <img alt="LEZ v0.4.1" src="https://img.shields.io/badge/LEZ-v0.4.1-2dd4bf">
+  <img alt="Licence: MIT or Apache-2.0" src="https://img.shields.io/badge/licence-MIT%20or%20Apache--2.0-blue">
+</p>
+
 # LEZ Auction Engine
 
-A liquidation and auction engine for the Logos Execution Zone (LEZ), built as a proof of concept for RFP-014. It runs the auctions behind an over-collateralised stablecoin: collateral auctions for liquidated positions (descending discount, partial fills, keeper reward, no expiry), a surplus auction that sells protocol-buffer coin for a protocol token, and a debt auction that mints protocol tokens against unbacked debt. All decision logic lives in `auction_core`, a pure, `no_std`, dependency-free Rust crate that does not know about LEZ. Two engines are built on it:
+A liquidation and auction engine for the [Logos Execution Zone](https://github.com/logos-blockchain/logos-execution-zone) (LEZ), built for [RFP-014](https://github.com/logos-co/rfp). It runs the three auctions behind an over-collateralised stablecoin:
 
-- **The 0.4 engine (`v04/`, primary):** LEZ v0.4.1 actors in a separate cargo workspace ([v04/README.md](v04/README.md); design note [docs/v04-port-design.md](docs/v04-port-design.md)).
-- **The v0.2.4 engine (root workspace):** LEZ v0.2.4 and SPEL `1ef0500f` ("Track B", ADR-001), with the stablecoin hooks, SDK, CLI and the Basecamp app.
+- **Collateral auctions** sell the collateral of a liquidated position. The discount grows with time, the price is re-read from the feed on every bid, fills can be partial, and an auction never expires or restarts.
+- **Surplus auctions** sell coin from the protocol's buffer for the protocol token, which is burned.
+- **Debt auctions** mint protocol tokens to cover debt that no collateral backs.
 
-## Status
+Every decision (pricing, fills, rounding, the auction state machine) lives in `auction_core`, a pure, `no_std`, dependency-free Rust crate that knows nothing about LEZ. The on-chain programs, the SDK, the CLI and the Basecamp app are built around it.
 
-**0.4 engine (LEZ v0.4.1).** Plans 5 to 7 are merged to `main` (PRs #4, #5 and #6). Plan 13 re-ports the workspace from LEZ v0.4.0-rc1 to v0.4.1 (ADR-083 to ADR-085).
+## Contents
 
-- Engine: the liquidation slice, `set_engine_params`, `observe_feed`, `settle_debt`, the surplus and debt auctions (start, take, close) and `check_solvency` with the host freeze, as actor conversations (ADR-056 to ADR-063; status table in [docs/v04-port-design.md](docs/v04-port-design.md) §8). It runs against our own token and oracle actors and a mock CDP host that implements the F7 host interface, because lez-programs has no 0.4 branch yet.
-- SDK: plans, simulate-then-send with a fitted gas limit (ADR-061), block-level confirmation and the scanner (ADR-066).
-- CI: `v04.yml` runs fmt, clippy, the guest ELF deploy-limit check, `cargo test --workspace` and the SDK `session`-feature tests on changes to `v04/` and the shared crates; green on `main`, run 42033888330.
-- End to end: `v04-e2e.yml` on a standalone sequencer with `RISC0_DEV_MODE=0`: run 42015414886 at 56876f5, green in 59m30s (cold cache); run 42033888263 at 5913f0a, green in 41m51s (warm) ([ci.md](docs/architecture/ci.md)).
-- Cycles and fees: [v04/CYCLES.md](v04/CYCLES.md). The most expensive measured instruction, `Liquidate`, uses under 10 % of the gas cap on LEZ v0.4.1 (998,889 cycles at most), measured at a price of 0.5 and again at 2,000,000 (the final `Bid` is measured at 0.5 only, see v04/CYCLES.md).
-- Waiting on upstream: the IDL and SPEL entrypoint (no SPEL for 0.4), the real host hooks (no lez-programs 0.4), the CLI and Basecamp module on `lez_core` 0.6.0, and a public 0.4 testnet. See [Dependencies](#dependencies).
+- [How it works](#how-it-works)
+- [Architecture](#architecture)
+- [What is built](#what-is-built)
+- [Quick start](#quick-start)
+- [Tests](#tests)
+- [Evidence](#evidence)
+- [Dependencies](#dependencies)
+- [Repository map](#repository-map)
+- [Documentation](#documentation)
+- [Licence](#licence)
 
-**v0.2.4 engine (LEZ v0.2.4, SPEL `1ef0500f`).** Plans 1 to 4 are merged to `main` (Plan 4 by PR #3).
+## How it works
 
-- Programs: the `auction_engine` program, 17 instructions over `auction_core`, and three hooks appended to the vendored stablecoin (lez-programs `64c01210`), exported as a patch series for upstream ([programs.md](docs/architecture/programs.md), [hooks.md](docs/architecture/hooks.md)).
-- `auction_sdk` and `auction-cli` ([sdk.md](docs/architecture/sdk.md), [cli/README.md](cli/README.md)).
-- CI on hosted runners: program tests, IDL drift, hook patches, cycle gate, coverage gate, requirements check, reproducible guests, the `RISC0_DEV_MODE=0` e2e demo and the `real-proof-push` proof of `settle_debt`, all green on `main` after the Plan 4 merge ([ci.md](docs/architecture/ci.md), [real-proofs.md](docs/architecture/real-proofs.md)).
-- Public v0.2.4 legacy testnet run (2026-10-17): `demo complete`, every check `ok` ([testnet-legacy.md](docs/architecture/testnet-legacy.md)).
-- [CYCLES.md](CYCLES.md): cycle baseline, transaction sizes and the 10 % regression gate (ADR-048).
+<p align="center">
+  <img src="docs/assets/lifecycle.svg" alt="Life of a liquidation: a position becomes unsafe, a keeper liquidates it, a collateral auction opens, bidders fill it, and it settles" width="100%">
+</p>
 
-**Basecamp app (on the v0.2.4 engine).** `apps/auctions/tests/story.mjs` drives the whole demo as 172 UI steps, from `.lgx` packages in a clean Basecamp profile. It passed in Basecamp `e09962f5` and again in Basecamp master `c154375` (2026-11-06), every figure check `ok` against `auction-cli` ([basecamp-app.md](docs/architecture/basecamp-app.md)).
+A bid of `coin` receives `floor(coin × P / (1 − d))` collateral, where `P` is the live feed price clamped to a band around the redemption price, and `d` is the auction's discount at that moment. The discount only rises, and it is capped at 30 %. The full model, with what happens on a bad feed, is in [pricing-model.md](docs/architecture/pricing-model.md).
 
-**Evidence.** [REQUIREMENTS.md](REQUIREMENTS.md) maps every hard requirement to evidence and is checked by `scripts/check-requirements.py`. Red-team pass: [docs/security/redteam-2026-10.md](docs/security/redteam-2026-10.md), 0 Critical, 0 High, 0 Medium; 6 Low (all off-chain) and 6 Info. Submission index with hashes: [SUBMISSION.md](SUBMISSION.md).
+The engine protects that price in several ways:
+
+| Protection | What it does |
+|---|---|
+| Feed validation | Every reading is checked for age, zero price, confidence and sanity bounds. A bad feed pauses that collateral type; there is no fallback feed. |
+| TWAP and deviation breaker | Each collateral type keeps a ring of up to 8 validated readings. Liquidation is refused when spot and TWAP disagree by more than a set margin. |
+| Pause levels | Four levels (0 to 3) per collateral type and for the system, so an admin can stop new liquidations without stopping bids. |
+| Grace period | After a feed outage, liquidations wait before resuming, so positions are not seized on the first reading back. |
+| Health-aware discount cap | A position that is only slightly unsafe gets a smaller maximum discount (ADR-077). |
+| Chunked liquidation | A large position is seized in parts, sized to what the system can absorb (ADR-078). |
+| Solvency check | When unbacked debt passes a threshold and nothing can recover it, the engine asks the host to stop issuing new debt. The engine can freeze, never unfreeze. |
+
+## Architecture
+
+The decision code is shared. Two engines are built on it: the 0.4 engine, which is the primary one, and the earlier v0.2.4 engine, which the CLI and the Basecamp app still run against.
+
+```mermaid
+flowchart TB
+    subgraph CORE["Pure decision code: no_std, no LEZ dependency"]
+        direction LR
+        AC["<b>auction_core</b><br/>schedule, quote, fills,<br/>auction state machine"]
+        RC["<b>risk_core</b><br/>TWAP, pause levels,<br/>health cap, chunking"]
+        EC["<b>engine_core</b><br/>messages, actor addresses,<br/>checks"]
+    end
+
+    subgraph V04["0.4 engine: LEZ v0.4.1 actors (primary)"]
+        direction LR
+        PROXY["Signer proxy"] --> CFG["Config"]
+        CFG --> COLL["Collateral actor<br/>TWAP ring, pause, grace"]
+        COLL --> AUC["Auction actors<br/>collateral, surplus, debt"]
+        AUC --> ACCT["Accounting"]
+    end
+
+    subgraph EXT["Programs the engine talks to"]
+        direction LR
+        ORA["Oracle"]
+        HOST["Host CDP<br/>F7 interface"]
+        TOK["Token program"]
+        CLK["Clock"]
+    end
+
+    subgraph V02["v0.2.4 engine"]
+        direction LR
+        PROG["auction_engine program<br/>17 instructions"]
+        HOOKS["Stablecoin hooks<br/>patch series"]
+    end
+
+    SDK4["0.4 SDK<br/>plan, simulate, fit gas,<br/>send, confirm, scan"] --> PROXY
+    CLI["auction-cli"] --> SDK2["auction_sdk"]
+    APP["Basecamp app<br/>QML UI + core module"] --> SDK2
+    SDK2 --> PROG
+    PROG --- HOOKS
+
+    COLL -. reads .-> ORA
+    COLL -. reads .-> HOST
+    COLL -. reads .-> CLK
+    CFG -- "liquidate, freeze" --> HOST
+    AUC -- "burn, transfer, mint" --> TOK
+
+    V04 ==> CORE
+    V02 ==> CORE
+```
+
+On 0.4 there are no account lists. Each actor writes only its own state, derives every actor it messages from its own stored fields, and checks the full sender of every message. One instruction is one transaction, so any refusal reverts all of it. A liquidation and the first bid look like this:
+
+```mermaid
+sequenceDiagram
+    autonumber
+    actor K as Keeper
+    participant C as Collateral actor
+    participant G as Config
+    participant H as Host CDP
+    participant A as Auction
+    participant T as Token program
+    actor B as Bidder
+
+    K->>C: Liquidate (through the keeper's signer proxy)
+    C->>C: Observe: read oracle, host and clock, validate the feed
+    C->>G: liquidation context
+    G->>A: Open
+    G->>H: LiquidatePosition (chunk size, custody vault)
+    H->>T: move collateral to the auction vault
+    H->>A: Seized
+    A->>T: pay the keeper reward from the vault
+    Note over A: the auction is live
+
+    B->>C: Bid
+    C->>C: Observe again: the price is live on every bid
+    C->>A: bid context (price, time)
+    A->>T: burn the debt part, send the penalty to the buffer
+    A->>T: send collateral to the bidder
+    A->>G: on the final fill: settle and release
+```
+
+The design note for the 0.4 engine, with the full instruction-by-instruction mapping, is [docs/v04-port-design.md](docs/v04-port-design.md).
+
+## What is built
+
+| Area | Status |
+|---|---|
+| **0.4 engine** (`v04/`, LEZ v0.4.1) | Liquidation, bids, leftover claims, surplus and debt auctions, `settle_debt`, `check_solvency` with the host freeze, and the admin setters. Runs against our own token and oracle actors and a mock host that implements the F7 host interface. |
+| **0.4 SDK** (`v04/sdk`) | A plan per instruction, simulate then send with a fitted gas limit, block-level confirmation and a scanner. |
+| **v0.2.4 engine** (root workspace) | The `auction_engine` program (17 instructions) and three hooks for the upstream stablecoin, exported as a patch series. Ran on the public v0.2.4 legacy testnet on 2026-10-17. |
+| **CLI** (`cli/`) | `auction-cli`, on the v0.2.4 engine. |
+| **Basecamp app** (`apps/auctions`, `modules/auction_engine`) | A `ui_qml` app and its core module, on the v0.2.4 engine. A scripted run drives the whole demo as 172 UI steps. |
+
+Costs on LEZ v0.4.1: the most expensive measured instruction, `Liquidate`, uses at most 998,889 cycles, under 10 % of the gas cap ([v04/CYCLES.md](v04/CYCLES.md)).
+
+**Not built yet, or waiting on upstream:**
+
+- **Private bidding.** All transactions are public today. A private bid takes about 938 seconds to prove and the engine's time-claim rule allows at most 300, so a private bid cannot be accepted yet (open in ADR-083; [PRIVACY.md](docs/PRIVACY.md)).
+- **The real host on 0.4.** The upstream stablecoin has no 0.4 branch, so the 0.4 engine runs against a mock host.
+- **IDL and SPEL entrypoint on 0.4.** SPEL does not support 0.4 yet.
+- **CLI and Basecamp app on 0.4.** They move once `lez_core` 0.6.0 is released.
+- **A public 0.4 testnet run.** No public 0.4 testnet exists yet.
+
+## Quick start
+
+All commands run on Linux or WSL Ubuntu with the risc0 toolchain installed through `rzup`. Versions and prerequisites are in [v04/README.md](v04/README.md) and [DEMO.md](DEMO.md).
+
+**0.4 engine: build and test**
+
+```bash
+cd v04
+cargo test --workspace
+```
+
+**0.4 engine: end to end on a standalone LEZ v0.4.1 sequencer**
+
+```bash
+v04/scripts/e2e.sh        # stages: up, deploy, slice, system, down
+```
+
+**v0.2.4 engine: one-command demo**
+
+```bash
+scripts/bootstrap-lez.sh && scripts/demo.sh
+```
+
+The demo starts a standalone sequencer, deploys the programs and runs a liquidation, bids, the surplus and debt auctions, a price move and the freeze path, with checks. It needs port 3040 free and about 20 GB of disk.
+
+**Basecamp app: install and run the scripted demo**
+
+```bash
+scripts/basecamp/install-lgx.sh /tmp/auctions-profile --setup --test apps/auctions/tests/story.mjs
+```
+
+Without `--test`, Basecamp stays open on a fresh localnet. Details are in [basecamp-app.md](docs/architecture/basecamp-app.md). Day-to-day build commands, including the WSL wrappers, are in [docs/development.md](docs/development.md).
 
 ## Tests
 
@@ -46,7 +210,21 @@ Counted from the source by `scripts/count-tests.py`, one row per area. CI fails 
 | **Total** | 2167 |
 <!-- test-counts:end -->
 
-Counts include `#[ignore]`d tests (run by named jobs) and the seven Kani harnesses (two in `crates/auction_core`, five in `v04/risk_core`), which are written but have never been run: no Kani toolchain is installed and no CI job runs them (SOFT2, ADR-015). The newest, Plan 11's `health_cap_within_floor_and_schedule`, states a property that a proptest checks; the harness itself is unrun.
+Counts include `#[ignore]`d tests, which named CI jobs run. The seven Kani harnesses (two in `crates/auction_core`, five in `v04/risk_core`) are written but have never been run: no Kani toolchain is installed and no CI job runs them (ADR-015).
+
+## Evidence
+
+| What | Where |
+|---|---|
+| Every RFP-014 requirement mapped to a test, document or CI job | [REQUIREMENTS.md](REQUIREMENTS.md), checked in CI by `scripts/check-requirements.py` |
+| 0.4 engine on hosted CI, LEZ v0.4.1 | `v04` run 46934293572 and `v04-e2e` run 46934293721 (82 minutes, `RISC0_DEV_MODE=0`), both on `main` at `e2923e3` |
+| v0.2.4 engine on hosted CI | Program tests, IDL drift, hook patches, cycle gate, coverage gate, reproducible guests, the end-to-end demo and a real proof of `settle_debt` ([ci.md](docs/architecture/ci.md), [real-proofs.md](docs/architecture/real-proofs.md)) |
+| Public testnet run (v0.2.4 legacy, 2026-10-17) | [testnet-legacy.md](docs/architecture/testnet-legacy.md) |
+| Basecamp app, scripted run | Passed in Basecamp `e09962f5` and in master `c154375` (2026-11-06), every figure checked against `auction-cli` ([basecamp-app.md](docs/architecture/basecamp-app.md)) |
+| Red-team pass (2026-10) | 0 Critical, 0 High, 0 Medium; 6 Low (all off-chain) and 6 Info ([redteam-2026-10.md](docs/security/redteam-2026-10.md)) |
+| Threat model | [THREAT_MODEL.md](THREAT_MODEL.md) |
+| Cycles, fees and transaction sizes | [v04/CYCLES.md](v04/CYCLES.md) for 0.4; [CYCLES.md](CYCLES.md) for v0.2.4, with a 10 % regression gate |
+| Submission index with hashes (v0.2.4 PoC) | [SUBMISSION.md](SUBMISSION.md) |
 
 ## Dependencies
 
@@ -63,88 +241,50 @@ What the engines build against today, and what happens if a dependency is late o
 | Framework (SPEL) | v0.2.4: SPEL `1ef0500f` (the programs' `Cargo.toml` files). 0.4: none; SPEL has no 0.4 support, so the guest uses `actor_entrypoint!` directly | Move the 0.4 guest to the SPEL entrypoint, IDL and client when SPEL supports 0.4 (design note §8, task 15) | The engine guest's entrypoint; the decision code in `engine_core` and `auction_core` does not use SPEL |
 | Wallet / core module (`lez_core`) | `lez_core` 0.4.1, `logos-execution-zone-module` `acf0cd50` ([basecamp-app.md](docs/architecture/basecamp-app.md)), used by the v0.2.4 Basecamp module. The 0.4 SDK signs with LEZ's own `wallet` crate at `v0.4.1` | `lez_core` 0.6.0 (upstream PR #72) changes `send_generic_public_transaction`; the CLI, FFI and module move to it once it is released (design note §8, task 11) | `modules/auction_engine/src/auction_engine_impl.cpp` and `lez_args.h`, where the module calls `send_generic_public_transaction` |
 
-## Reproduce in one command
+## Repository map
 
-0.4 engine, end to end on a standalone LEZ v0.4.1 sequencer (stages `up`, `deploy`, `slice`, `system`, `down`; prerequisites and the build-and-test commands in [v04/README.md](v04/README.md)):
+| Path | What it holds |
+|---|---|
+| `crates/auction_core` | The pure decision code shared by both engines |
+| `crates/` (others) | Engine parameters, the v0.2.4 SDK and the FFI used by the Basecamp module |
+| `v04/` | The 0.4 engine: its own cargo workspace with `engine_core`, `risk_core`, the guest programs, the test harness and the SDK |
+| `programs/` | The v0.2.4 engine program, the vendored upstream programs and the integration tests |
+| `patches/stablecoin/` | The three host hooks as a patch series for upstream |
+| `cli/` | `auction-cli` |
+| `apps/auctions`, `modules/auction_engine` | The Basecamp app and its core module |
+| `scripts/` | Demo, end-to-end, CI helpers and the requirement and test-count checkers |
+| `fuzz/`, `tools/differential/` | Fuzz targets and an independent Python model the Rust core is checked against |
+| `spikes/` | The experiments that settled each open platform question before code was written |
+| `docs/` | Architecture, decisions, research, security and specs (see below) |
 
-```bash
-v04/scripts/e2e.sh
-```
+## Documentation
 
-v0.2.4 engine:
+**Start here**
 
-```bash
-scripts/bootstrap-lez.sh && scripts/demo.sh
-```
+- [docs/v04-port-design.md](docs/v04-port-design.md): the 0.4 engine's design and status table
+- [docs/architecture/pricing-model.md](docs/architecture/pricing-model.md): how an auction is priced, bad feeds, extractable value and costs
+- [REQUIREMENTS.md](REQUIREMENTS.md): the RFP-014 requirements, each mapped to evidence
+- [docs/design-log.md](docs/design-log.md): every design decision, ADR-001 to ADR-085
 
-`scripts/bootstrap-lez.sh` builds the LEZ v0.2.4 sequencer and wallet once (about 20 min cold, not yet timed on a clean machine). `scripts/demo.sh`
-then starts a standalone sequencer, deploys the programs and runs liquidation, bids, the surplus and debt auctions,
-a price move and the freeze path with checks. Prerequisites: Linux or WSL Ubuntu, the risc0 toolchain through
-`rzup` (pinned versions in [DEMO.md](DEMO.md)), port 3040 free, at least 20 GB free disk (3 GB on `C:` under WSL).
-On the author's machine (WSL, repository on `/mnt/c`) run it as `scripts/wsl-env.sh scripts/demo.sh`. Flags, a
-recorded run and the exit codes are in [DEMO.md](DEMO.md). The same scenario on the public v0.2.4 legacy testnet:
-`scripts/testnet-legacy.sh` ([testnet-legacy.md](docs/architecture/testnet-legacy.md)).
+**Architecture**
 
-## Basecamp app
+- Core: [auction state machine](docs/architecture/core.md), [fixed-point arithmetic](docs/architecture/math.md)
+- Programs: [engine program](docs/architecture/programs.md), [stablecoin hooks](docs/architecture/hooks.md), [per-instruction security checklist](docs/architecture/security-checklist.md)
+- Parameters and errors: [F8 parameter audit](docs/architecture/f8-parameters.md), [refusal codes](docs/architecture/refusal-codes.md) (generated)
+- Clients: [SDK](docs/architecture/sdk.md), [CLI](cli/README.md), [Basecamp app](docs/architecture/basecamp-app.md)
+- Operations: [CI](docs/architecture/ci.md), [real proofs](docs/architecture/real-proofs.md), [localnet](docs/architecture/localnet.md), [legacy testnet](docs/architecture/testnet-legacy.md), [deployments](DEPLOYMENTS.md), [demo](DEMO.md)
 
-`apps/auctions` (a `ui_qml` app) and `modules/auction_engine` (its core module) put the engine in Basecamp. They
-sign through the `lez_core` 0.4.1 wallet module (`acf0cd50`). To install them as `.lgx` packages into a clean
-Basecamp profile and run the whole demo as UI actions in the full Basecamp (WSL, Nix):
+**Security and privacy**
 
-```bash
-scripts/basecamp/install-lgx.sh /tmp/auctions-profile --setup --test apps/auctions/tests/story.mjs
-```
+- [THREAT_MODEL.md](THREAT_MODEL.md), [red-team pass](docs/security/redteam-2026-10.md), [privacy](docs/PRIVACY.md)
 
-Without `--test`, Basecamp stays open on a fresh localnet. `scripts/basecamp/run-app.sh` runs the app in
-Basecamp's standalone mode for development. A profile with a newer `lez_core` (0.5.x, from Basecamp's catalogue)
-is unsupported. Details, pins and recorded runs: [docs/architecture/basecamp-app.md](docs/architecture/basecamp-app.md);
-the GUI run in [DEMO.md](DEMO.md#gui-run-basecamp).
+**Background**
 
-## Run the tests
-
-The 0.4 engine's tests run from `v04/` with `cargo test --workspace` (Rust 1.98.1 and the risc0 toolchain; see [v04/README.md](v04/README.md)). The commands below are for the v0.2.4 root workspace.
-
-Git Bash on Windows cannot resolve the LEZ and risc0 git dependencies of the workspace (`programs/UPSTREAM.md`), so the core checks run in Linux/WSL through the wrapper (ADR-025, `.github/workflows/core.yml`). Rust 1.94.0 (pinned by `rust-toolchain.toml`) and Python 3 are enough. Format is checked only on our crates with `-p` (vendored code keeps its upstream formatting). From the repository root in WSL:
-
-```bash
-scripts/wsl-cargo.sh fmt -p auction_core -p auction_engine_core -p auction_engine_program -p engine_integration_tests -p auction_sdk -p auction_cli -- --check
-scripts/wsl-cargo.sh clippy --locked -p auction_core --all-targets -- -D warnings
-PROPTEST_CASES=5000 scripts/wsl-cargo.sh test --locked -p auction_core
-scripts/wsl-cargo.sh run --locked -q -p auction_core --example vectors > /tmp/vectors.json && python3 tools/differential/check.py /tmp/vectors.json
-```
-
-From Git Bash, wrap each one as shown under "Build and test the programs (WSL)" below (`MSYS_NO_PATHCONV=1 wsl -d Ubuntu-20.04 -e bash -lc 'cd /mnt/c/Users/user/Documents/basecamp/lez-auction-engine && scripts/wsl-cargo.sh ...'`). The last line is the differential check: the example prints test vectors from the Rust core and `tools/differential/check.py` replays them against an independent Python model. CI additionally runs `PROPTEST_CASES=2000 cargo test --locked -p auction_core --test invariants --test s5_pause_onset`, and builds the guests with the pinned risc0 toolchain to run the program, SDK, CLI and vendored suites, the IDL drift check and the hook patch-series check. The job list, runner facts and local commands are in [docs/architecture/ci.md](docs/architecture/ci.md).
-
-The spikes under `spikes/` need the risc0 toolchain (WSL or Linux) and are not part of the workspace; see the per-spike documents for the exact commands.
-
-## Build and test the programs (WSL)
-
-The on-chain programs build only inside WSL (risc0 toolchain, `~/lez-spikes/s1/env.sh` from spike S1). Run every cargo command through the wrapper; it keeps the target directory on the WSL disk (`$HOME/lez-target/plan2`) and sets `RISC0_DEV_MODE=1`:
-
-```bash
-MSYS_NO_PATHCONV=1 wsl -d Ubuntu-20.04 -e bash -lc   'cd /mnt/c/Users/user/Documents/basecamp/lez-auction-engine && scripts/wsl-cargo.sh test -p engine_integration_tests'
-```
-
-`MSYS_NO_PATHCONV=1` stops Git Bash from rewriting `/mnt/...` paths. Commit from Git Bash on Windows (GPG signing), not from WSL. The repository stores text with LF line endings (`.gitattributes`).
-
-## Documents
-
-- Spec: [docs/superpowers/specs/2026-10-01-rfp014-auction-engine-poc-design.md](docs/superpowers/specs/2026-10-01-rfp014-auction-engine-poc-design.md)
-- Design log (ADRs): [docs/design-log.md](docs/design-log.md)
-- 0.4 engine: [docs/v04-port-design.md](docs/v04-port-design.md) (design note and status table), [v04/README.md](v04/README.md), [v04/CYCLES.md](v04/CYCLES.md)
-- Refusal codes (every `EngineError`, its wire code and the tests that prove it; generated): [docs/architecture/refusal-codes.md](docs/architecture/refusal-codes.md)
-- F8 parameter audit (every constant in the economic code: init parameter or safety bound): [docs/architecture/f8-parameters.md](docs/architecture/f8-parameters.md)
-- Pricing model (collateral auction pricing, bad feeds, extractable value, liquidation cost on 0.4): [docs/architecture/pricing-model.md](docs/architecture/pricing-model.md)
-- Research notes: [liquidation engines on EVM chains](docs/research/2026-11-07-evm-engines.md), [on non-EVM chains](docs/research/2026-11-07-non-evm-engines.md), [the stablecoin CDP, oracle and hook design](docs/research/research-2-stablecoin.md), [Basecamp packaging](docs/research/research-4-basecamp-packaging.md), [open questions](docs/research/research-6-open-questions.md)
-- Spikes: [docs/spikes/](docs/spikes/) ([S1](docs/spikes/S1.md), [S2](docs/spikes/S2.md), [S3](docs/spikes/S3.md), [S4](docs/spikes/S4.md), [S5](docs/spikes/S5.md), [S6](docs/spikes/S6.md), [S7](docs/spikes/S7.md)); spike code in [spikes/](spikes/)
-- Architecture: [docs/architecture/core.md](docs/architecture/core.md) (auction state machine), [docs/architecture/math.md](docs/architecture/math.md) (fixed-point arithmetic), [docs/architecture/hooks.md](docs/architecture/hooks.md) (stablecoin hooks), [docs/architecture/programs.md](docs/architecture/programs.md) (engine program, Plan 3 interfaces), [docs/architecture/sdk.md](docs/architecture/sdk.md) (SDK), [docs/architecture/security-checklist.md](docs/architecture/security-checklist.md) (per-instruction checklist)
-- Localnet smoke test: [docs/architecture/localnet.md](docs/architecture/localnet.md); legacy testnet run: [docs/architecture/testnet-legacy.md](docs/architecture/testnet-legacy.md); deployed program ids and reference-price log: [DEPLOYMENTS.md](DEPLOYMENTS.md)
-- Threat model: [THREAT_MODEL.md](THREAT_MODEL.md)
-- RFP-014 requirements mapped to evidence, milestones and descopes: [REQUIREMENTS.md](REQUIREMENTS.md) (checked by `scripts/check-requirements.py`)
-- Submission record and hashes: [SUBMISSION.md](SUBMISSION.md); one-command demo: [DEMO.md](DEMO.md); cycles and transaction sizes: [CYCLES.md](CYCLES.md)
-- Privacy stub: [docs/PRIVACY.md](docs/PRIVACY.md); LEZ v0.3 port plan (written before the 0.4 port, not started): [docs/v03-port-plan.md](docs/v03-port-plan.md)
-- Upstream and outreach drafts (unposted, unfiled): [docs/outreach/](docs/outreach/)
-- Plans: [docs/superpowers/plans/](docs/superpowers/plans/)
+- Specs: [the original PoC design](docs/specs/2026-10-01-rfp014-auction-engine-poc-design.md), [the Basecamp app](docs/specs/2026-10-17-plan-4-basecamp-app-design.md), [the competitive upgrade](docs/specs/2026-11-07-rfp014-competitive-upgrade-design.md), [the Tier 2 engine](docs/specs/2026-11-08-tier2-engine-design.md)
+- Research: [liquidation engines on EVM chains](docs/research/2026-11-07-evm-engines.md), [on non-EVM chains](docs/research/2026-11-07-non-evm-engines.md), [the stablecoin CDP, oracle and hook design](docs/research/research-2-stablecoin.md), [the LEZ 0.4 port](docs/research/2026-10-31-lez-0.4-port-research.md), [all notes](docs/research/)
+- Spikes: [docs/spikes/](docs/spikes/), with the code in [spikes/](spikes/)
+- Upstream drafts, not yet filed: [docs/outreach/](docs/outreach/)
+- Superseded: [the LEZ v0.3 port plan](docs/v03-port-plan.md), written before the 0.4 port and never started
 
 ## Licence
 

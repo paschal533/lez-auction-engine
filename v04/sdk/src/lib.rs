@@ -18,10 +18,12 @@ use std::fmt;
 pub use builder::{
     BidArgs, Deployment, InitArgs, LiquidateArgs, OracleBounds, Plan, plan_bid,
     plan_claim_leftover, plan_init, plan_liquidate, plan_set_collateral, plan_set_collateral_with,
-    plan_set_pause_level, plan_settle_empty, recommended_risk,
+    plan_set_pause_level, plan_settle_empty, recommended_clock_granularity, recommended_risk,
+    recommended_risk_for, rounded_claim_ms,
 };
 pub use live::{Sent, Snapshot, confirm, max_fee, send, send_signed, simulate};
 pub use risk_core::args::RiskArgs;
+pub use risk_core::presets::{PRIVATE_BID_PROVE_MS, stairstep, stairstep_private};
 pub use simulate::{MAX_GAS_EXEC, StateSource, fit_gas, simulate_with};
 pub use system::{
     SetEngineParamsArgs, TakeArgs, buffer_evidence, plan_check_solvency, plan_close_debt,

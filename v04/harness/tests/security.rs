@@ -173,6 +173,7 @@ impl Forged {
                 collateral: Box::new(collateral.clone()),
                 global_cap: u128::MAX,
                 global_reserved: 0,
+                min_cr_ray: harness::world::MIN_CR_RAY,
             },
             // Rewind the record.
             bump: EngineMsg::Bump { position, nonce: 1 },
@@ -184,6 +185,7 @@ impl Forged {
                 now_ms: T,
                 price_ray: RAY,
                 collateral: Box::new(collateral.clone()),
+                min_cr_ray: harness::world::MIN_CR_RAY,
             },
             // Rewrite the type's parameters.
             configure: EngineMsg::Configure {

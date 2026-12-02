@@ -27,14 +27,14 @@ use engine_core::{
     state::{AccountingState, ConfigState},
     system_state::{DebtAuctionState, SurplusAuctionState},
 };
-use lee::{AccountId, Actor, PrivateKey, PublicAccountEvidence, error::LeeError};
+use lee::{AccountId, Actor, PublicAccountEvidence, error::LeeError};
 use lee_core::program::TransactionEvent;
 use mock_host_core::Params;
 use oracle_core::OracleMsg;
 use risk_core::{EngineExtArgs, RiskArgs};
 use token_core::{TokenMsg, holding_seed};
 
-use crate::{World, world::Forward};
+use crate::{Key, World, world::Forward};
 
 /// The signer [`World::with_system`] credits the protocol token's genesis to, and that takes.
 pub const TAKER: &str = "taker";
@@ -263,14 +263,14 @@ impl World {
     ) -> Result<Vec<TransactionEvent>, LeeError> {
         let actors = self.system_actors(msg);
         let root = *actors.first().expect("the root config");
-        let key: Option<PrivateKey> = (!signer.is_empty()).then(|| {
+        let key: Option<Key> = (!signer.is_empty()).then(|| {
             let (key, account) = self.chain.key(signer);
             if !self.chain.account_exists(account) {
                 self.chain.fund(account, 1);
             }
             key
         });
-        let signers: Vec<&PrivateKey> = key.iter().collect();
+        let signers: Vec<&Key> = key.iter().collect();
         self.chain
             .send_with_evidence(root, &actors, &signers, evidence, msg)
     }

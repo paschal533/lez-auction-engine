@@ -6,6 +6,11 @@
 //!   from exactly the config's host, must hold `Params` naming the config's stablecoin, token and
 //!   oracle (ADR-065). `Proceed`, run after every earlier subtree, fails the transaction if
 //!   either read never completed.
+//! - Config, system roots (ADR-083, ruling R13-4): `system::config_root` stores the claim in
+//!   `pending_clock` and reads the clock. Its reply is accepted only from exactly the config's
+//!   clock while `pending_clock` is set, must be a `Timestamp` the claim holds against (6078),
+//!   and clears it; a second reply finds nothing pending and is left to the message dispatch,
+//!   which refuses it. `Proceed` at the config refuses while a claim is pending (6078).
 //! - Collateral (`observe`), auction (`auction`), accounting (`system`) and surplus auction
 //!   (`surplus`, its close's vault read) keep their own pending
 //!   reads; a reply reaches them by the receiver's state tag. A message that is not an awaited reply is left to the
@@ -14,7 +19,7 @@
 use auction_engine_params::EngineError;
 use borsh::BorshDeserialize;
 use engine_core::{
-    check::{expect_from, fail, host_params_match},
+    check::{clock_reply_holds, expect_from, fail, host_params_match},
     state::{
         AccountingState, CollateralState, ConfigState, TAG_ACCOUNTING, TAG_AUCTION, TAG_COLL,
         TAG_CONFIG,
@@ -24,6 +29,7 @@ use engine_core::{
 use lee_core::program::{ReceiveInput, Response, StateReply};
 use mock_host_core::Params;
 use oracle_core::OracleState;
+use risk_core::RiskError;
 
 use crate::{auction, observe, surplus, system};
 
@@ -46,8 +52,8 @@ pub fn route_reply(input: &ReceiveInput) -> Option<Response> {
     }
 }
 
-/// At a config awaiting a read, from exactly the actor it asked: the oracle, or the host while
-/// `pending_host_read`.
+/// At a config awaiting a read, from exactly the actor it asked: the oracle, the host while
+/// `pending_host_read`, or the clock while `pending_clock`.
 fn on_config_reply(input: &ReceiveInput) -> Option<Response> {
     let config = ConfigState::decode(input.pre_state.as_ref())?;
     if config.pending_read.is_some() && input.from == config.pending_read {
@@ -56,7 +62,29 @@ fn on_config_reply(input: &ReceiveInput) -> Option<Response> {
     if config.pending_host_read && input.from == Some(config.host) {
         return Some(on_host_reply(input, config));
     }
+    if let Some(now_ms) = config.pending_clock
+        && input.from == Some(config.clock)
+    {
+        return Some(on_clock_reply(input, config, now_ms));
+    }
     None
+}
+
+/// The clock's reply to a system root's read (ruling R13-4): the claim `now_ms` must hold
+/// against it (6078); the claim is cleared.
+fn on_clock_reply(input: &ReceiveInput, config: ConfigState, now_ms: u64) -> Response {
+    clock_reply_holds(
+        &input.message,
+        now_ms,
+        config.slack_ms,
+        config.clock_granularity_ms,
+    )
+    .unwrap_or_else(|err| fail(err));
+    let read = ConfigState {
+        pending_clock: None,
+        ..config
+    };
+    Response::set_state(read.encode())
 }
 
 /// The oracle's `StateReply`: it must hold an oracle state.
@@ -92,7 +120,7 @@ fn on_host_reply(input: &ReceiveInput, config: ConfigState) -> Response {
 
 /// The `Proceed` sentinel, only from the receiver itself: at a collateral actor it ends an
 /// observation, at the accounting a system op, at a surplus auction its close; at the config,
-/// only once its read has been answered.
+/// only once its reads have been answered (a pending clock claim is 6078).
 pub fn proceed(input: &ReceiveInput) -> Response {
     expect_from(input, input.receiver, EngineError::WrongAccount("proceed"));
     if let Some(coll) = CollateralState::decode(input.pre_state.as_ref()) {
@@ -111,6 +139,9 @@ pub fn proceed(input: &ReceiveInput) -> Response {
     }
     if config.pending_host_read {
         fail(EngineError::HostMismatch);
+    }
+    if config.pending_clock.is_some() {
+        fail(RiskError::ClockClaim);
     }
     Response::keep_state()
 }

@@ -5,9 +5,9 @@
 use std::{env, fs, path::PathBuf};
 
 use engine_core::msg::EngineMsg;
-use lee::{AccountId, Actor, PrivateKey};
+use lee::{AccountId, Actor};
 
-use crate::World;
+use crate::{Key, World};
 
 /// `max_gas_exec`, the per-transaction gas cap (spike S8).
 pub const GAS_CAP: u64 = 10_000_000;
@@ -41,7 +41,7 @@ pub fn measured(
 pub fn proxied(
     w: &World,
     signer: AccountId,
-    key: &PrivateKey,
+    key: &Key,
     msg: &EngineMsg,
 ) -> (u64, Result<(), lee::error::LeeError>) {
     let actors = w.proxy_actors(signer, msg);

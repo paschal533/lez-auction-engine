@@ -20,11 +20,15 @@
 //!
 //! Every forward to an auction goes behind a seeded `Probe { Auction }` (ruling R-9b).
 //!
-//! Seeded probes (ruling R-8b): LEZ hands a message's grants down to every message its receiver
-//! sends, so a PDA seed goes only on a message whose handler sends nothing: the seeded `Init`
-//! (which creates the config) or a seeded `Probe` (which asserts the PDA exists, so an absent one
-//! fails with the engine's own error, R-7a). The message that continues the conversation follows
-//! unseeded, as the next sibling; siblings share no grants.
+//! Seeded probes (ruling R-8b, kept by R13-7): a PDA seed goes only on a message whose handler
+//! sends nothing: the seeded `Init` (which creates the config) or a seeded `Probe` (which asserts
+//! the PDA exists, so an absent one fails with the engine's own error, R-7a). The message that
+//! continues the conversation follows unseeded, as the next sibling. R-8b's reason is gone on
+//! LEZ v0.4.1: a message carries exactly the grants its sender attaches (`with_grants`) and
+//! nothing is inherited, and a seed authorizes exactly its destination actor (S10 §3-4). The
+//! probes stay because removing them would change every conversation and refusal text; the
+//! only grants the engine attaches are a payer's token actor on the bid and take paths
+//! (ADR-084, `grants`).
 
 use auction_engine_params::EngineError;
 use engine_core::{
@@ -81,7 +85,7 @@ pub fn root(input: &ReceiveInput, message: &EngineMsg) -> Option<Response> {
 /// v0.2.4 `WrongAccount("config")` rather than LEZ's admission error, then the unseeded message
 /// follows.
 fn forward_admin(input: &ReceiveInput, message: &EngineMsg, salt: u64) -> Response {
-    if !input.is_authorized {
+    if !input.is_authorized() {
         fail(EngineError::NotAdmin);
     }
     let engine = input.receiver.program_account_id;
@@ -104,15 +108,15 @@ fn forward_admin(input: &ReceiveInput, message: &EngineMsg, salt: u64) -> Respon
 
 /// Forwards the keeper's root `Liquidate` to the collateral actor (v0.2.4: the keeper must sign,
 /// `WrongAccount("keeper")`), behind a seeded `Probe` so that an unconfigured collateral type
-/// fails with the engine's `WrongAccount("coll_config")` (R-7a) without the COLL grant reaching
-/// the liquidation's subtree (R-8b).
+/// fails with the engine's `WrongAccount("coll_config")` (R-7a). The forward carries no grant:
+/// the keeper's signature authorises this proxy and nothing past it (ADR-084).
 fn forward_liquidate(
     input: &ReceiveInput,
     message: &EngineMsg,
     config: AccountId,
     collateral_def: AccountId,
 ) -> Response {
-    if !input.is_authorized {
+    if !input.is_authorized() {
         fail(EngineError::WrongAccount("keeper"));
     }
     let engine = input.receiver.program_account_id;
@@ -180,7 +184,7 @@ fn forward_claim(
     position: AccountId,
     nonce: u64,
 ) -> Response {
-    if !input.is_authorized {
+    if !input.is_authorized() {
         fail(EngineError::NotOwner);
     }
     let engine = input.receiver.program_account_id;

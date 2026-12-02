@@ -14,8 +14,12 @@
 //!
 //! `Liquidate` is measured a third time with the grace of the full recommended preset configured
 //! but not active (Plan 10), in the gap-free `World::new_tier2_live`, against the same budget.
+//!
+//! `Liquidate (chunk)` (Plan 11) is measured on a position of twice the chunk size: the config
+//! fits the chunk in `on_liq_ctx` and the host seizes part of the position under the health cap
+//! of the recommended preset, against the same `Liquidate` budget.
 
-use engine_core::msg::EngineMsg;
+use engine_core::{msg::EngineMsg, state::AuctionState};
 use harness::{
     World,
     bidding::Bidder,
@@ -52,10 +56,12 @@ const BASE: Scenario = Scenario {
 /// and `2e33 · 300_000 > 2^128`, so the TWAP terms of full weight are past `risk_core::math`'s
 /// first route.
 ///
-/// The mock host calls a position unsafe when `collateral · price < min_cr · debt`, and a bid
-/// pays `coin · price` collateral. At this price no lot is both unsafe at the host's 150 % and
-/// large enough to outlast the keeper reward (up to 50 coin, 1e8 collateral) and a partial bid,
-/// so the host's ratio is raised to the largest value. A bid that reaches the target does not
+/// The mock host's price is collateral per coin: it calls a position unsafe when
+/// `collateral · RAY² < debt · min_cr · price`, and a bid pays `coin · price` collateral. At
+/// this price the position (ratio 0.042) is unsafe at any host ratio above 0.042, and no lot is
+/// both unsafe and large enough to outlast the keeper reward (up to 50 coin, 1e8 collateral) and
+/// a partial bid, so the ratio is set to `u128::MAX`: that also drives the health cap through
+/// its saturating (deepest) path (Plan 11, Review Focus 2). A bid that reaches the target does not
 /// exist here (the lot is worth 25_000 coin against 660_000), so only `Liquidate` and a partial
 /// `Bid` are measured; the final `Bid` prices through the same `bid_pricing` call.
 const HIGH: Scenario = Scenario {
@@ -66,6 +72,9 @@ const HIGH: Scenario = Scenario {
     funds: 1_000_000,
     bid_in: 5_000,
 };
+/// The chunk size of the `Liquidate (chunk)` row (Plan 11): half of [`BASE`]'s debt, so the
+/// chunk binds and the host seizes part of the position.
+const CHUNK: u128 = 300_000;
 /// [`BASE`]'s target: the debt plus the 10 % penalty.
 const TARGET: u128 = 660_000;
 /// The oracle price of [`BASE`], = R.
@@ -81,7 +90,12 @@ const AFTER_SAMPLE_MS: u64 = 1_000;
 const PARTIAL_BID_BUDGET: u64 = 520_000;
 const FINAL_BID_BUDGET: u64 = 720_000;
 const LIQUIDATE_BUDGET: u64 = 1_000_000;
-const SET_PAUSE_LEVEL_BUDGET: u64 = 400_000;
+/// R9-10 set 400_000 as 4 % of the gas cap; over the 360_206 then measured that choice happened to
+/// leave 39_794. On LEZ v0.4.1 the row measures 428_895 (the clock's read-and-reply, ADR-083, and the
+/// platform; `v04/CYCLES.md`, "Plan 13 re-measure"). The budget is that plus the same 39_794,
+/// 468_689, rounded up to 470_000 (4.7 % of the cap): a judgment made during the port, for Plan 12
+/// to re-read.
+const SET_PAUSE_LEVEL_BUDGET: u64 = 470_000;
 /// Most a row may cost at [`HIGH`]'s price over the same row at [`BASE`]'s. The frozen division
 /// costs about 10,000 cycles a call (spike S4) and a full ring has 6 terms past u128, so a TWAP
 /// back on the frozen path would add about 60,000.
@@ -92,18 +106,19 @@ const RING_FILL_SPREAD: u64 = 40_000;
 /// Executions, counted from the as-built message sequences as in `cycles.rs` (the TWAP and the
 /// level checks add computation, not messages, so the slice rows keep their counts):
 ///
-/// - `Liquidate` 29, `Bid (partial)` 15, `Bid (final)` 21, `SetCollateral` 11, `ObserveFeed` 7:
+/// - `Liquidate` 30, `Bid (partial)` 16, `Bid (final)` 22, `SetCollateral` 12, `ObserveFeed` 8:
 ///   `cycles.rs`'s counts.
-/// - `SetPauseLevel` 12: the admin's proxy, the seeded `Probe { Config }`, `SetPauseLevel` at the
+/// - `SetPauseLevel` 13: the admin's proxy, the seeded `Probe { Config }`, `SetPauseLevel` at the
 ///   config, the seeded `Probe { Collateral }`, `PauseLevelUpdate` at the collateral actor, then
 ///   the Observe block: `Observe`, the host's `ReadState` and its `StateReply`, the oracle's
-///   `ReadState` and its `StateReply`, the clock's `AssertTimestamp`, `Proceed`.
-const LIQUIDATE_EXECUTIONS: u32 = 29;
-const PARTIAL_BID_EXECUTIONS: u32 = 15;
-const FINAL_BID_EXECUTIONS: u32 = 21;
-const SET_COLLATERAL_EXECUTIONS: u32 = 11;
-const OBSERVE_FEED_EXECUTIONS: u32 = 7;
-const SET_PAUSE_LEVEL_EXECUTIONS: u32 = 12;
+///   `ReadState` and its `StateReply`, the clock's `ReadTimestamp` and its `ClockReply`
+///   (ADR-083), `Proceed`.
+const LIQUIDATE_EXECUTIONS: u32 = 30;
+const PARTIAL_BID_EXECUTIONS: u32 = 16;
+const FINAL_BID_EXECUTIONS: u32 = 22;
+const SET_COLLATERAL_EXECUTIONS: u32 = 12;
+const OBSERVE_FEED_EXECUTIONS: u32 = 8;
+const SET_PAUSE_LEVEL_EXECUTIONS: u32 = 13;
 
 type Simulated = (u64, Result<(), LeeError>);
 
@@ -352,4 +367,35 @@ fn liquidate_with_grace_configured_but_inactive_fits_the_budget() {
         &rows,
         &[("Liquidate (grace configured, inactive)", LIQUIDATE_BUDGET)],
     );
+}
+
+/// `Liquidate` of a position twice the chunk size under the recommended preset (health cap on)
+/// with `max_liquidation_debt` binding, on a full ring: the host seizes part of the position, so
+/// the row covers the chunk fit in `on_liq_ctx` and the partial seizure. Fits the `Liquidate`
+/// budget.
+#[test]
+fn liquidate_with_a_binding_chunk_fits_the_budget() {
+    let risk = RiskArgs {
+        max_liquidation_debt: CHUNK,
+        ..RiskArgs::recommended()
+    };
+    let (mut w, position) = warmed(BASE, risk, full_ring());
+    assert_eq!(w.collateral_state().ext.risk.max_liquidation_debt, CHUNK);
+
+    let rows = [measured(
+        "Liquidate (chunk)",
+        LIQUIDATE_EXECUTIONS,
+        liquidate_cycles(&w, position),
+    )];
+    let markdown = table(&rows);
+    println!("{markdown}");
+    write_table("cycles-v04-tier2-chunk.md", &markdown);
+    w.liquidate(position, 0).expect("the keeper liquidates");
+    let auction = w
+        .chain
+        .raw_state(w.auction(position, 0))
+        .and_then(|bytes| AuctionState::decode(&bytes))
+        .expect("an auction state");
+    assert_eq!(auction.debt_principal, CHUNK, "the chunk binds");
+    assert_budgets(&rows, &[("Liquidate (chunk)", LIQUIDATE_BUDGET)]);
 }

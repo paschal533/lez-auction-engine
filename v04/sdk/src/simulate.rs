@@ -4,7 +4,8 @@
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 
 use lee::{
-    AccountId, Actor, FeeDeclaration, PublicAccountEvidence, PublicTransaction, Simulation,
+    AccountId, Actor, Authority, FeeDeclaration, PublicAccountEvidence, PublicTransaction,
+    Simulation,
     privacy_preserving_transaction::circuit::ProgramCatalog,
     program::DEFAULT_PUBLIC_CYCLE_BUDGET,
     public_transaction::{Message, WitnessSet},
@@ -65,10 +66,14 @@ pub fn simulate_with(
         .chain([&payer])
         .map(|account| (*account, Nonce(0)))
         .collect();
-    let tx = unsigned_transaction(plan, nonces, None);
+    let tx = unsigned_transaction(plan, nonces, None)?;
     let mut admitted: BTreeSet<AccountId> = plan.signers.iter().copied().collect();
     admitted.insert(payer);
-    admitted.extend(plan.evidence.iter().map(PublicAccountEvidence::account_id));
+    admitted.extend(
+        plan.evidence
+            .iter()
+            .filter_map(PublicAccountEvidence::account_id),
+    );
     let mut states = HashMap::new();
     for actor in &plan.actors {
         if source.account_exists(actor.account_id) {
@@ -88,31 +93,47 @@ pub fn simulate_with(
     Ok(cycles)
 }
 
-/// `plan` as a public transaction message with `nonces` and `fee`, carrying its evidence.
+/// `plan` as a public transaction message with `nonces` and `fee`, carrying its evidence. Each
+/// declared actor carries the authority [`Plan::actors`] gives it: [`Authority::Signer`] only on
+/// the plan's own marks (ruling R13-9), never merely because its account signs (the fee payer's
+/// signature authorises the fee, not its actors).
+///
+/// # Errors
+/// [`SdkError::WouldRevert`] if a marked actor's account names no nonce: LEZ refuses such a
+/// transaction before execution ("A declared actor carries signer authority its account does
+/// not sign for"), which simulation does not check.
 pub(crate) fn message(
     plan: &Plan,
     nonces: BTreeMap<AccountId, Nonce>,
     fee: Option<FeeDeclaration>,
-) -> Message {
-    Message {
-        admission_evidence: plan.evidence.clone(),
-        ..Message::new_preserialized(
-            plan.root,
-            plan.message.clone(),
-            plan.actors.iter().copied(),
-            nonces,
-            fee,
-        )
+) -> Result<Message, SdkError> {
+    let actors = plan.actors();
+    let unsigned = actors.iter().find(|(actor, authority)| {
+        *authority == Authority::Signer && !nonces.contains_key(&actor.account_id)
+    });
+    if let Some((actor, _)) = unsigned {
+        return Err(SdkError::WouldRevert(format!(
+            "Invalid input: the declared actor {actor:?} carries signer authority its account \
+             does not sign for"
+        )));
     }
+    Ok(Message {
+        admission_evidence: plan.evidence.clone(),
+        ..Message::new_preserialized(plan.root, plan.message.clone(), actors, nonces, fee)
+    })
 }
 
-/// `plan` as a transaction without signatures (simulation does not verify witnesses).
+/// `plan` as a transaction with an empty witness set: simulation verifies no signature (LEZ's
+/// `simulate_public_transaction` checks neither witnesses nor nonces), so no zone is signed for.
 fn unsigned_transaction(
     plan: &Plan,
     nonces: BTreeMap<AccountId, Nonce>,
     fee: Option<FeeDeclaration>,
-) -> PublicTransaction {
-    let message = message(plan, nonces, fee);
-    let witness = WitnessSet::for_message(&message, &[]);
-    PublicTransaction::new(message, witness)
+) -> Result<PublicTransaction, SdkError> {
+    let message = message(plan, nonces, fee)?;
+    let witness = WitnessSet::sign(&message, &UNSIGNED_ZONE, &[]);
+    Ok(PublicTransaction::new(message, witness))
 }
+
+/// The zone an empty witness set is built for; with no signer it signs nothing.
+const UNSIGNED_ZONE: [u8; 32] = [0; 32];

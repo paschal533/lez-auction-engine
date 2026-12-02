@@ -16,11 +16,12 @@ use std::{
 
 use common::{HashType, transaction::LeeTransaction};
 use lee::{
-    Account, AccountId, FeeDeclaration, PrivateKey, PublicKey, PublicTransaction,
+    Account, AccountId, FeeDeclaration, PublicTransaction,
     privacy_preserving_transaction::circuit::{Dependency, ProgramCatalog, ProgramKind},
     public_transaction::WitnessSet,
+    signature::{PublicAccountSecret, Signer, public_account_id},
 };
-use lee_core::BlockId;
+use lee_core::{BlockId, account::Nonce, signing_key::KeyType};
 use sequencer_service_rpc::{FeeStateQuote, RpcClient as _, SequencerClient};
 use wallet::{WalletCore, program_facades::program_loader::ProgramLoader};
 
@@ -192,15 +193,18 @@ pub async fn send(
             wallet
                 .storage()
                 .key_chain()
-                .pub_account_signing_key(account)
+                .pub_account_secret(account)
                 .ok_or(SdkError::MissingKey(account))
         })
-        .collect::<Result<Vec<&PrivateKey>, _>>()?;
+        .collect::<Result<Vec<&PublicAccountSecret>, _>>()?;
     send_signed(client, wallet, plan, payer, &keys).await
 }
 
-/// [`send`] signed with `keys` instead of the wallet's: `keys` must hold the payer's key and
-/// every plan signer's (extra keys are ignored). The wallet is used only to load programs.
+/// [`send`] signed with `keys` (account secrets) instead of the wallet's: `keys` must hold the
+/// payer's key and every plan signer's (extra keys are ignored). The wallet loads programs,
+/// reports each signer's current key type and the zone the witnesses are signed for. The plan's
+/// own marks are declared (ruling R13-9); the payer signs, which authorises the fee, but none of
+/// its actors is marked for that.
 ///
 /// # Errors
 /// [`SdkError::WouldRevert`] / [`SdkError::GasAboveCap`] before anything is sent;
@@ -211,12 +215,12 @@ pub async fn send_signed(
     wallet: &Wallet,
     plan: &Plan,
     payer: AccountId,
-    keys: &[&PrivateKey],
+    keys: &[&PublicAccountSecret],
 ) -> Result<Sent, SdkError> {
     let accounts = signing_accounts(plan, payer);
-    let by_account: BTreeMap<AccountId, &PrivateKey> = keys
+    let by_account: BTreeMap<AccountId, &PublicAccountSecret> = keys
         .iter()
-        .map(|key| (AccountId::from(&PublicKey::new_from_private_key(key)), *key))
+        .map(|key| (public_account_id(key), *key))
         .collect();
     let keys = accounts
         .iter()
@@ -226,7 +230,7 @@ pub async fn send_signed(
                 .copied()
                 .ok_or(SdkError::MissingKey(*account))
         })
-        .collect::<Result<Vec<&PrivateKey>, _>>()?;
+        .collect::<Result<Vec<&PublicAccountSecret>, _>>()?;
     let cycles = simulate(client, wallet, plan, payer).await?;
     let gas_limit = fit_gas(cycles)?;
     let quote = client
@@ -237,17 +241,42 @@ pub async fn send_signed(
         .get_accounts_nonces(accounts.clone())
         .await
         .map_err(|err| SdkError::Rpc(format!("getAccountsNonces: {err}")))?;
-    let nonces: BTreeMap<_, _> = accounts.iter().copied().zip(nonces).collect();
+    if nonces.len() != accounts.len() {
+        return Err(SdkError::Rpc(format!(
+            "getAccountsNonces returned {} nonces for {} signers",
+            nonces.len(),
+            accounts.len()
+        )));
+    }
+    let mut signing = Vec::with_capacity(accounts.len());
+    for ((account, key), nonce) in accounts.iter().copied().zip(keys).zip(nonces) {
+        let current = wallet
+            .current_key_type(account)
+            .await
+            .map_err(|err| SdkError::Rpc(format!("key type of {account}: {err}")))?;
+        signing.push(Signing {
+            account,
+            key,
+            nonce,
+            current,
+        });
+    }
+    // The wallet reads the zone once (its config's pin, else the sequencer's `getZoneId`) and
+    // keeps it; a witness signed for another zone fails authentication.
+    let zone = wallet
+        .zone()
+        .await
+        .map_err(|err| SdkError::Rpc(format!("zone: {err}")))?;
     let fee = |max_fee| FeeDeclaration {
         payer,
         gas_limit,
         tip: 0,
         max_fee,
     };
-    let sized = signed(plan, &nonces, fee(0), &keys);
+    let sized = signed(plan, &signing, fee(0), &zone)?;
     let wire_bytes = wire_size(&sized)?;
     let max_fee = max_fee(gas_limit, wire_bytes, &quote);
-    let tx = signed(plan, &nonces, fee(max_fee), &keys);
+    let tx = signed(plan, &signing, fee(max_fee), &zone)?;
     let hash = client
         .send_transaction(LeeTransaction::Public(tx))
         .await
@@ -261,7 +290,8 @@ pub async fn send_signed(
 }
 
 /// Waits until the transaction `hash` is in a block (polling `getTransaction` every `poll`, at
-/// most `timeout`), then checks the block's `reverted` list. Returns the block id.
+/// most `timeout`), then reads its outcome from the block's receipts (`is_reverted`). Returns the
+/// block id.
 ///
 /// A reverted transaction is still included and charged (S8), so inclusion alone does not mean
 /// it applied.
@@ -327,15 +357,30 @@ fn signing_accounts(plan: &Plan, payer: AccountId) -> Vec<AccountId> {
         .collect()
 }
 
+/// One account a send signs for: its key, its nonce now and the type of its current key.
+struct Signing<'k> {
+    account: AccountId,
+    key: &'k PublicAccountSecret,
+    nonce: Nonce,
+    current: KeyType,
+}
+
+/// `plan` signed for `zone` by every one of `signing` at its nonce. Each signs with its current
+/// key and rotates to a Schnorr key, as the wallet's own transactions do.
 fn signed(
     plan: &Plan,
-    nonces: &BTreeMap<AccountId, lee_core::account::Nonce>,
+    signing: &[Signing<'_>],
     fee: FeeDeclaration,
-    keys: &[&PrivateKey],
-) -> PublicTransaction {
-    let message = message(plan, nonces.clone(), Some(fee));
-    let witness = WitnessSet::for_message(&message, keys);
-    PublicTransaction::new(message, witness)
+    zone: &[u8; 32],
+) -> Result<PublicTransaction, SdkError> {
+    let nonces = signing.iter().map(|s| (s.account, s.nonce)).collect();
+    let message = message(plan, nonces, Some(fee))?;
+    let signers: Vec<Signer> = signing
+        .iter()
+        .map(|s| Signer::new(s.key, s.nonce, s.current, KeyType::Schnorr))
+        .collect();
+    let witness = WitnessSet::sign(&message, zone, &signers);
+    Ok(PublicTransaction::new(message, witness))
 }
 
 /// The storage gas settlement bills: the borsh size of the whole `LeeTransaction`.

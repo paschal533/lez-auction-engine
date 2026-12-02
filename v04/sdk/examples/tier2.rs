@@ -1,4 +1,4 @@
-//! The Tier 2 risk features end to end on a live LEZ v0.4.0-rc1 sequencer, through the SDK (Plan 9
+//! The Tier 2 risk features end to end on a live LEZ v0.4.1 sequencer, through the SDK (Plan 9
 //! Task 12), with the time-compressed values of Plan 9 ruling R9-13 (its spacing raised from 10 s
 //! to 40 s, so the window is at most 8 spacings, the ring's capacity) and Plan 10 ruling R10-13
 //! (a 30 s grace after an outage of at least 30 s):
@@ -23,11 +23,18 @@
 //! 8. `SetPauseLevel 0`, then, at least 30 s after the outage began, a fresh price and
 //!    `ObserveFeed`, which opens the grace; `Liquidate` P3 inside it is refused with 6072
 //!    (`GracePeriod`): simulated, not sent.
-//! 9. `SetPauseLevel 3`: `ClaimLeftover` on P1 and `SettleEmpty` on P2 still run.
+//! 9. A fresh observed price, then, once the grace has ended, `SetCollateral` turns on the health
+//!    cap (slope 10_000, floor 500) and a chunk size of 400_000 debt (Plan 11). Three more samples
+//!    warm the ring, and P4 (collateral 599_000, debt 600_000: 16 bps under the host's ratio, so
+//!    the cap is its floor) is liquidated twice: 400_000 debt, then the remaining 200_000. The
+//!    first auction's last discount is the floor (`health_cap ok: 500`), the second auction has
+//!    nonce 1 (`chunks ok: nonces 0,1`), and P4 is left at `(0, 0)`.
+//! 10. `SetPauseLevel 3`: `ClaimLeftover` on P1 and `SettleEmpty` on P2 still run.
 //!
 //! Prints each transaction's hash, simulated cycles, `gas_limit` and fee, and `tier2 complete` on
 //! success; any failed check exits non-zero. Driven by `v04/scripts/e2e.sh` (stage `tier2`, after
-//! `system`), with the environment of `examples/slice.rs`. Its keys derive from `RUN_TAG` +
+//! `system`), with the environment of `examples/slice.rs` (including `SLACK_MS` and
+//! `CLOCK_GRANULARITY_MS`). Its keys derive from `RUN_TAG` +
 //! `/tier2`, so it never collides with the other stages' configs on the same sequencer.
 
 use std::time::{Duration, Instant};
@@ -37,8 +44,8 @@ use engine_core::{
     check::fail_text,
     state::{AuctionPhase, AuctionState, CollateralState},
 };
-use lee::AccountId;
-use mock_host_core::is_unsafe;
+use lee::{AccountId, Actor};
+use mock_host_core::{Position, is_unsafe};
 use oracle_core::OracleState;
 use risk_core::RiskError;
 use sdk::{
@@ -76,6 +83,14 @@ const PARTIAL: u128 = 100_000;
 /// grace, has the same size.
 const SMALL_COLLATERAL: u128 = 3;
 const SMALL_DEBT: u128 = 10_000;
+/// P4 (Plan 11): 16 bps under the host's ratio at the feed's price, so the health cap is its
+/// floor.
+const P4_COLLATERAL: u128 = 599_000;
+const P4_DEBT: u128 = 600_000;
+/// The health cap's floor, bps: the last discount of P4's first auction.
+const HEALTH_FLOOR_BPS: u16 = 500;
+/// The chunk size of step 9: P4's debt of 600_000 is liquidated as 400_000 and 200_000.
+const CHUNK_DEBT: u128 = 400_000;
 /// The bidder's stablecoin.
 const FUNDS: u128 = 1_000_000;
 /// How often a wait reads the head clock.
@@ -94,6 +109,17 @@ const fn risk_args() -> RiskArgs {
         grace_ms: GRACE_MS,
         grace_min_gap_ms: GRACE_MIN_GAP_MS,
         ..RiskArgs::legacy()
+    }
+}
+
+/// [`risk_args`] with the health cap on (slope 10_000, floor [`HEALTH_FLOOR_BPS`]) and chunks of
+/// [`CHUNK_DEBT`] (Plan 11).
+const fn health_chunk_risk_args() -> RiskArgs {
+    RiskArgs {
+        health_slope_bps: 10_000,
+        health_floor_bps: HEALTH_FLOOR_BPS,
+        max_liquidation_debt: CHUNK_DEBT,
+        ..risk_args()
     }
 }
 
@@ -139,6 +165,7 @@ async fn engine_up(live: &mut Live, s: &Setup, slack_ms: u64) -> Res<Deployment>
         ref_oracle: None,
         protocol_genesis: None,
         ext: risk_core::EngineExtArgs::legacy(),
+        clock_granularity_ms: live.clock_granularity_ms,
     };
     let init = sdk::plan_init(s.p.engine, admin.account, args)?;
     live.run("engine: Init", &init).await?;
@@ -146,7 +173,7 @@ async fn engine_up(live: &mut Live, s: &Setup, slack_ms: u64) -> Res<Deployment>
     let config = engine_core::actors::config_actor(s.p.engine, admin.account, SALT);
     let snapshot = live.snapshot(&[config.account_id]).await?;
     let d = Deployment::load(&snapshot, s.p.engine, config.account_id)?;
-    let now = live.now_ms().await?;
+    let now = live.claim_ms().await?;
     let set =
         sdk::plan_set_collateral_with(&d, s.collateral_def, collateral_args(), risk_args(), now)?;
     live.run("engine: SetCollateral (R9-13)", &set).await?;
@@ -155,7 +182,12 @@ async fn engine_up(live: &mut Live, s: &Setup, slack_ms: u64) -> Res<Deployment>
 }
 
 async fn auction(run: &Run, p: &Pos) -> Res<AuctionState> {
-    let actor = run.d.auction(p.position, 0);
+    auction_n(run, p, 0).await
+}
+
+/// `p`'s auction `nonce`.
+async fn auction_n(run: &Run, p: &Pos, nonce: u64) -> Res<AuctionState> {
+    let actor = run.d.auction(p.position, nonce);
     run.live.state(actor, "auction", AuctionState::decode).await
 }
 
@@ -172,11 +204,12 @@ async fn oracle_ts(run: &Run) -> Res<u64> {
     Ok(oracle.await?.timestamp_ms)
 }
 
-/// Waits until the head clock reaches `at_ms`; returns it.
+/// Waits until the time claim at the head (the head clock rounded down to the config's
+/// granularity, what the engine compares with) reaches `at_ms`; returns it.
 async fn wait_for_head(run: &Run, at_ms: u64, what: &str) -> Res<u64> {
     let started = Instant::now();
     loop {
-        let now = run.live.now_ms().await?;
+        let now = run.live.claim_ms().await?;
         if now >= at_ms {
             return Ok(now);
         }
@@ -222,18 +255,23 @@ async fn open_positions(run: &mut Run) -> Res<Positions> {
 
 /// The keeper's `Liquidate` of `p`'s auction 0 at the head clock.
 async fn liquidate_plan(run: &mut Run, p: &Pos) -> Res<Plan> {
-    let now_ms = run.live.now_ms().await?;
+    let now_ms = run.live.claim_ms().await?;
     liquidate_plan_at(run, p, now_ms)
 }
 
 /// The keeper's `Liquidate` of `p`'s auction 0 with the clock claim `now_ms`.
 fn liquidate_plan_at(run: &mut Run, p: &Pos, now_ms: u64) -> Res<Plan> {
+    liquidate_plan_nth(run, p, 0, now_ms)
+}
+
+/// The keeper's `Liquidate` of `p`'s auction `nonce` with the clock claim `now_ms`.
+fn liquidate_plan_nth(run: &mut Run, p: &Pos, nonce: u64, now_ms: u64) -> Res<Plan> {
     let keeper = run.live.signer("keeper");
     let args = LiquidateArgs {
         keeper: keeper.account,
         collateral_def: run.s.collateral_def,
         position: p.position,
-        nonce: 0,
+        nonce,
         now_ms,
     };
     let host_actors = run.s.seized_actors(p.owner.account);
@@ -277,7 +315,7 @@ async fn publish_observed(run: &mut Run, publish: &str, observe: &str) -> Res<u6
         .publish_with_confidence(&mut run.live, publish, PRICE_RAY, CONFIDENCE)
         .await?;
     let published = oracle_ts(run).await?;
-    let now = run.live.now_ms().await?;
+    let now = run.live.claim_ms().await?;
     let plan = sdk::plan_observe_feed(&run.d, run.s.collateral_def, now)?;
     run.live.run(observe, &plan).await?;
     Ok(published)
@@ -357,7 +395,7 @@ async fn liquidate_both(run: &mut Run, p1: &Pos, p2: &Pos) -> Res<()> {
 
 /// The admin sets the pause level, which must be stored.
 async fn set_level(run: &mut Run, level: u8) -> Res<()> {
-    let now = run.live.now_ms().await?;
+    let now = run.live.claim_ms().await?;
     let plan = sdk::plan_set_pause_level(&run.d, run.s.collateral_def, level, now)?;
     let label = format!("engine: SetPauseLevel {level}");
     run.live.run(&label, &plan).await?;
@@ -377,7 +415,7 @@ async fn bid(run: &mut Run, bidder: &Signer, p1: &Pos, max_debt_in: u128, label:
         nonce: 0,
         max_debt_in,
         min_collateral_out: 0,
-        now_ms: run.live.now_ms().await?,
+        now_ms: run.live.claim_ms().await?,
     };
     let plan = sdk::plan_bid(&run.d, &args)?;
     run.live.run(label, &plan).await
@@ -386,7 +424,7 @@ async fn bid(run: &mut Run, bidder: &Signer, p1: &Pos, max_debt_in: u128, label:
 /// Step 6: at level 1, a partial bid on P1 fills on the live feed.
 async fn level_1_partial(run: &mut Run, p1: &Pos, bidder: &Signer, newest: u64) -> Res<()> {
     set_level(run, 1).await?;
-    let now = run.live.now_ms().await?;
+    let now = run.live.claim_ms().await?;
     let stale_at = newest.checked_add(MAX_AGE_MS).ok_or("time overflows")?;
     if now.saturating_add(run.slack_ms) > stale_at {
         return Err(format!(
@@ -455,7 +493,7 @@ async fn grace_refused(run: &mut Run, p3: &Pos) -> Res<()> {
     )
     .await?;
     let ext = collateral(run).await?.ext;
-    let now = run.live.now_ms().await?;
+    let now = run.live.claim_ms().await?;
     println!(
         "grace: outage since {since}, feed back at {back}, grace until {}, head {now}",
         ext.grace_until_ms
@@ -475,7 +513,104 @@ async fn grace_refused(run: &mut Run, p3: &Pos) -> Res<()> {
     expect_refusal(run, label, &liq, RiskError::GracePeriod).await
 }
 
-/// Step 9: at level 3, P1's owner claims the leftover and P2 settles empty.
+/// `p`'s position state at the host.
+async fn position_state(run: &Run, p: &Pos) -> Res<Position> {
+    let actor = Actor::new(p.position, run.s.p.host);
+    run.live.state(actor, "position", Position::decode).await
+}
+
+/// Liquidates P4's auction `nonce` at the head clock.
+async fn liquidate_chunk(run: &mut Run, p4: &Pos, nonce: u64) -> Res<AuctionState> {
+    let now = run.live.claim_ms().await?;
+    let liq = liquidate_plan_nth(run, p4, nonce, now)?;
+    let label = format!("engine: Liquidate P4 (chunk {nonce})");
+    run.live.run(&label, &liq).await?;
+    auction_n(run, p4, nonce).await
+}
+
+/// Step 9: P4 opens, a fresh price is observed, and once the grace has ended `SetCollateral` turns
+/// on the health cap and chunks of [`CHUNK_DEBT`]. Three more samples warm the ring (the outage
+/// left it thin), then two `Liquidate`s take P4 in two chunks.
+async fn health_cap_and_chunks(run: &mut Run) -> Res<()> {
+    let p4 = open_unsafe(run, "owner-chunks", P4_COLLATERAL, P4_DEBT).await?;
+    let fresh = publish_observed(
+        run,
+        "oracle: price (before the health cap)",
+        "engine: ObserveFeed (before the health cap)",
+    )
+    .await?;
+    let until = collateral(run).await?.ext.grace_until_ms;
+    let now = wait_for_head(run, until, "the end of the grace").await?;
+    println!("health cap: grace until {until}, head {now}");
+
+    let at = run.live.claim_ms().await?;
+    let set = sdk::plan_set_collateral_with(
+        &run.d,
+        run.s.collateral_def,
+        collateral_args(),
+        health_chunk_risk_args(),
+        at,
+    )?;
+    run.live
+        .run("engine: SetCollateral (health cap, chunks)", &set)
+        .await?;
+    let stored = collateral(run).await?.ext.risk;
+    if stored.health_slope_bps != 10_000
+        || stored.health_floor_bps != HEALTH_FLOOR_BPS
+        || stored.max_liquidation_debt != CHUNK_DEBT
+    {
+        return Err("SetCollateral did not store the health cap and the chunk size".into());
+    }
+    warm_twap(run, fresh).await?;
+
+    let first = liquidate_chunk(run, &p4, 0).await?;
+    let last = first
+        .schedule
+        .last()
+        .map(|point| point.discount_bps)
+        .ok_or("the first auction has no schedule")?;
+    println!(
+        "P4 chunk 0: debt {}, last discount {last} bps",
+        first.debt_principal
+    );
+    if last != HEALTH_FLOOR_BPS || first.debt_principal != CHUNK_DEBT {
+        return Err(format!(
+            "chunk 0: expected debt {CHUNK_DEBT} capped at {HEALTH_FLOOR_BPS} bps, got debt {} at {last} bps",
+            first.debt_principal
+        )
+        .into());
+    }
+    println!("health_cap ok: {last}");
+
+    let second = liquidate_chunk(run, &p4, 1).await?;
+    let end = position_state(run, &p4).await?;
+    println!(
+        "P4 chunk 1: debt {}; position ({}, {})",
+        second.debt_principal, end.collateral, end.normalized_debt
+    );
+    if (end.collateral, end.normalized_debt) != (0, 0) {
+        return Err(format!(
+            "P4 is not at (0, 0) after the second chunk: ({}, {})",
+            end.collateral, end.normalized_debt
+        )
+        .into());
+    }
+    let debts = first.debt_principal.checked_add(second.debt_principal);
+    if debts != Some(P4_DEBT) {
+        return Err(format!("the two chunks' debts {debts:?} are not P4's {P4_DEBT}").into());
+    }
+    if (first.nonce, second.nonce) != (0, 1) {
+        return Err(format!(
+            "the chunks' auction nonces are ({}, {}), not (0, 1)",
+            first.nonce, second.nonce
+        )
+        .into());
+    }
+    println!("chunks ok: nonces {},{}", first.nonce, second.nonce);
+    Ok(())
+}
+
+/// Step 10: at level 3, P1's owner claims the leftover and P2 settles empty.
 async fn level_3_settles(run: &mut Run, p1: &Pos, p2: &Pos) -> Res<()> {
     set_level(run, 3).await?;
     let cdef = run.s.collateral_def;
@@ -503,7 +638,7 @@ async fn level_3_settles(run: &mut Run, p1: &Pos, p2: &Pos) -> Res<()> {
     Ok(())
 }
 
-/// Steps 2 to 9.
+/// Steps 2 to 10.
 async fn scenario(run: &mut Run) -> Res<()> {
     let Positions { p1, p2, p3, bidder } = open_positions(run).await?;
     let fresh = warm_up_refused(run, &p1).await?;
@@ -512,6 +647,7 @@ async fn scenario(run: &mut Run) -> Res<()> {
     level_1_partial(run, &p1, &bidder, newest).await?;
     fallback_final(run, &p1, &bidder, newest).await?;
     grace_refused(run, &p3).await?;
+    health_cap_and_chunks(run).await?;
     level_3_settles(run, &p1, &p2).await
 }
 
@@ -519,15 +655,30 @@ async fn scenario(run: &mut Run) -> Res<()> {
 async fn main() -> Res<()> {
     let bands = collateral_args();
     risk_args()
-        .validate(MAX_AGE_MS, bands.band_lo_bps, bands.band_hi_bps)
+        .validate(
+            MAX_AGE_MS,
+            bands.band_lo_bps,
+            bands.band_hi_bps,
+            bands.debt_floor,
+        )
         .map_err(|err| format!("R9-3 refuses the stage's RiskArgs at {}", err.field))?;
+    health_chunk_risk_args()
+        .validate(
+            MAX_AGE_MS,
+            bands.band_lo_bps,
+            bands.band_hi_bps,
+            bands.debt_floor,
+        )
+        .map_err(|err| format!("the health and chunk RiskArgs fail at {}", err.field))?;
     let programs = Programs::from_env()?;
     let slack_ms = sdk::session::slack_ms_from_env()?;
     let run_tag = std::env::var("RUN_TAG").unwrap_or_else(|_| "e2e".into());
-    let mut live = Live::connect(format!("{run_tag}/tier2"))?;
+    let granularity_ms = sdk::session::clock_granularity_ms_from_env()?;
+    let mut live = Live::connect(format!("{run_tag}/tier2"), granularity_ms)?;
     let wallet = Wallet::from_env_with_client(live.client.clone())?;
     println!(
-        "payer {} balance {}, head clock {} ms, slack {slack_ms} ms",
+        "payer {} balance {}, head clock {} ms, slack {slack_ms} ms, clock granularity \
+         {granularity_ms} ms",
         live.payer,
         live.client.get_account_balance(live.payer).await?,
         live.now_ms().await?

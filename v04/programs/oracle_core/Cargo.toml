@@ -9,5 +9,5 @@ workspace = true
 
 # Declared directly (no `host` feature) so the riscv guest can depend on this crate by path.
 [dependencies]
-lee_core = { git = "https://github.com/logos-blockchain/logos-execution-zone.git", tag = "v0.4.0-rc1" }
+lee_core = { git = "https://github.com/logos-blockchain/logos-execution-zone.git", tag = "v0.4.1" }
 borsh = { version = "1.5.7", features = ["derive"] }

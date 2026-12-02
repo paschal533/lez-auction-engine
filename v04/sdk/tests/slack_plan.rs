@@ -24,7 +24,8 @@ fn plan_set_slack_declares_proxy_config_and_collateral() {
     let w = World::new();
     let d = Deployment::load(&InProcess(&w.chain), w.engine, w.config.account_id)
         .expect("config loads");
-    let plan = plan_set_slack(&InProcess(&w.chain), &d, w.admin, 30_000).expect("set-slack plan");
+    let plan =
+        plan_set_slack(&InProcess(&w.chain), &d, w.admin, 30_000, 1).expect("set-slack plan");
     let proxy = Actor::new(w.admin, w.engine);
     assert_eq!(plan.root, proxy);
     assert_eq!(plan.actors, vec![proxy, w.config, w.collateral]);
@@ -32,7 +33,7 @@ fn plan_set_slack_declares_proxy_config_and_collateral() {
     assert!(plan.evidence.is_empty());
     assert_eq!(
         plan.message,
-        borsh::to_vec(&w.set_slack_msg(30_000)).expect("encodes")
+        borsh::to_vec(&w.set_slack_msg(30_000, 1)).expect("encodes")
     );
     let decoded: EngineMsg = borsh::from_slice(&plan.message).expect("an engine message");
     assert!(matches!(
@@ -51,6 +52,6 @@ fn plan_set_slack_without_collateral_declares_proxy_and_config() {
     w.send_engine(w.admin, &[&key], &init).expect("init");
     let d = Deployment::load(&InProcess(&w.chain), w.engine, w.config.account_id)
         .expect("config loads");
-    let plan = plan_set_slack(&InProcess(&w.chain), &d, w.admin, 30_000).expect("plan");
+    let plan = plan_set_slack(&InProcess(&w.chain), &d, w.admin, 30_000, 1).expect("plan");
     assert_eq!(plan.actors, vec![Actor::new(w.admin, w.engine), w.config]);
 }

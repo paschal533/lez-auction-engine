@@ -8,13 +8,14 @@ use std::collections::BTreeSet;
 
 use auction_engine_params::args::{DEBT_RELIST_DELAY_MS, EngineParamsArgs};
 use engine_core::{msg::EngineMsg, system_state::SystemPhase};
+use harness::Key;
 use harness::{
     Chain, World,
     bidding::Bidder,
     system::{TAKER, TAKER_GENESIS},
-    world::{RAY, SALT, SLACK_MS},
+    world::{CLOCK_GRANULARITY_MS, RAY, SALT, SLACK_MS},
 };
-use lee::{AccountId, Actor, PrivateKey, PublicAccountEvidence, PublicKey};
+use lee::{AccountId, Actor, PublicAccountEvidence};
 use sdk::{
     BidArgs, Deployment, InitArgs, LiquidateArgs, MAX_GAS_EXEC, Plan, SdkError,
     SetEngineParamsArgs, StateSource, TakeArgs, buffer_evidence, fit_gas, plan_bid,
@@ -60,7 +61,7 @@ fn deployment(w: &World) -> Deployment {
 /// actor the run changed is declared. (LEZ itself only lets declared actors change, so the
 /// subset check guards that contract; what pins the plan to the harness is the set equality with
 /// World's own actor lists asserted before each `run`, plus the plan simulating and applying.)
-fn run(w: &mut World, label: &str, plan: &Plan, keys: &[&PrivateKey]) {
+fn run(w: &mut World, label: &str, plan: &Plan, keys: &[&Key]) {
     let cycles = simulate(w, plan).unwrap_or_else(|err| panic!("{label} simulates: {err}"));
     assert!(cycles > 0, "{label}: no cycles");
     fit_gas(cycles).unwrap_or_else(|err| panic!("{label} fits the gas cap: {err}"));
@@ -122,6 +123,7 @@ fn plans_declare_every_touched_actor() {
             ref_oracle: None,
             protocol_genesis: None,
             ext: risk_core::EngineExtArgs::legacy(),
+            clock_granularity_ms: CLOCK_GRANULARITY_MS,
         },
     )
     .expect("init plan");
@@ -327,14 +329,14 @@ fn system_world(params: EngineParamsArgs) -> World {
 /// in turn must fail as `UndeclaredActor` naming that actor's account, so every declared actor is
 /// one the run reads or writes; then applies it signed by `keys` and checks every actor it
 /// changed is declared. Together: the declared actors are exactly the touched ones.
-fn run_exact(w: &mut World, label: &str, plan: &Plan, keys: &[&PrivateKey]) {
+fn run_exact(w: &mut World, label: &str, plan: &Plan, keys: &[&Key]) {
     run_may(w, label, plan, keys, &[]);
 }
 
 /// [`run_exact`] for a path whose plan also declares the may-touch actors `may` (ruling R-8b:
 /// actors the run reaches only if another party moves state first). Each must be declared; they
 /// are exempt from the leave-one-out, every other declared actor stays exact.
-fn run_may(w: &mut World, label: &str, plan: &Plan, keys: &[&PrivateKey], may: &[Actor]) {
+fn run_may(w: &mut World, label: &str, plan: &Plan, keys: &[&Key], may: &[Actor]) {
     for actor in may {
         assert!(
             plan.actors.contains(actor),
@@ -760,7 +762,7 @@ fn unfunded_reference_oracle_is_admitted_and_prices_at_the_admin_price() {
     }
     plan_settle_debt(&src, &bare, u128::MAX).expect("settle_debt reads no oracle");
 
-    let key = PublicAccountEvidence::Key(PublicKey::new_from_private_key(&oracle_key));
+    let key = oracle_key.evidence();
     let d = bare.with_ref_oracle_evidence(key.clone());
     let check = plan_check_solvency(&src, &d, T).expect("check plan");
     let start = plan_start_surplus(&src, &d, 0, T).expect("start plan");

@@ -1,8 +1,9 @@
-# The LEZ v0.4.0-rc1 port (Plan 5), a workspace separate from the v0.2.4 root one.
+# The LEZ v0.4 port (Plan 5; on v0.4.1 since Plan 13), a workspace separate from the v0.2.4 root one.
 [workspace]
 resolver = "3"
 members = [
     "engine_core",
+    "params",
     "risk_core",
     "programs/methods",
     "programs/mock_host_core",
@@ -19,32 +20,35 @@ edition = "2024"
 license = "MIT OR Apache-2.0"
 
 [workspace.dependencies]
-lee = { git = "https://github.com/logos-blockchain/logos-execution-zone.git", tag = "v0.4.0-rc1", features = ["test-utils"] }
-lee_core = { git = "https://github.com/logos-blockchain/logos-execution-zone.git", tag = "v0.4.0-rc1", features = ["host"] }
-clock_core = { git = "https://github.com/logos-blockchain/logos-execution-zone.git", tag = "v0.4.0-rc1" }
+lee = { git = "https://github.com/logos-blockchain/logos-execution-zone.git", tag = "v0.4.1", features = ["test-utils"] }
+lee_core = { git = "https://github.com/logos-blockchain/logos-execution-zone.git", tag = "v0.4.1", features = ["host"] }
+clock_core = { git = "https://github.com/logos-blockchain/logos-execution-zone.git", tag = "v0.4.1" }
 # `artifacts` embeds LEZ's prebuilt system program ELFs (artifacts/lez/programs/*.bin at the tag).
-lez_programs = { git = "https://github.com/logos-blockchain/logos-execution-zone.git", tag = "v0.4.0-rc1", package = "programs", default-features = false, features = ["artifacts"] }
+lez_programs = { git = "https://github.com/logos-blockchain/logos-execution-zone.git", tag = "v0.4.1", package = "programs", default-features = false, features = ["artifacts"] }
 methods = { path = "programs/methods" }
 engine_core = { path = "engine_core" }
 risk_core = { path = "risk_core" }
-auction_engine_params = { path = "../crates/auction_engine_params", features = ["borsh"] }
+# The v04 twin of the frozen crates/auction_engine_params (ruling R13-11).
+auction_engine_params = { path = "params", features = ["borsh"] }
 mock_host_core = { path = "programs/mock_host_core" }
 oracle_core = { path = "programs/oracle_core" }
 token_core = { path = "programs/token_core" }
 harness = { path = "harness" }
 sdk = { path = "sdk" }
 # The sequencer client side, for the SDK's live half.
-common = { git = "https://github.com/logos-blockchain/logos-execution-zone.git", tag = "v0.4.0-rc1" }
-sequencer_service_rpc = { git = "https://github.com/logos-blockchain/logos-execution-zone.git", tag = "v0.4.0-rc1", features = ["client"] }
-wallet = { git = "https://github.com/logos-blockchain/logos-execution-zone.git", tag = "v0.4.0-rc1" }
+common = { git = "https://github.com/logos-blockchain/logos-execution-zone.git", tag = "v0.4.1" }
+sequencer_service_rpc = { git = "https://github.com/logos-blockchain/logos-execution-zone.git", tag = "v0.4.1", features = ["client"] }
+wallet = { git = "https://github.com/logos-blockchain/logos-execution-zone.git", tag = "v0.4.1" }
 borsh = { version = "1.5.7", features = ["derive"] }
 tokio = "1.54.1"
 sha2 = "0.10.8"
-risc0-build = "=3.0.5"
+risc0-build = "=3.0.7"
 
-# LEZ v0.4.0-rc1 patches keccak the same way; keeps our resolution identical to the tag's.
+# LEZ v0.4.1's root manifest's patches, verbatim; keeps our resolution identical to the tag's.
 [patch.crates-io]
 keccak = { git = "https://github.com/logos-blockchain/sponges", rev = "3a56e99771beedf04946eab21a4a62adc2951377" }
+curve25519-dalek = { git = "https://github.com/risc0/curve25519-dalek", rev = "385adda1fa3b66d9aaa8b8fcc99ddc324d33ba32" }
+crypto-bigint = { git = "https://github.com/risc0/RustCrypto-crypto-bigint", rev = "3ab63a6f1048833f7047d5a50532e4a4cc789384" }
 
 # Same lint policy as the root workspace.
 [workspace.lints.rust]

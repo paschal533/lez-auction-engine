@@ -88,6 +88,7 @@ fn reward_at(coll: &CollateralState, config: &ConfigState, w: &World, price_ray:
         global_cap: config.global_cap,
         global_reserved: config.global_reserved,
         collateral: coll.clone(),
+        min_cr_ray: harness::world::MIN_CR_RAY,
     };
     let id = AuctionIdentity {
         config: w.config.account_id,

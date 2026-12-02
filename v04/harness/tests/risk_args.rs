@@ -51,3 +51,21 @@ fn set_collateral_writes_the_risk_args() {
     assert_eq!(ext.pause_level, 0);
     assert_eq!(ext.ring, TwapRing::default());
 }
+
+#[test]
+fn set_collateral_refuses_a_chunk_below_the_debt_floor() {
+    let mut w = World::new();
+    let before = w.collateral_state();
+    let args = CollateralArgs::defaults_for_tests();
+    let below = RiskArgs {
+        max_liquidation_debt: args.debt_floor.saturating_sub(1),
+        ..RiskArgs::legacy()
+    };
+    let set = w.set_collateral_msg_with(args, below);
+    let key = w.admin_key.clone();
+    expect_revert(
+        w.send_engine(w.admin, &[&key], &set),
+        &fail_text(EngineError::InvalidConfig),
+    );
+    assert_eq!(w.collateral_state(), before);
+}

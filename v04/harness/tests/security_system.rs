@@ -23,6 +23,7 @@ use engine_core::{
     msg::{EngineMsg, ProtocolGenesis},
     state::AccountingState,
 };
+use harness::Key;
 use harness::{
     World, expect_revert,
     impostor::{encode, script},
@@ -30,7 +31,7 @@ use harness::{
     system::{TAKER, TAKER_GENESIS},
     world::{Forward, SALT},
 };
-use lee::{AccountId, Actor, PrivateKey};
+use lee::{AccountId, Actor};
 use lee_core::program::StateReply;
 use token_core::{DebitAction, Definition, TokenMsg};
 
@@ -316,7 +317,7 @@ fn victim_with_debt_auction() -> World {
 /// The attacker's own config `K'` of the engine, with its own protocol token (genesis to the
 /// attacker) and an impostor host, books its own `ROGUE_DEBT` shortfall: a scripted 3 / 7_000
 /// position liquidated into `K'`'s auction and settled empty. Returns the attacker's key and `K'`.
-fn rogue_with_shortfall(w: &mut World) -> (PrivateKey, AccountId, Actor) {
+fn rogue_with_shortfall(w: &mut World) -> (Key, AccountId, Actor) {
     let (key, attacker) = w.chain.key("attacker");
     w.chain.fund(attacker, 1);
     let (e, def) = (w.engine, w.collateral_def);
@@ -382,7 +383,7 @@ fn rogue_config_conversations_land_only_on_its_own_actors() {
     w.donate_stable(rogue_buffer, ROGUE_DEBT + ROGUE_SURPLUS);
     let supply = stable_supply(&w);
 
-    let run = |w: &mut World, msg: EngineMsg, signers: &[&PrivateKey]| {
+    let run = |w: &mut World, msg: EngineMsg, signers: &[&Key]| {
         let mut actors = w.system_actors(&msg);
         let extra: Vec<Actor> = victim
             .iter()

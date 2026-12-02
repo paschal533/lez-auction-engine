@@ -21,6 +21,9 @@ pub enum RiskError {
     PriceFeedPinned,
     /// The last good TWAP is older than the D4 window allows (6077).
     LastGoodTwapTooOld,
+    /// The caller's time claim does not hold against the clock's rounded reading, or the clock's
+    /// reply is not a timestamp (6078, ADR-083).
+    ClockClaim,
 }
 
 impl RiskError {
@@ -36,6 +39,7 @@ impl RiskError {
             Self::BidsPaused => 75,
             Self::PriceFeedPinned => 76,
             Self::LastGoodTwapTooOld => 77,
+            Self::ClockClaim => 78,
         }
     }
 }
@@ -62,10 +66,11 @@ mod tests {
             BidsPaused,
             PriceFeedPinned,
             LastGoodTwapTooOld,
+            ClockClaim,
         ]
         .iter()
         .map(RiskError::code)
         .collect();
-        assert_eq!(codes, [70, 71, 72, 73, 74, 75, 76, 77]);
+        assert_eq!(codes, [70, 71, 72, 73, 74, 75, 76, 77, 78]);
     }
 }

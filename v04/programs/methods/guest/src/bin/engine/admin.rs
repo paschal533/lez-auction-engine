@@ -13,8 +13,9 @@
 //! - `SetEngineParams` at `K` writes the validated parameters, then asks its recorded collateral
 //!   actor for `AssertCapAtMost` and, if a locked field changes, the accounting for
 //!   `AssertSystemIdle`; both accept only their config and send nothing.
-//! - `SetSlack` at `K` writes a bounded `slack_ms`, then relays it to its recorded collateral
-//!   actor as `SlackUpdate`, which accepts it only from its config (ADR-064).
+//! - `SetSlack` at `K` writes a bounded `slack_ms` and `clock_granularity_ms` (ruling R13-2),
+//!   then relays them to its recorded collateral actor as `SlackUpdate`, which accepts it only
+//!   from its config (ADR-064).
 
 use auction_engine_params::{
     EngineError,
@@ -26,7 +27,7 @@ use engine_core::{
         protocol_def, protocol_def_seed,
     },
     assertions,
-    check::{expect_from, fail, slack_in_range},
+    check::{clock_in_range, expect_from, fail},
     ext::{CollateralExt, ConfigExt, validate_engine_ext, validate_risk},
     msg::{EngineMsg, ProbeKind, ProtocolGenesis},
     state::{
@@ -90,6 +91,7 @@ pub fn on_init(input: &ReceiveInput, message: &EngineMsg) -> Response {
         ref_oracle,
         protocol_genesis,
         ext,
+        clock_granularity_ms,
     } = message
     else {
         panic!("engine: BadMessage")
@@ -108,6 +110,7 @@ pub fn on_init(input: &ReceiveInput, message: &EngineMsg) -> Response {
         ref_oracle: *ref_oracle,
         protocol_genesis: *protocol_genesis,
         ext: **ext,
+        clock_granularity_ms: *clock_granularity_ms,
     };
     init_config(input, &config)
 }
@@ -125,6 +128,7 @@ struct InitConfig<'a> {
     ref_oracle: Option<Actor>,
     protocol_genesis: Option<ProtocolGenesis>,
     ext: EngineExtArgs,
+    clock_granularity_ms: u64,
 }
 
 /// The reference-oracle slot (v0.2.4 `optional_slot` / `check_distinct_slots`): an actor iff
@@ -167,15 +171,16 @@ fn protocol_token(engine: AccountId, k: AccountId, enabled: bool) -> Option<Acco
 }
 
 /// Creates the config (v0.2.4 checks and codes) with its oracle and host reads pending, and sends
-/// nothing: the seed it was granted stays with this message (ruling R-8b). `InitReads` follows.
+/// nothing (ruling R-8b's shape, kept by R13-7: on LEZ v0.4.1 the seed's grant would not reach
+/// a later message anyway, since nothing is inherited). `InitReads` follows.
 fn init_config(input: &ReceiveInput, c: &InitConfig<'_>) -> Response {
     // Uninitialised = empty state; without the proxy's seed grant the PDA is not ours to create.
-    if !input.pre_state.as_ref().is_empty() || !input.is_authorized {
+    if !input.pre_state.as_ref().is_empty() || !input.is_authorized() {
         fail(EngineError::WrongAccount("config"));
     }
     let system = c.params.validate().unwrap_or_else(|err| fail(err));
     validate_engine_ext(&c.ext).unwrap_or_else(|err| fail(err));
-    slack_in_range(c.slack_ms).unwrap_or_else(|err| fail(err));
+    clock_in_range(c.slack_ms, c.clock_granularity_ms).unwrap_or_else(|err| fail(err));
     nonzero_actor(c.host);
     nonzero(c.token);
     nonzero(c.stable_def);
@@ -217,6 +222,8 @@ fn init_config(input: &ReceiveInput, c: &InitConfig<'_>) -> Response {
         collateral_def: None,
         pending_host_read: true,
         ext: ConfigExt::new(c.ext),
+        clock_granularity_ms: c.clock_granularity_ms,
+        pending_clock: None,
     };
     Response::set_state(state.encode())
 }
@@ -268,7 +275,7 @@ pub fn on_init_reads(input: &ReceiveInput) -> Response {
 /// At `accounting_actor(E, K)`, relayed by `K` with the ACCT seed: creates the accounting and
 /// sends nothing.
 fn init_accounting(input: &ReceiveInput) -> Response {
-    if !input.pre_state.as_ref().is_empty() || !input.is_authorized {
+    if !input.pre_state.as_ref().is_empty() || !input.is_authorized() {
         fail(EngineError::WrongAccount("accounting"));
     }
     Response::set_state(AccountingState::new().encode())
@@ -309,12 +316,17 @@ pub fn on_set_engine_params(input: &ReceiveInput, message: &EngineMsg) -> Respon
     }
 }
 
-/// `SetSlack` at the config, forwarded by the admin's proxy: admin, bounds, write. Slack is not a
-/// locked field, so there is no cap check and no `AssertSystemIdle` (ADR-064). With a recorded
-/// collateral type it also relays `SlackUpdate` to the collateral actor, which keeps its own copy
-/// of the slack in step.
+/// `SetSlack` at the config, forwarded by the admin's proxy: admin, bounds (`clock_in_range`),
+/// write. Slack is not a locked field, so there is no cap check and no `AssertSystemIdle`
+/// (ADR-064). With a recorded collateral type it also relays `SlackUpdate` to the collateral
+/// actor, which keeps its own copy of the slack and the clock's read step in step.
 pub fn on_set_slack(input: &ReceiveInput, message: &EngineMsg) -> Response {
-    let EngineMsg::SetSlack { salt, slack_ms } = message else {
+    let EngineMsg::SetSlack {
+        salt,
+        slack_ms,
+        clock_granularity_ms,
+    } = message
+    else {
         panic!("engine: BadMessage")
     };
     let admin = expect_admin_proxy(input, *salt);
@@ -323,9 +335,10 @@ pub fn on_set_slack(input: &ReceiveInput, message: &EngineMsg) -> Response {
     if config.admin != admin {
         fail(EngineError::NotAdmin);
     }
-    slack_in_range(*slack_ms).unwrap_or_else(|err| fail(err));
+    clock_in_range(*slack_ms, *clock_granularity_ms).unwrap_or_else(|err| fail(err));
     let next = ConfigState {
         slack_ms: *slack_ms,
+        clock_granularity_ms: *clock_granularity_ms,
         ..config
     };
     let response = Response::set_state(next.encode());
@@ -336,19 +349,21 @@ pub fn on_set_slack(input: &ReceiveInput, message: &EngineMsg) -> Response {
             def,
             &EngineMsg::SlackUpdate {
                 slack_ms: *slack_ms,
+                clock_granularity_ms: *clock_granularity_ms,
             },
         ),
         None => response,
     }
 }
 
-/// `SlackUpdate` at a collateral actor, from exactly its config: writes `ctx.slack_ms`, sends
-/// nothing.
-pub fn on_slack_update(input: &ReceiveInput, slack_ms: u64) -> Response {
+/// `SlackUpdate` at a collateral actor, from exactly its config: writes `ctx.slack_ms` and
+/// `ctx.clock_granularity_ms`, sends nothing.
+pub fn on_slack_update(input: &ReceiveInput, slack_ms: u64, clock_granularity_ms: u64) -> Response {
     let coll = assertions::slack_update(input).unwrap_or_else(|err| fail(err));
     let next = CollateralState {
         ctx: ObserveCtx {
             slack_ms,
+            clock_granularity_ms,
             ..coll.ctx
         },
         ..coll
@@ -480,6 +495,7 @@ pub fn on_set_collateral(
             oracle: config.oracle,
             clock: config.clock,
             slack_ms: config.slack_ms,
+            clock_granularity_ms: config.clock_granularity_ms,
         },
         risk: Box::new(*risk),
     };
@@ -513,7 +529,7 @@ pub fn on_configure(
 ) -> Response {
     let config = engine_sender(input, EngineError::NotAdmin);
     if input.receiver != collateral_actor(engine(input), config, collateral_def)
-        || !input.is_authorized
+        || !input.is_authorized()
     {
         fail(EngineError::WrongAccount("coll_config"));
     }
@@ -599,6 +615,9 @@ fn fresh_collateral(
             feed_max_raw: u128::MAX,
             grace_ms: 0,
             grace_min_gap_ms: 0,
+            health_slope_bps: 0,
+            health_floor_bps: 0,
+            max_liquidation_debt: 0,
         }),
     }
 }

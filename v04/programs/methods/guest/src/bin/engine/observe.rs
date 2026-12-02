@@ -5,9 +5,13 @@
 //! 1. `start` stores a [`PendingObserve`] and sends `ReadState` to the host params actor
 //!    (redemption price; its oracle must be ours, ADR-028, and its collateral definition the
 //!    type's, ruling R-F2), `ReadState` to the oracle,
-//!    `AssertTimestamp { now, now + slack }` to the clock, and `Proceed` to itself.
-//! 2. `on_reply` takes each reading only from exactly the actor asked, once.
-//! 3. `proceed` (run after every earlier subtree) needs both readings, runs `feed::observe`,
+//!    `ReadTimestamp { granularity }` to the clock (ADR-083), and `Proceed` to itself; for a
+//!    `Bid`, `Proceed` and then `BidCtx` carry the bidder's grants (ADR-084, `grants::lend`).
+//! 2. `on_reply` takes each reading only from exactly the actor asked, once; the clock's reply
+//!    only from exactly `ctx.clock`, once, and only if the claim holds against it
+//!    (`check::clock_reply_holds`, 6078), which sets `clock_ok`.
+//! 3. `proceed` (run after every earlier subtree) needs both readings and `clock_ok` (6078
+//!    without it: a clock that never answered), runs `feed::observe`,
 //!    writes the pause clock, offers a valid reading to the TWAP ring (`feed::record`), clears
 //!    the scratch and runs the continuation: nothing more for `SetCollateral` and `ObserveFeed`;
 //!    for `Liquidate`, `gate::liquidation_price` (TWAP, deviation breaker), then `LiqCtx` to the
@@ -21,19 +25,23 @@ use auction_engine_params::EngineError;
 use borsh::BorshDeserialize;
 use engine_core::{
     actors::collateral_actor,
-    check::{expect_from, expect_root, fail},
+    check::{clock_reply_holds, expect_from, expect_root, fail},
     feed, gate,
     msg::{ClockMsg, EngineMsg},
     state::{BidRequestRec, CollateralState, ObserveThen, OracleReadingRec, PendingObserve},
 };
 use lee_core::{
     account::{AccountId, Actor},
-    program::{ReceiveInput, Response, StateReply},
+    program::{ReceiveInput, Response, StateReply, SyncMessage},
 };
 use mock_host_core::{HostMsg, Params};
 use oracle_core::{OracleMsg, OracleState};
+use risk_core::RiskError;
 
-use crate::admin::{engine, engine_sender};
+use crate::{
+    admin::{engine, engine_sender},
+    grants,
+};
 
 /// A keeper's `Liquidate`, as the proxy forwarded it.
 pub struct LiquidateRequest {
@@ -91,7 +99,7 @@ pub fn on_observe_feed(
 }
 
 /// Writes `coll` with a fresh pending observation at the clock claim `now_ms` and sends the two
-/// reads, the clock assertion and the `Proceed` sentinel, in that order.
+/// reads, the clock read and the `Proceed` sentinel, in that order.
 pub fn start(
     input: &ReceiveInput,
     coll: CollateralState,
@@ -102,31 +110,37 @@ pub fn start(
         fail(EngineError::WrongAccount("pending"));
     }
     let ctx = coll.ctx;
-    let at_most = now_ms
-        .checked_add(ctx.slack_ms)
-        .unwrap_or_else(|| fail(EngineError::Math));
+    // ADR-084: a bid's `Proceed` carries the bidder's grants on to `BidCtx` (the collateral actor
+    // does not know `T`; the auction narrows to `(bidder, T)`). The reads carry none.
+    let lent = match &then {
+        ObserveThen::Bid(request) => grants::lend(input, request.bidder),
+        ObserveThen::Record | ObserveThen::Liquidate { .. } => Vec::new(),
+    };
     let pending = PendingObserve {
         now_ms,
         redemption_ray: None,
         reading: None,
         then,
+        min_cr_ray: None,
+        clock_ok: false,
     };
     let next = CollateralState {
         pending: Some(pending),
         ..coll
     };
-    let assert = ClockMsg::AssertTimestamp {
-        at_least: now_ms,
-        at_most,
+    let read = ClockMsg::ReadTimestamp {
+        granularity: ctx.clock_granularity_ms,
     };
     Response::set_state(next.encode())
         .send_sync(ctx.host, &HostMsg::ReadState)
         .send_sync(ctx.oracle, &OracleMsg::ReadState)
-        .send_sync(ctx.clock, &assert)
-        .send_sync(input.receiver, &EngineMsg::Proceed)
+        .send_sync(ctx.clock, &read)
+        .send(SyncMessage::new(input.receiver, &EngineMsg::Proceed).with_grants(lent))
 }
 
-/// A reading for a pending observation, from exactly the host or the oracle, each once.
+/// A reading for a pending observation, from exactly the host, the oracle or the clock, each
+/// once. Anything else (a second reply included) is left to the message dispatch, which refuses
+/// it.
 pub fn on_reply(input: &ReceiveInput) -> Option<Response> {
     let coll = CollateralState::decode(input.pre_state.as_ref())?;
     let mut pending = coll.pending.clone()?;
@@ -143,6 +157,7 @@ pub fn on_reply(input: &ReceiveInput) -> Option<Response> {
             fail(EngineError::OracleMismatch);
         }
         pending.redemption_ray = Some(params.redemption_price_ray);
+        pending.min_cr_ray = Some(params.min_cr_ray);
     } else if from == coll.ctx.oracle && pending.reading.is_none() {
         let oracle = reply_state(input, OracleState::decode, EngineError::OracleMismatch);
         pending.reading = Some(OracleReadingRec {
@@ -150,6 +165,16 @@ pub fn on_reply(input: &ReceiveInput) -> Option<Response> {
             confidence_raw: oracle.confidence,
             timestamp_ms: oracle.timestamp_ms,
         });
+    } else if from == coll.ctx.clock && !pending.clock_ok {
+        let ctx = coll.ctx;
+        clock_reply_holds(
+            &input.message,
+            pending.now_ms,
+            ctx.slack_ms,
+            ctx.clock_granularity_ms,
+        )
+        .unwrap_or_else(|err| fail(err));
+        pending.clock_ok = true;
     } else {
         return None;
     }
@@ -176,10 +201,19 @@ pub fn proceed(input: &ReceiveInput, coll: CollateralState) -> Response {
     let r_ray = pending
         .redemption_ray
         .unwrap_or_else(|| fail(EngineError::HostMismatch));
+    // The host's reply sets both fields together; a missing ratio is the same refusal. Every
+    // `ObserveThen` branch needs it (bids and records too), so it is read here for all of them.
+    let min_cr_ray = pending
+        .min_cr_ray
+        .unwrap_or_else(|| fail(EngineError::HostMismatch));
     let reading = pending
         .reading
         .unwrap_or_else(|| fail(EngineError::OracleMismatch))
         .to_core();
+    // Ruling R13-4: no observation completes on a claim the clock did not answer.
+    if !pending.clock_ok {
+        fail(RiskError::ClockClaim);
+    }
     let now_ms = pending.now_ms;
     let obs = feed::observe(&coll, &reading, r_ray, now_ms, coll.ctx.slack_ms)
         .unwrap_or_else(|err| fail(err));
@@ -191,6 +225,7 @@ pub fn proceed(input: &ReceiveInput, coll: CollateralState) -> Response {
         observed: feed::record(&cleared, &reading, &obs, now_ms),
         obs,
         r_ray,
+        min_cr_ray,
         now_ms,
     };
     let response = Response::set_state(seen.observed.encode());
@@ -206,16 +241,18 @@ pub fn proceed(input: &ReceiveInput, coll: CollateralState) -> Response {
 }
 
 /// What `proceed` observed: the state it writes (pause clock and ring updated, scratch cleared),
-/// the observation, the redemption price and the clock claim.
+/// the observation, the redemption price, the host's minimum ratio and the clock claim.
 struct Seen {
     observed: CollateralState,
     obs: feed::Observed,
     r_ray: u128,
+    min_cr_ray: u128,
     now_ms: u64,
 }
 
 /// `Bid`'s continuation: the bid price (`gate::bid_pricing`: live, or the D4 fallback on an
-/// invalid feed), then `BidCtx` to the auction with the whole pricing.
+/// invalid feed), then `BidCtx` to the auction with the whole pricing, carrying the bidder's
+/// grants this `Proceed` holds (ADR-084).
 fn bid_then(
     input: &ReceiveInput,
     response: Response,
@@ -226,7 +263,10 @@ fn bid_then(
         .unwrap_or_else(|err| fail(err));
     let (probe, auction, ctx) =
         crate::bid::bid_ctx(input, &seen.observed, (&pricing, seen.now_ms), request);
-    response.send(probe).send_sync(auction, &ctx)
+    let lent = grants::lend(input, request.bidder);
+    response
+        .send(probe)
+        .send(SyncMessage::new(auction, &ctx).with_grants(lent))
 }
 
 /// `Liquidate`'s continuation: the TWAP-backed liquidation price (`gate::liquidation_price`),
@@ -247,6 +287,7 @@ fn liquidate_then(
         now_ms: seen.now_ms,
         price_ray,
         collateral: Box::new(seen.observed.for_quote()),
+        min_cr_ray: seen.min_cr_ray,
     };
     response.send_sync(config, &ctx)
 }

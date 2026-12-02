@@ -2,7 +2,10 @@
 //! built only from the design's blocks (§4.1).
 //!
 //! - Owner actions use the **Proxy** block: root at `(owner, H)`, forwarded to the params actor
-//!   `P` only if the owner signed; `P` takes the owner from the proxy's account.
+//!   `P` only if the owner signed; `P` takes the owner from the proxy's account. `OpenPosition`'s
+//!   forward and its deposit are the only sends that lend a grant, and the deposit carries only
+//!   the owner's token actor `(owner, T)` (ADR-084; LEZ v0.4.1 hands no grant down unless its
+//!   sender attaches it).
 //! - `P` **Relays** to positions (POSITION seed granted on creation); a position obeys only the
 //!   `P` that created it. The position sweeps its vault holding with the VAULT seed.
 //! - `LiquidatePosition` is accepted only from exactly the bound engine actor. `P` **Reads** the
@@ -22,7 +25,7 @@ use lee_core::{
 };
 use mock_host_core::{
     HostMsg, Params, PendingLiquidation, Position, SeizeOrder, Seized, TAG_PARAMS, TAG_POSITION,
-    is_unsafe, position_id, position_seed, vault_id, vault_seed,
+    is_unsafe, position_id, position_seed, seize_parts, vault_id, vault_seed,
 };
 use oracle_core::{OracleMsg, OracleState};
 use token_core::TokenMsg;
@@ -63,7 +66,7 @@ fn handle_message(input: &ReceiveInput) -> Response {
             redemption_price_ray,
             min_cr_ray,
         } => {
-            assert!(input.is_authorized, "host: Unauthorized");
+            assert!(input.is_authorized(), "host: Unauthorized");
             assert!(
                 input.pre_state.as_ref().is_empty(),
                 "host: AlreadyInitialized"
@@ -85,7 +88,7 @@ fn handle_message(input: &ReceiveInput) -> Response {
         }
         HostMsg::SetLiquidationEngine { engine_actor } => {
             assert!(input.from.is_none(), "host: NotRoot");
-            assert!(input.is_authorized, "host: Unauthorized");
+            assert!(input.is_authorized(), "host: Unauthorized");
             let mut params = load_params(input);
             params.engine_actor = Some(engine_actor);
             Response::set_state(encode(&params))
@@ -96,7 +99,18 @@ fn handle_message(input: &ReceiveInput) -> Response {
             position,
             custody,
             reply_to,
-        } => liquidate(input, position, custody, reply_to),
+            max_debt,
+            min_remainder,
+        } => liquidate(
+            input,
+            PendingLiquidation {
+                position,
+                custody,
+                reply_to,
+                max_debt,
+                min_remainder,
+            },
+        ),
         HostMsg::ReadState => {
             let reader = input.from.expect("host: Unroutable");
             Response::keep_state().send_sync(reader, &StateReply::from(input))
@@ -127,15 +141,37 @@ fn handle_message(input: &ReceiveInput) -> Response {
 }
 
 /// Proxy block: the owner's root message at `(owner, H)`, forwarded only if the owner signed.
+///
+/// `OpenPosition` deposits from the owner's token actor, so it carries the grants the owner's
+/// signature gave the root over the owner's actors (ADR-084; the proxy does not know `T`, `P`
+/// narrows to `(owner, T)`). `GenerateDebt` debits nothing and carries no grant.
 fn proxy(input: &ReceiveInput, params: AccountId, message: HostMsg) -> Response {
     assert!(input.from.is_none(), "host: NotRoot");
-    assert!(input.is_authorized, "host: Unauthorized");
-    let is_owner_action = matches!(
-        message,
-        HostMsg::OpenPosition { .. } | HostMsg::GenerateDebt { .. }
-    );
-    assert!(is_owner_action, "host: NotAnOwnerAction");
-    Response::keep_state().send_sync(host_actor(input, params), &message)
+    assert!(input.is_authorized(), "host: Unauthorized");
+    let lent: Vec<Actor> = match &message {
+        HostMsg::OpenPosition { .. } => {
+            let owner = input.receiver.account_id;
+            input
+                .grants
+                .iter()
+                .filter(|grant| grant.account_id == owner)
+                .copied()
+                .collect()
+        }
+        HostMsg::GenerateDebt { .. } => Vec::new(),
+        HostMsg::Init { .. }
+        | HostMsg::SetLiquidationEngine { .. }
+        | HostMsg::LiquidatePosition { .. }
+        | HostMsg::ReadState
+        | HostMsg::Proxy { .. }
+        | HostMsg::CreatePosition { .. }
+        | HostMsg::AddDebt { .. }
+        | HostMsg::Seize(_)
+        | HostMsg::Finish
+        | HostMsg::EngineFreezeNewDebt => panic!("host: NotAnOwnerAction"),
+    };
+    Response::keep_state()
+        .send(SyncMessage::new(host_actor(input, params), &message).with_grants(lent))
 }
 
 /// The owner of a forwarded owner action: the account of the host-program proxy that sent it.
@@ -162,12 +198,15 @@ fn open_position(input: &ReceiveInput, owner: AccountId, collateral: u128) -> Re
         to: vault,
         amount: collateral,
     };
+    // The deposit carries exactly the owner's token-actor grant, if the proxy lent it.
+    let payer = Actor::new(owner, params.token);
+    let lent = input.grants.get(&payer).copied();
     Response::keep_state()
         .send(
             SyncMessage::new(host_actor(input, position_id(host, owner)), &create)
                 .with_pda_seeds([position_seed(owner)]),
         )
-        .send_sync(Actor::new(owner, params.token), &deposit)
+        .send(SyncMessage::new(payer, &deposit).with_grants(lent))
 }
 
 fn generate_debt(input: &ReceiveInput, normalized_debt: u128) -> Response {
@@ -233,23 +272,15 @@ fn engine_freeze(input: &ReceiveInput) -> Response {
 
 /// Read block, first half: only the bound engine actor; store the request, read the oracle,
 /// then the Sentinel.
-fn liquidate(
-    input: &ReceiveInput,
-    position: AccountId,
-    custody: AccountId,
-    reply_to: Actor,
-) -> Response {
+fn liquidate(input: &ReceiveInput, request: PendingLiquidation) -> Response {
     let mut params = load_params(input);
     assert!(
         params.engine_actor.is_some() && input.from == params.engine_actor,
         "host: NotEngine"
     );
     assert!(params.pending.is_none(), "host: Busy");
-    params.pending = Some(PendingLiquidation {
-        position,
-        custody,
-        reply_to,
-    });
+    assert!(request.max_debt > 0, "host: BadMaxDebt");
+    params.pending = Some(request);
     let oracle = params.oracle;
     Response::set_state(encode(&params))
         .send_sync(oracle, &OracleMsg::ReadState)
@@ -269,13 +300,16 @@ fn on_oracle_reply(input: &ReceiveInput, mut params: Params) -> Response {
         collateral_def: params.collateral_def,
         price_ray: oracle.price_ray,
         min_cr_ray: params.min_cr_ray,
+        max_debt: pending.max_debt,
+        min_remainder: pending.min_remainder,
     });
     let position = host_actor(input, pending.position);
     Response::set_state(encode(&params)).send_sync(position, &seize)
 }
 
-/// At the position: refuse a safe position; sweep the whole vault to custody first, zero the
-/// position, then report `Seized` to `reply_to` (Transfer first, then Seized).
+/// At the position: refuse a safe position; move the seized part of the vault to custody first
+/// (a whole seizure sweeps it), take the part's debt, then report `Seized` to `reply_to`
+/// (Transfer first, then Seized).
 fn seize(input: &ReceiveInput, order: &SeizeOrder) -> Response {
     let position = load_position(input);
     assert_eq!(input.from, Some(position.params), "host: NotItsParams");
@@ -288,31 +322,53 @@ fn seize(input: &ReceiveInput, order: &SeizeOrder) -> Response {
         ),
         "host: PositionSafe"
     );
+    let parts = seize_parts(
+        position.collateral,
+        position.normalized_debt,
+        order.max_debt,
+        order.min_remainder,
+    );
+    let is_whole = parts.debt == position.normalized_debt;
     let seized = Seized {
         position: input.receiver.account_id,
         owner: position.owner,
-        collateral: position.collateral,
-        normalized_debt: position.normalized_debt,
-        nominal_debt: position.normalized_debt,
+        collateral: parts.collateral,
+        normalized_debt: parts.debt,
+        nominal_debt: parts.debt,
     };
-    let sweep = TokenMsg::Sweep {
-        definition: order.collateral_def,
-        to: order.custody,
-        at_least: position.collateral,
-    };
-    let emptied = Position {
-        collateral: 0,
-        normalized_debt: 0,
+    let remaining = Position {
+        collateral: position
+            .collateral
+            .checked_sub(parts.collateral)
+            .expect("host: SeizeExceedsCollateral"),
+        normalized_debt: position
+            .normalized_debt
+            .checked_sub(parts.debt)
+            .expect("host: SeizeExceedsDebt"),
         ..position
     };
-    Response::set_state(encode(&emptied))
-        .send(
-            SyncMessage::new(Actor::new(position.vault, order.token), &sweep)
-                .with_pda_seeds([vault_seed(position.owner)]),
-        )
+    let vault = Actor::new(position.vault, order.token);
+    let to_custody = if is_whole {
+        let sweep = TokenMsg::Sweep {
+            definition: order.collateral_def,
+            to: order.custody,
+            at_least: position.collateral,
+        };
+        SyncMessage::new(vault, &sweep)
+    } else {
+        let part = TokenMsg::Transfer {
+            definition: order.collateral_def,
+            to: order.custody,
+            amount: parts.collateral,
+        };
+        SyncMessage::new(vault, &part)
+    };
+    Response::set_state(encode(&remaining))
+        .send(to_custody.with_pda_seeds([vault_seed(position.owner)]))
         .send(SyncMessage {
             to: order.reply_to,
             message: seized.encode(),
             pda_seeds: Default::default(),
+            grants: Default::default(),
         })
 }

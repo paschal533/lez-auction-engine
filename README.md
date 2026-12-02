@@ -2,18 +2,18 @@
 
 A liquidation and auction engine for the Logos Execution Zone (LEZ), built as a proof of concept for RFP-014. It runs the auctions behind an over-collateralised stablecoin: collateral auctions for liquidated positions (descending discount, partial fills, keeper reward, no expiry), a surplus auction that sells protocol-buffer coin for a protocol token, and a debt auction that mints protocol tokens against unbacked debt. All decision logic lives in `auction_core`, a pure, `no_std`, dependency-free Rust crate that does not know about LEZ. Two engines are built on it:
 
-- **The 0.4 engine (`v04/`, primary):** LEZ v0.4.0-rc1 actors in a separate cargo workspace ([v04/README.md](v04/README.md); design note [docs/v04-port-design.md](docs/v04-port-design.md)).
+- **The 0.4 engine (`v04/`, primary):** LEZ v0.4.1 actors in a separate cargo workspace ([v04/README.md](v04/README.md); design note [docs/v04-port-design.md](docs/v04-port-design.md)).
 - **The v0.2.4 engine (root workspace):** LEZ v0.2.4 and SPEL `1ef0500f` ("Track B", ADR-001), with the stablecoin hooks, SDK, CLI and the Basecamp app.
 
 ## Status
 
-**0.4 engine (LEZ v0.4.0-rc1).** Plans 5 to 7 are merged to `main` (PRs #4, #5 and #6).
+**0.4 engine (LEZ v0.4.1).** Plans 5 to 7 are merged to `main` (PRs #4, #5 and #6). Plan 13 re-ports the workspace from LEZ v0.4.0-rc1 to v0.4.1 (ADR-083 to ADR-085).
 
 - Engine: the liquidation slice, `set_engine_params`, `observe_feed`, `settle_debt`, the surplus and debt auctions (start, take, close) and `check_solvency` with the host freeze, as actor conversations (ADR-056 to ADR-063; status table in [docs/v04-port-design.md](docs/v04-port-design.md) §8). It runs against our own token and oracle actors and a mock CDP host that implements the F7 host interface, because lez-programs has no 0.4 branch yet.
 - SDK: plans, simulate-then-send with a fitted gas limit (ADR-061), block-level confirmation and the scanner (ADR-066).
-- CI: `v04.yml` runs fmt, clippy and `cargo test --workspace` on changes to `v04/` and the shared crates; green on `main`, run 42033888330.
+- CI: `v04.yml` runs fmt, clippy, the guest ELF deploy-limit check, `cargo test --workspace` and the SDK `session`-feature tests on changes to `v04/` and the shared crates; green on `main`, run 42033888330.
 - End to end: `v04-e2e.yml` on a standalone sequencer with `RISC0_DEV_MODE=0`: run 42015414886 at 56876f5, green in 59m30s (cold cache); run 42033888263 at 5913f0a, green in 41m51s (warm) ([ci.md](docs/architecture/ci.md)).
-- Cycles and fees: [v04/CYCLES.md](v04/CYCLES.md). The most expensive measured instruction, `Liquidate`, uses under 9 % of the gas cap, measured at a price of 0.5 and again at 2,000,000 (the final `Bid` is measured at 0.5 only, see v04/CYCLES.md).
+- Cycles and fees: [v04/CYCLES.md](v04/CYCLES.md). The most expensive measured instruction, `Liquidate`, uses under 10 % of the gas cap on LEZ v0.4.1 (998,889 cycles at most), measured at a price of 0.5 and again at 2,000,000 (the final `Bid` is measured at 0.5 only, see v04/CYCLES.md).
 - Waiting on upstream: the IDL and SPEL entrypoint (no SPEL for 0.4), the real host hooks (no lez-programs 0.4), the CLI and Basecamp module on `lez_core` 0.6.0, and a public 0.4 testnet. See [Dependencies](#dependencies).
 
 **v0.2.4 engine (LEZ v0.2.4, SPEL `1ef0500f`).** Plans 1 to 4 are merged to `main` (Plan 4 by PR #3).
@@ -35,18 +35,18 @@ Counted from the source by `scripts/count-tests.py`, one row per area. CI fails 
 <!-- test-counts:begin -->
 | Area | Tests |
 |---|---:|
-| 0.4 engine (v04/) | 444 |
+| 0.4 engine (v04/) | 549 |
 | v0.2.4 programs | 851 |
 | Shared crates | 344 |
 | CLI | 85 |
-| Fuzz + Kani proofs | 6 |
+| Fuzz + Kani proofs | 7 |
 | Basecamp QML | 162 |
 | Core module C++ | 51 |
 | Python tooling | 118 |
-| **Total** | 2061 |
+| **Total** | 2167 |
 <!-- test-counts:end -->
 
-Counts include `#[ignore]`d tests (run by named jobs) and the six Kani harnesses (two in `crates/auction_core`, four in `v04/risk_core`), which are written but have never been run: no Kani toolchain is installed and no CI job runs them (SOFT2, ADR-015).
+Counts include `#[ignore]`d tests (run by named jobs) and the seven Kani harnesses (two in `crates/auction_core`, five in `v04/risk_core`), which are written but have never been run: no Kani toolchain is installed and no CI job runs them (SOFT2, ADR-015). The newest, Plan 11's `health_cap_within_floor_and_schedule`, states a property that a proptest checks; the harness itself is unrun.
 
 ## Dependencies
 
@@ -55,17 +55,17 @@ What the engines build against today, and what happens if a dependency is late o
 | Capability | Built against today (version/commit) | If late or changed | Where the interface is isolated |
 |---|---|---|---|
 | Price feed | 0.4: our oracle actor with a relay publisher (`v04/programs/oracle_core`). v0.2.4: the vendored `twap_oracle` core from lez-programs `64c01210` (`programs/UPSTREAM.md`) | The engine validates every reading (age, zero price, confidence, band around the reference price) and pauses the collateral type on a bad feed, with no fallback (ADR-005); another feed program needs only a new reader | `v04/engine_core/src/feed.rs` and the guest's `engine/observe.rs`; on v0.2.4 `programs/auction_engine/src/feed.rs` and `observe.rs` |
-| Host CDP | 0.4: a mock host that implements the F7 interface (`v04/programs/mock_host_core`), because lez-programs has no 0.4 branch. v0.2.4: the vendored stablecoin, lez-programs `64c01210`, with our three hooks | Keep the mock until upstream ports the stablecoin, then replace it with upstream's port or our own (design note §8, task 12) | The F7 host messages (`v04/programs/mock_host_core/src/lib.rs`); on v0.2.4 the hook patch series `patches/stablecoin/` ([hooks.md](docs/architecture/hooks.md)) |
+| Host CDP | 0.4: a mock host that implements the F7 interface at host interface v3 (`v04/programs/mock_host_core`; `LiquidatePosition` carries `max_debt` and `min_remainder`, so it can seize part of a position, and `max_debt = u128::MAX` reproduces v2; safety is judged in collateral per coin, [hooks.md](docs/architecture/hooks.md)), because lez-programs has no 0.4 branch. v0.2.4: the vendored stablecoin, lez-programs `64c01210`, with our three hooks | Keep the mock until upstream ports the stablecoin, then replace it with upstream's port or our own (design note §8, task 12) | The F7 host messages (`v04/programs/mock_host_core/src/lib.rs`); on v0.2.4 the hook patch series `patches/stablecoin/` ([hooks.md](docs/architecture/hooks.md)) |
 | Collateral and stable token programs | 0.4: our token actor port, one holding actor per owner and definition (`v04/programs/token_core`, ADR-062). v0.2.4: the vendored token program, lez-programs `64c01210` | Swap in upstream's 0.4 token program when it exists; on v0.2.4 the engine checks every definition it is given (`WrongDefinition`, `ProtocolTokenMismatch`); on 0.4 the definitions come from the config and a host that disagrees is refused (`HostMismatch`, `v04/engine_core/src/check.rs`) | `v04/programs/token_core/src/lib.rs`; on v0.2.4 `token_program_id` in the engine config |
 | Admin authority (RFP-001) | Not pinned: no RFP-001 implementation is used. The engine admin and the host admin are user keys held by the operator ([THREAT_MODEL.md](THREAT_MODEL.md)) | Adopt the RFP-001 authority when it lands. Today a PDA or multisig host admin cannot call `set_liquidation_engine` (top-level only, ADR-026) | 0.4: the signer proxy `(admin, E)` in front of the config (design note §3); v0.2.4: the `admin` signer of the engine's admin instructions |
 | Freeze authority (RFP-002) | Not pinned: no RFP-002 implementation is used. The host's existing freeze authority (a user key) unfreezes; the engine only freezes, through `engine_freeze_new_debt` | Route the freeze through the RFP-002 authority when it lands; the engine never unfreezes, so only that one call changes | The host freeze hook: `engine_freeze_new_debt` (v0.2.4), `EngineFreezeNewDebt` (0.4) |
-| Runtime (LEZ) | 0.4: LEZ `v0.4.0-rc1` (`v04/Cargo.toml`), Rust 1.98.1, risc0 3.0.5. v0.2.4: LEZ `v0.2.4` (tag in the root `Cargo.toml`; commit `47eba256` in `scripts/submission-hashes.sh`), Rust 1.94.0, risc0 3.0.5 | Re-pin the tag and re-run `v04.yml` and `v04-e2e.yml`. No public 0.4 testnet exists yet (design note §8, task 14) | The `v04/` workspace pins LEZ in `v04/Cargo.toml` (the `*_core` crates repeat the tag); `auction_core` and `auction_engine_params`, shared with v0.2.4, do not depend on LEZ |
+| Runtime (LEZ) | 0.4: LEZ `v0.4.1` (`v04/Cargo.toml`), Rust 1.98.1, risc0 3.1.0. v0.2.4: LEZ `v0.2.4` (tag in the root `Cargo.toml`; commit `47eba256` in `scripts/submission-hashes.sh`), Rust 1.94.0, risc0 3.0.5 | Re-pin the tag and re-run `v04.yml` and `v04-e2e.yml`. No public 0.4 testnet exists yet (design note §8, task 14) | The `v04/` workspace pins LEZ in `v04/Cargo.toml` (the `*_core` crates repeat the tag); `auction_core` and `auction_engine_params`, shared with v0.2.4, do not depend on LEZ |
 | Framework (SPEL) | v0.2.4: SPEL `1ef0500f` (the programs' `Cargo.toml` files). 0.4: none; SPEL has no 0.4 support, so the guest uses `actor_entrypoint!` directly | Move the 0.4 guest to the SPEL entrypoint, IDL and client when SPEL supports 0.4 (design note §8, task 15) | The engine guest's entrypoint; the decision code in `engine_core` and `auction_core` does not use SPEL |
-| Wallet / core module (`lez_core`) | `lez_core` 0.4.1, `logos-execution-zone-module` `acf0cd50` ([basecamp-app.md](docs/architecture/basecamp-app.md)), used by the v0.2.4 Basecamp module. The 0.4 SDK signs with LEZ's own `wallet` crate at `v0.4.0-rc1` | `lez_core` 0.6.0 (upstream PR #72) changes `send_generic_public_transaction`; the CLI, FFI and module move to it once it is released (design note §8, task 11) | `modules/auction_engine/src/auction_engine_impl.cpp` and `lez_args.h`, where the module calls `send_generic_public_transaction` |
+| Wallet / core module (`lez_core`) | `lez_core` 0.4.1, `logos-execution-zone-module` `acf0cd50` ([basecamp-app.md](docs/architecture/basecamp-app.md)), used by the v0.2.4 Basecamp module. The 0.4 SDK signs with LEZ's own `wallet` crate at `v0.4.1` | `lez_core` 0.6.0 (upstream PR #72) changes `send_generic_public_transaction`; the CLI, FFI and module move to it once it is released (design note §8, task 11) | `modules/auction_engine/src/auction_engine_impl.cpp` and `lez_args.h`, where the module calls `send_generic_public_transaction` |
 
 ## Reproduce in one command
 
-0.4 engine, end to end on a standalone LEZ v0.4.0-rc1 sequencer (stages `up`, `deploy`, `slice`, `system`, `down`; prerequisites and the build-and-test commands in [v04/README.md](v04/README.md)):
+0.4 engine, end to end on a standalone LEZ v0.4.1 sequencer (stages `up`, `deploy`, `slice`, `system`, `down`; prerequisites and the build-and-test commands in [v04/README.md](v04/README.md)):
 
 ```bash
 v04/scripts/e2e.sh

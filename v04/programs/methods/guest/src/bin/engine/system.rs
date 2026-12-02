@@ -3,9 +3,13 @@
 //! `check_solvency` share.
 //!
 //! 1. Root at the config `K = (config, E)`, permissionless ([`root`]): the receiver must be the
-//!    named config (`WrongAccount("config")`); `AssertTimestamp { now, now + slack }` to the clock
-//!    for every op but `SettleDebt`, which claims no time; then `System` with the config's
-//!    [`SystemCtx`] to its accounting. Every system root is at `K` (ruling R-9d): `Acc` does not
+//!    named config (`WrongAccount("config")`); for every op but `SettleDebt`, which claims no
+//!    time, `K` stores the claim in `pending_clock` and sends `ReadTimestamp { granularity }` to
+//!    the clock ([`config_root`], ADR-083); then `System` with the config's [`SystemCtx`] to its
+//!    accounting, and last `Proceed` to `K` itself ([`end_at_config`]). The clock's reply runs
+//!    before `K`'s next send (depth first): `read::on_config_reply` checks the claim against it
+//!    (6078) and clears `pending_clock`; `read::proceed` refuses while it is set (6078, a clock
+//!    that never answered). Every system root is at `K` (ruling R-9d): `Acc` does not
 //!    store its config, and an absent surplus/debt auction could not yield the engine's error.
 //! 2. `System` at `Acc` ([`on_system`]), only from `(k, E)` with `receiver ==
 //!    accounting_actor(E, k)` and `ctx.config == k`: writes a [`SystemPending`], sends `ReadState`
@@ -66,9 +70,9 @@ pub fn on_freeze(input: &ReceiveInput) -> Response {
     Response::keep_state().send_sync(c.host, &HostMsg::EngineFreezeNewDebt)
 }
 
-/// A system root at the config `config`: asserts the clock claim `now_ms` (except for
-/// `SettleDebt`), runs the config's pause gate (`gate::system_gate`) and hands `op` to the
-/// config's accounting.
+/// A system root at the config `config`: reads the clock for the claim `now_ms` (except for
+/// `SettleDebt`), runs the config's pause gate (`gate::system_gate`), hands `op` to the
+/// config's accounting and ends at the config's `Proceed`.
 pub fn root(input: &ReceiveInput, config: AccountId, op: SystemOp, now_ms: u64) -> Response {
     let claim = (!matches!(op, SystemOp::SettleDebt { .. })).then_some(now_ms);
     let (c, response) = config_root(input, config, claim);
@@ -85,12 +89,15 @@ pub fn root(input: &ReceiveInput, config: AccountId, op: SystemOp, now_ms: u64) 
         now_ms,
         ctx: Box::new(SystemCtx::from_config(config, &c)),
     };
-    response.send_sync(accounting_actor(engine(input), config), &system)
+    let response = response.send_sync(accounting_actor(engine(input), config), &system);
+    end_at_config(input, response, &c)
 }
 
 /// A root at the config `config` (every system root, ruling R-9d): the receiver must be that
-/// config (`WrongAccount("config")`); the config's state, and a response that asserts the clock
-/// claim `now_ms`, if any, on the config's clock (`AssertTimestamp { now, now + slack }`).
+/// config (`WrongAccount("config")`). With a claim `now_ms` (ruling R13-4) the response writes
+/// the config with `pending_clock = Some(now_ms)` and sends `ReadTimestamp` to the config's
+/// clock; without one it keeps the state and sends nothing. Returns the config as written. The
+/// caller sends nothing that writes the config and ends with [`end_at_config`].
 pub fn config_root(
     input: &ReceiveInput,
     config: AccountId,
@@ -101,19 +108,32 @@ pub fn config_root(
     }
     let c = ConfigState::decode(input.pre_state.as_ref())
         .unwrap_or_else(|| fail(EngineError::WrongAccount("config")));
-    let response = Response::keep_state();
     let Some(now_ms) = now_ms else {
-        return (c, response);
+        return (c, Response::keep_state());
     };
-    let at_most = now_ms
-        .checked_add(c.slack_ms)
-        .unwrap_or_else(|| fail(EngineError::Math));
-    let assert = ClockMsg::AssertTimestamp {
-        at_least: now_ms,
-        at_most,
+    // A committed config never holds a claim (`read::proceed` refuses it); one root per
+    // transaction, so a held claim is never overwritten.
+    if c.pending_clock.is_some() {
+        fail(EngineError::WrongAccount("pending"));
+    }
+    let pending = ConfigState {
+        pending_clock: Some(now_ms),
+        ..c
     };
-    let response = response.send_sync(c.clock, &assert);
-    (c, response)
+    let read = ClockMsg::ReadTimestamp {
+        granularity: pending.clock_granularity_ms,
+    };
+    let response = Response::set_state(pending.encode()).send_sync(pending.clock, &read);
+    (pending, response)
+}
+
+/// The last send of a [`config_root`] caller: `Proceed` to the config itself when it read the
+/// clock, so the transaction fails unless the clock answered and the claim held.
+pub fn end_at_config(input: &ReceiveInput, response: Response, c: &ConfigState) -> Response {
+    if c.pending_clock.is_none() {
+        return response;
+    }
+    response.send_sync(input.receiver, &EngineMsg::Proceed)
 }
 
 /// The buffer's stablecoin holding of `ctx`'s config, the one actor whose balance counts.

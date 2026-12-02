@@ -8,8 +8,12 @@ license.workspace = true
 workspace = true
 
 # Declared directly (no `host` feature) so the riscv guest can depend on this crate by path.
-# `auction_engine_params` (root workspace, LEZ-free) owns the PDA seed encoding (ADR-020).
+# `auction_engine_params` (LEZ-free; the v04 twin `v04/params`, R13-11) owns the PDA seed encoding (ADR-020).
 [dependencies]
-lee_core = { git = "https://github.com/logos-blockchain/logos-execution-zone.git", tag = "v0.4.0-rc1" }
+lee_core = { git = "https://github.com/logos-blockchain/logos-execution-zone.git", tag = "v0.4.1" }
 borsh = { version = "1.5.7", features = ["derive"] }
-auction_engine_params = { path = "../../../crates/auction_engine_params" }
+auction_engine_params = { path = "../../params" }
+risk_core = { path = "../../risk_core" }
+
+[dev-dependencies]
+proptest = "1"

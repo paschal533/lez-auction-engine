@@ -1,9 +1,10 @@
-# v04 — the auction engine on LEZ v0.4.0-rc1
+# v04 — the auction engine on LEZ v0.4.1
 
 A separate cargo workspace (the root one, on LEZ v0.2.4, lists `v04` in `exclude`). Design:
 [`docs/v04-port-design.md`](../docs/v04-port-design.md); plans: Plan 5 (the liquidation slice), Plan 6
-(holdings per owner and definition, system auctions and solvency); decisions: ADR-056 to ADR-063 in
-[`docs/design-log.md`](../docs/design-log.md).
+(holdings per owner and definition, system auctions and solvency), Plans 9 to 11 (Tier 2), Plan 13 (the
+re-port from LEZ v0.4.0-rc1 to v0.4.1); decisions: ADR-056 to ADR-085 in
+[`docs/design-log.md`](../docs/design-log.md) (the v0.4.1 port: ADR-083 to ADR-085).
 
 | Path | What |
 |---|---|
@@ -20,8 +21,10 @@ A separate cargo workspace (the root one, on LEZ v0.2.4, lists `v04` in `exclude
 
 ## Build and test
 
-Needs Rust 1.98.1 (pinned in `rust-toolchain.toml`, as LEZ v0.4.0-rc1) and the risc0 toolchain
-(rzup: r0vm 3.0.5, the components of `.github/actions/install-risc0`) for the guests; `risc0_build`
+Needs Rust 1.98.1 (pinned in `rust-toolchain.toml`, as LEZ v0.4.1) and the risc0 toolchain
+(rzup: r0vm 3.1.0, `.github/actions/install-risc0` with `r0vm: "3.1.0"`; with 3.0.5 left as the rzup
+default for the v0.2.4 workspace, point `RISC0_SERVER_PATH` at the 3.1.0 `r0vm`, spike S10) for the
+guests; `risc0_build`
 compiles them with the local toolchain, no Docker. librocksdb-sys (via LEZ) needs libclang; the
 wallet crate links libpcsclite.
 
@@ -33,10 +36,15 @@ cargo test -p harness --test cycles -- --nocapture             # the CYCLES.md t
 ```
 
 Memory-constrained machines: `CARGO_BUILD_JOBS=2`. The first build compiles LEZ and takes 15-20 minutes with two jobs. `Cargo.lock` (and the guest's
-`programs/methods/guest/Cargo.lock`) started from LEZ v0.4.0-rc1's own lockfile, so crate versions
-match the tag's.
+`programs/methods/guest/Cargo.lock`) started from LEZ v0.4.0-rc1's own lockfile (Plan 5) and were
+re-resolved against the v0.4.1 tag in Plan 13 (one `risc0-zkvm`, 3.1.0). `crates/auction_engine_params`
+pins risc0-zkvm 3.0.5 for the v0.2.4 guest, so the workspace compiles its unchanged sources through the
+twin manifest `params/` (ADR-085).
 
-CI: `.github/workflows/v04.yml` runs fmt, clippy and `cargo test --workspace` on changes under `v04/`,
+CI: `.github/workflows/v04.yml` runs fmt, clippy (default features, then `sdk` with `--features session`),
+the guest build (`cargo build -p methods`) with every guest ELF checked against LEZ v0.4.1's deploy limits
+(`scripts/check-elf-limits.sh`), `cargo test --workspace`, and `cargo test -p sdk --features session` (the
+session-plan tests the workspace run leaves out) on changes under `v04/`,
 `crates/auction_core/` or `crates/auction_engine_params/`. The e2e below also runs on hosted runners
 (`.github/workflows/v04-e2e.yml`: pushes to `main` that touch those paths, weekly, and on dispatch); it needs
 a LEZ build and about 25 minutes of 15 s blocks.
@@ -48,10 +56,12 @@ source ~/lez-spikes/s1/env.sh   # wherever libclang / libpcsclite come from (spi
 v04/scripts/e2e.sh              # or in stages: up, deploy, slice, system, down
 ```
 
-`e2e.sh` builds (or reuses) LEZ v0.4.0-rc1's `sequencer_service` (standalone) and `wallet`, builds the
+`e2e.sh` builds (or reuses) LEZ v0.4.1's `sequencer_service` (standalone) and `wallet`, builds the
 guests and the example, sets up a fresh sequencer home from `lez/sequencer/service/networks/local.json`,
 imports the genesis-funded public dev key A as the fee payer, deploys token, oracle, mock host, relay and
-engine with `wallet program-loader deploy` (segment count from a dry run, spike S8), runs
+engine with `wallet program-loader deploy` (each guest first checked against the deploy limits by
+`scripts/check-elf-limits.sh`; the segment count is computed from the ELF size, since v0.4.1 has no dry
+run, ADR-085), runs
 `cargo run -p sdk --example slice`, then `cargo run -p sdk --example system`, and stops the sequencer with
 `pkill -x sequencer_servi`. It exits non-zero on any failed step and expects `slice complete` and
 `system complete`. The `system` stage needs the `up` and `deploy` stages (it reads
@@ -61,7 +71,9 @@ programs.
 
 `SLACK_MS` (the config's clock slack, ADR-058) defaults to 60 s in the example; the in-process harness uses
 6 s (`harness::world::SLACK_MS`). A 15 s-block sequencer needs at least 60 s, since a claim must lie within
-`slack` of a clock that only moves once per block.
+`slack` of a clock that only moves once per block. `CLOCK_GRANULARITY_MS` (the step the engine reads the
+clock at, ADR-083) defaults to 1 s in the examples and must lie in `1..=SLACK_MS + 1`; a claim is accepted
+while the engine's rounded reading is at most `SLACK_MS - CLOCK_GRANULARITY_MS + 1` past it.
 
 The example sends every transaction through the SDK (simulate, `gas_limit = ceil(1.2 × cycles)`,
 `max_fee` at the next block's price ceiling, send, confirm by the block's `reverted` list) and prints
@@ -135,10 +147,12 @@ stays under 3 % of the cap.
 - Authorization holds by whole-actor `from` checks, with no authority PDAs (ADR-056, ADR-057); the ported
   security tests cover impostor programs, attacker-account engine actors, a rogue config, replies outside a
   pending phase and a host that never replies.
-- Claimed time against the clock (ADR-058), one bid message (ADR-059) and the host's `Seized` report
+- Claimed time against the clock (ADR-058; on v0.4.1 checked against the clock's rounded reading,
+  ADR-083), one bid message (ADR-059) and the host's `Seized` report
   (ADR-060) keep R6 and the reservation invariants after every step.
-- Every instruction fits far below the 10M gas cap (`Liquidate`, the largest, 8.4 %, under 9 %; CYCLES.md), and
-  simulate-then-send predicts what the sequencer charges (ADR-061).
+- Every instruction fits under the 10M gas cap (`Liquidate`, the largest: 948,895 cycles, 9.5 %, under the
+  legacy preset, and 998,889, 9.99 %, at a price of 2,000,000 under the Tier 2 preset, on LEZ v0.4.1 after
+  Plan 13; CYCLES.md), and simulate-then-send predicts what the sequencer charges (ADR-061).
 
 ## What Plan 6 proves
 
@@ -159,6 +173,45 @@ stays under 3 % of the cap.
   holding's account is absent, with its `Pda` evidence), one surplus auction and `check_solvency` on the
   standalone sequencer (recorded run below).
 
+## What Plan 11 adds
+
+- **A health-aware discount cap** (ADR-077). At `Seized` the engine caps the auction's schedule by how far
+  below the host's minimum ratio the seized part is, so a barely unsafe owner is sold at no more than
+  `health_floor_bps` and a deeply under-water one keeps the full schedule. Computed once and written into the
+  auction: a later `SetCollateral` does not change a live auction. Its pure rule is `risk_core::health`; the
+  Kani harness for it (`health_cap_within_floor_and_schedule`) is written but has not been compiled or run
+  (Kani is not installed), so the bounds property is checked by its proptest twin only.
+- **Chunked liquidation and host interface v3** (ADR-078). With `max_liquidation_debt > 0` an oversized
+  position is liquidated in room-fitted chunks under increasing nonces; `LiquidatePosition` carries `max_debt`
+  and `min_remainder` (`max_debt = u128::MAX` is v2). The mock host's price convention is corrected to
+  collateral per coin, and the harness's host ratio is now 200 % (`MIN_CR_RAY = 2 * RAY`).
+- **A stairstep schedule preset for private bidding** (ADR-079): `risk_core::presets::stairstep_private()`.
+- **Migration.** Local 0.4 state does not decode after Plan 11: `RiskArgs` and the messages and states listed
+  in `docs/v04-port-design.md` §3 gained appended fields. In particular an observation in flight
+  (`PendingObserve`) from before the change does not decode. Recreate local state; tags are unchanged.
+- **Evidence scope.** The `tier2` stage of `scripts/e2e.sh` printed `health_cap ok: 500` and
+  `chunks ok: nonces 0,1` when run locally on 2026-11-24. There is no hosted CI run for Plan 11 yet, and the
+  workspace test run for Plan 11 has not been recorded yet. Cycles are re-measured in `CYCLES.md` ("Plan 11
+  re-measure"); every budget holds.
+
+## What Plan 13 changes (LEZ v0.4.0-rc1 to v0.4.1)
+
+- **Time** (ADR-083). rc1's clock `AssertTimestamp` is gone. The engine keeps the caller's claim `now_ms`,
+  reads the clock's timestamp rounded down to the config's `clock_granularity_ms` (`ReadTimestamp`, a new
+  `Init`/`SetSlack` parameter in `1..=slack_ms + 1`) and checks the claim against the reply itself; a claim
+  outside the window is refused with 6078 (`ClockClaim`). At granularity 1 the window is rc1's.
+- **Authority** (ADR-084). Grants are no longer handed down: the engine attaches a signer's grant only to
+  the payer's token actor `(payer, T)` on the sends that debit it, and the SDK marks `Signer` only on the
+  signer's engine proxy or, for a payer, its token actor.
+- **The re-pin** (ADR-085): LEZ v0.4.1, risc0-zkvm 3.1.0 (r0vm 3.1.0), zone-bound signatures, the deploy
+  limits checked in CI, and the `params/` twin of the frozen `auction_engine_params`.
+- **Migration.** Local 0.4 state from rc1 does not decode: `ConfigState`, `ObserveCtx`, `SystemCtx` and
+  `PendingObserve` gained appended fields. Recreate local state.
+- **Evidence scope.** The e2e (`slice`, `system`, `tier2`) passed on a standalone v0.4.1 sequencer run locally
+  on 2026-12-01 (no 6078 refusal at a 1 s granularity, 100 transactions, none reverted). There is no hosted
+  CI run on v0.4.1 yet. Cycles are re-measured in `CYCLES.md` ("Plan 13 re-measure"): `SetPauseLevel`'s
+  budget rose from 400,000 to 470,000, and the other budgets hold.
+
 ## Deferred
 
 - **The IDL.** The hand-kept IDL with a drift test waits for SPEL on 0.4: a drift test over 47 borsh variants
@@ -170,5 +223,6 @@ stays under 3 % of the cap.
 
 `V03State` has no block producer, so nothing ticks the clock program. `Chain::set_now_ms(ms)` does
 what the sequencer's per-block tick leaves behind: it writes `ClockAccountData { block_id, timestamp: ms }`
-into the clock program's actor state on all three clock accounts, and later sends run at timestamp
-`ms`. `Chain::clock()` is the every-block clock actor that `AssertTimestamp` reads.
+into the clock program's actor state on the one clock account (`CLOCK_PROGRAM_ACCOUNT_ID`; rc1 had three),
+and later sends run at timestamp `ms`. `Chain::clock()` is the clock actor the engine reads with
+`ReadTimestamp` (ADR-083).

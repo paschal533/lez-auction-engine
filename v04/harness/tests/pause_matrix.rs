@@ -11,13 +11,13 @@
 //!
 //! Every mismatch is collected before the test fails, so one run reports the whole matrix.
 
+use harness::Key;
 use harness::{
     invariants,
     levels::{Fixture, expected, fixture, stale_fixture},
     levels_fixtures::grace_fixture,
     tier2::recommended_no_grace,
 };
-use lee::PrivateKey;
 use risk_core::{
     RiskArgs,
     pause::{FeedCase, Level, Op},
@@ -56,7 +56,7 @@ fn next(level: Level) -> Level {
 /// successfully; `Some(text)` must revert mentioning `text` and change nothing the world knows
 /// of.
 fn mismatch(f: &mut Fixture, want: Option<&str>, label: &str) -> Option<String> {
-    let keys: Vec<&PrivateKey> = f.signers.iter().collect();
+    let keys: Vec<&Key> = f.signers.iter().collect();
     let Some(text) = want else {
         let (_, outcome) =
             f.world

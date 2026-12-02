@@ -20,6 +20,7 @@ use lee_core::{
     account::{AccountId, Actor},
     program::PdaSeed,
 };
+use risk_core::math::mul_div_floor;
 
 /// Tag of an encoded [`Params`].
 pub const TAG_PARAMS: [u8; 8] = *b"MCKPAR01";
@@ -56,12 +57,19 @@ pub enum HostMsg {
     /// owner (accumulator = 1, so nominal = normalized).
     GenerateDebt { normalized_debt: u128 },
     /// At `P`, only from exactly the bound engine actor. Reads the oracle; if the position is
-    /// unsafe at `min_cr_ray`, sweeps the whole vault to `(custody, T)`, zeroes the position and
-    /// then reports [`Seized`] to `reply_to`.
+    /// unsafe at `min_cr_ray`, moves the collateral of [`seize_parts`] from the vault to
+    /// `(custody, T)`, takes that part of the position's debt (all of it, zeroing the position,
+    /// unless `max_debt` and `min_remainder` leave a remainder) and then reports [`Seized`] to
+    /// `reply_to`.
     LiquidatePosition {
         position: AccountId,
         custody: AccountId,
         reply_to: Actor,
+        /// The most normalized debt to seize; nonzero. `u128::MAX` seizes the whole position.
+        max_debt: u128,
+        /// The smallest normalized debt the position may keep: a remainder below it is seized
+        /// too, so a seizure never leaves dust.
+        min_remainder: u128,
     },
     /// At any host actor; replies `StateReply` to `from`.
     ReadState,
@@ -79,8 +87,9 @@ pub enum HostMsg {
     },
     /// `P` → its position. Adds normalized debt.
     AddDebt { normalized_debt: u128 },
-    /// `P` → its position, after the oracle read. Refuses a safe position; else sweeps the vault
-    /// to `custody` (VAULT seed), zeroes the position, then sends `Seized` to `reply_to`.
+    /// `P` → its position, after the oracle read. Refuses a safe position; else moves the seized
+    /// part of the vault (all of it for a whole seizure) to `custody` (VAULT seed), takes that
+    /// part of the debt, then sends `Seized` to `reply_to`.
     Seize(SeizeOrder),
     /// `P` → `P`, the last message of `LiquidatePosition` (Sentinel): the oracle read completed.
     Finish,
@@ -90,7 +99,8 @@ pub enum HostMsg {
     EngineFreezeNewDebt,
 }
 
-/// What `P` tells a position to seize: where to, whom to report to, and the reading to judge by.
+/// What `P` tells a position to seize: where to, whom to report to, the reading to judge by and
+/// how much of the position to take.
 #[derive(Debug, Clone, PartialEq, Eq, BorshSerialize, BorshDeserialize)]
 pub struct SeizeOrder {
     pub custody: AccountId,
@@ -99,6 +109,8 @@ pub struct SeizeOrder {
     pub collateral_def: AccountId,
     pub price_ray: u128,
     pub min_cr_ray: u128,
+    pub max_debt: u128,
+    pub min_remainder: u128,
 }
 
 /// A liquidation waiting for the oracle's `StateReply` (Read block scratch).
@@ -107,6 +119,8 @@ pub struct PendingLiquidation {
     pub position: AccountId,
     pub custody: AccountId,
     pub reply_to: Actor,
+    pub max_debt: u128,
+    pub min_remainder: u128,
 }
 
 /// The host's parameters, at `P`. The redemption price is read by the engine via `ReadState`.
@@ -207,15 +221,71 @@ pub fn vault_id(host: AccountId, owner: AccountId) -> AccountId {
     AccountId::for_public_pda(&host, &vault_seed(owner))
 }
 
-/// Whether a position is unsafe: `collateral × price < min_cr × debt` in RAY units, with the
-/// accumulator at one (nominal = normalized debt). Exact 256-bit products, no rounding.
+/// The part of a position one seizure takes.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct SeizeParts {
+    pub collateral: u128,
+    pub debt: u128,
+}
+
+/// What a seizure of at most `max_debt` takes from a position of `collateral` and `debt`: all of
+/// it when `debt <= max_debt` or the remainder `debt - max_debt` would be below `min_remainder`;
+/// otherwise `max_debt` of the debt with the proportional collateral, rounded down (the owner
+/// keeps the rounding, so the rest is never less collateralised than the whole was). A part
+/// whose collateral floors to 0 would be a debt with no collateral, a pure shortfall auction, so
+/// that too seizes the whole position.
+pub fn seize_parts(
+    collateral: u128,
+    debt: u128,
+    max_debt: u128,
+    min_remainder: u128,
+) -> SeizeParts {
+    let all = SeizeParts { collateral, debt };
+    let Some(remainder) = debt.checked_sub(max_debt) else {
+        return all;
+    };
+    if remainder < min_remainder {
+        return all;
+    }
+    // `max_debt < debt` here, so the quotient is below `collateral` and cannot overflow; a zero
+    // `debt` is the only way to divide by zero, and then `debt <= max_debt` returned above.
+    let part = mul_div_floor(collateral, max_debt, debt).expect("host: SeizeMath");
+    if part == 0 {
+        return all;
+    }
+    SeizeParts {
+        collateral: part,
+        debt: max_debt,
+    }
+}
+
+/// 1e27, the fixed-point unit of every ratio and price.
+const RAY: u128 = 1_000_000_000_000_000_000_000_000_000;
+
+/// Whether a position is unsafe: `collateral × RAY² < normalized_debt × min_cr_ray × price_ray`.
+/// The oracle's `price_ray` is collateral per coin (the engine's convention), so the collateral
+/// ratio is `collateral / (debt × price)`; the accumulator is one (nominal = normalized debt).
+/// Both sides are exact 384-bit products, compared as three 128-bit limbs, no rounding.
 pub fn is_unsafe(
     collateral: u128,
     normalized_debt: u128,
     price_ray: u128,
     min_cr_ray: u128,
 ) -> bool {
-    mul_wide(collateral, price_ray) < mul_wide(min_cr_ray, normalized_debt)
+    mul3_wide(collateral, RAY, RAY) < mul3_wide(normalized_debt, min_cr_ray, price_ray)
+}
+
+/// The exact product `a × b × c` as three 128-bit limbs, most significant first, which compare
+/// as the product does.
+fn mul3_wide(a: u128, b: u128, c: u128) -> [u128; 3] {
+    let (ab_high, ab_low) = mul_wide(a, b);
+    let (low_high, low_low) = mul_wide(ab_low, c);
+    // The full product is below 2^384, so `ab_high × c` is below 2^256 and the top limb cannot
+    // overflow.
+    let (high_high, high_low) = mul_wide(ab_high, c);
+    let (middle, carry) = low_high.overflowing_add(high_low);
+    let top = high_high.wrapping_add(u128::from(carry));
+    [top, middle, low_low]
 }
 
 /// The exact product `a × b` as `(high, low)` 128-bit halves, which compare as the product does.
@@ -245,8 +315,6 @@ fn mul_wide(a: u128, b: u128) -> (u128, u128) {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    const RAY: u128 = 1_000_000_000_000_000_000_000_000_000;
 
     fn account(byte: u8) -> AccountId {
         AccountId::new([byte; 32])
@@ -327,16 +395,200 @@ mod tests {
     }
 
     #[test]
-    fn unsafe_below_the_minimum_ratio_only() {
-        let min_cr = RAY * 3 / 2;
-        // 1_000 collateral at price 2: value 2_000 against required 1.5 × 1_000.
-        assert!(!is_unsafe(1_000, 1_000, 2 * RAY, min_cr));
-        // Exactly at the ratio is safe.
-        assert!(!is_unsafe(1_500, 1_000, RAY, min_cr));
-        assert!(is_unsafe(1_499, 1_000, RAY, min_cr));
-        // No debt is always safe; products beyond u128 are compared exactly.
-        assert!(!is_unsafe(0, 0, 0, min_cr));
-        assert!(is_unsafe(u128::MAX / 2, u128::MAX, RAY, min_cr));
+    fn mul3_wide_is_exact() {
+        assert_eq!(mul3_wide(0, u128::MAX, u128::MAX), [0, 0, 0]);
+        assert_eq!(mul3_wide(2, 3, 7), [0, 0, 42]);
+        assert_eq!(mul3_wide(1 << 64, 1 << 64, 1 << 64), [0, 1 << 64, 0]);
+        // (2^128 - 1)^3 = 2^384 - 3 * 2^256 + 3 * 2^128 - 1.
+        assert_eq!(
+            mul3_wide(u128::MAX, u128::MAX, u128::MAX),
+            [u128::MAX - 2, 2, u128::MAX]
+        );
+    }
+
+    /// The product `a × b × c` by 64-bit-limb schoolbook multiplication, as three 128-bit limbs
+    /// (most significant first). Independent of `mul_wide`/`mul3_wide`.
+    fn reference_mul3(a: u128, b: u128, c: u128) -> [u128; 3] {
+        const LOW: u128 = 0xFFFF_FFFF_FFFF_FFFF;
+        fn limbs(x: u128) -> [u128; 2] {
+            [x & LOW, x.wrapping_shr(64)]
+        }
+        fn mul(x: &[u128], y: &[u128]) -> Vec<u128> {
+            let mut out = vec![0u128; x.len().wrapping_add(y.len())];
+            for (i, xi) in x.iter().enumerate() {
+                let mut carry = 0u128;
+                for (j, yj) in y.iter().enumerate() {
+                    // xi * yj + out + carry < 2^128, so nothing wraps.
+                    let slot = i.wrapping_add(j);
+                    let cell = out.get_mut(slot).expect("in range");
+                    let total = xi.wrapping_mul(*yj).wrapping_add(*cell).wrapping_add(carry);
+                    *cell = total & LOW;
+                    carry = total.wrapping_shr(64);
+                }
+                *out.get_mut(i.wrapping_add(y.len())).expect("in range") = carry;
+            }
+            out
+        }
+        let ab = mul(&limbs(a), &limbs(b));
+        let abc = mul(&ab, &limbs(c));
+        let pair = |lo: usize| {
+            abc.get(lo).copied().unwrap_or(0)
+                | abc
+                    .get(lo.wrapping_add(1))
+                    .copied()
+                    .unwrap_or(0)
+                    .wrapping_shl(64)
+        };
+        [pair(4), pair(2), pair(0)]
+    }
+
+    #[test]
+    fn mul3_wide_matches_a_schoolbook_reference_including_the_middle_carry() {
+        // A fixed full-width triple; the carry into the top limb is exercised by the spread below.
+        let (a, b, c) = (u128::MAX, u128::MAX, 3);
+        assert_eq!(mul3_wide(a, b, c), reference_mul3(a, b, c));
+        // A deterministic spread of full-width triples (an LCG): about a quarter of them carry.
+        let mut state: u128 = 0x9E37_79B9_7F4A_7C15_F39C_C060_5CED_C834;
+        let mut next = || {
+            state = state
+                .wrapping_mul(0x2360_ED05_1FC6_5DA4_4385_DF64_9FCC_F645)
+                .wrapping_add(0x5851_F42D_4C95_7F2D_1405_7B7E_F767_814F);
+            state
+        };
+        let mut carries = 0u32;
+        for _ in 0..4_000 {
+            let (a, b, c) = (next(), next(), next());
+            let expected = reference_mul3(a, b, c);
+            assert_eq!(mul3_wide(a, b, c), expected, "{a} * {b} * {c}");
+            let (low_high, _) = mul_wide(mul_wide(a, b).1, c);
+            let (_, high_low) = mul_wide(mul_wide(a, b).0, c);
+            carries = carries.saturating_add(u32::from(low_high.checked_add(high_low).is_none()));
+        }
+        assert!(
+            carries > 100,
+            "the sample must exercise the carry: {carries}"
+        );
+    }
+
+    #[test]
+    fn unsafe_reads_the_price_as_collateral_per_coin() {
+        let min = RAY * 3 / 2;
+        assert!(!is_unsafe(500_000, 600_000, RAY / 2, min)); // ratio 1.67
+        assert!(is_unsafe(500_000, 600_000, RAY / 2, 2 * RAY));
+        assert!(is_unsafe(500_000, 600_000, RAY * 9 / 10, min)); // ratio 0.93
+        assert!(!is_unsafe(1_500, 1_000, RAY, min)); // exactly at the ratio
+        assert!(is_unsafe(1_499, 1_000, RAY, min));
+        assert!(!is_unsafe(0, 0, 0, min));
+        assert!(is_unsafe(u128::MAX / 2, u128::MAX, RAY, min));
+        assert!(is_unsafe(
+            50_000_000_000,
+            600_000,
+            2_000_000 * RAY,
+            u128::MAX
+        ));
+        assert!(!is_unsafe(u128::MAX, 1, 1, u128::MAX));
+    }
+
+    #[test]
+    fn partial_seize_is_proportional() {
+        assert_eq!(
+            seize_parts(1_000_000, 600_000, 200_000, 50_000),
+            SeizeParts {
+                collateral: 333_333,
+                debt: 200_000
+            }
+        );
+    }
+
+    #[test]
+    fn dust_remainder_seizes_fully() {
+        assert_eq!(
+            seize_parts(1_000_000, 600_000, 580_000, 50_000),
+            SeizeParts {
+                collateral: 1_000_000,
+                debt: 600_000
+            }
+        );
+    }
+
+    #[test]
+    fn the_remainder_at_min_remainder_exactly_stays_partial() {
+        // remainder 50_000 == min_remainder: partial; one less (49_999) is dust: whole
+        assert_eq!(
+            seize_parts(1_000_000, 600_000, 550_000, 50_000),
+            SeizeParts {
+                collateral: 916_666,
+                debt: 550_000
+            }
+        );
+        assert_eq!(
+            seize_parts(1_000_000, 600_000, 550_001, 50_000),
+            SeizeParts {
+                collateral: 1_000_000,
+                debt: 600_000
+            }
+        );
+    }
+
+    #[test]
+    fn a_part_with_no_collateral_seizes_fully() {
+        // floor(2 * 1 / 3) = 0: a chunk of debt with no collateral is not seized
+        assert_eq!(
+            seize_parts(2, 3, 1, 0),
+            SeizeParts {
+                collateral: 2,
+                debt: 3
+            }
+        );
+        assert_eq!(
+            seize_parts(0, 5, 2, 0),
+            SeizeParts {
+                collateral: 0,
+                debt: 5
+            }
+        );
+    }
+
+    #[test]
+    fn max_debt_max_reproduces_full_seizure() {
+        assert_eq!(
+            seize_parts(7, 3, u128::MAX, 0),
+            SeizeParts {
+                collateral: 7,
+                debt: 3
+            }
+        );
+    }
+
+    #[test]
+    fn rounding_favours_the_owner() {
+        assert_eq!(
+            seize_parts(10, 3, 1, 1),
+            SeizeParts {
+                collateral: 3,
+                debt: 1
+            }
+        );
+    }
+
+    proptest::proptest! {
+        #[test]
+        fn the_rest_is_never_less_collateralised(
+            c in 0_u128..(1 << 60),
+            d in 2_u128..(1 << 60),
+            cut in 1_u128..(1 << 60),
+            min_seed in 0_u128..(1 << 60),
+        ) {
+            let min_remainder = min_seed.checked_rem(d).expect("d >= 2"); // in 0..d
+            // Every operand is below 2^60, so no operation here can wrap (products below 2^120).
+            let max_debt = cut.checked_rem(d.wrapping_sub(1)).expect("d >= 2").wrapping_add(1); // in 1..d
+            let part = seize_parts(c, d, max_debt, min_remainder);
+            proptest::prop_assert!(part.collateral <= c && part.debt <= d);
+            // (c - part.collateral) / (d - part.debt) >= c / d, cross-multiplied (< 2^120).
+            let kept = c.wrapping_sub(part.collateral).wrapping_mul(d);
+            let owed = c.wrapping_mul(d.wrapping_sub(part.debt));
+            proptest::prop_assert!(kept >= owed);
+        }
     }
 
     #[test]

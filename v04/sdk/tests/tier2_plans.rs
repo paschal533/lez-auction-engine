@@ -7,12 +7,13 @@
 use std::collections::BTreeSet;
 
 use engine_core::msg::EngineMsg;
+use harness::Key;
 use harness::{
     Chain, World,
     tier2::tier2_collateral_args,
-    world::{RAY, SALT, SLACK_MS},
+    world::{CLOCK_GRANULARITY_MS, RAY, SALT, SLACK_MS},
 };
-use lee::{AccountId, Actor, PrivateKey};
+use lee::{AccountId, Actor};
 use risk_core::EngineExtArgs;
 use sdk::{
     Deployment, InitArgs, OracleBounds, Plan, RiskArgs, SetEngineParamsArgs, StateSource, fit_gas,
@@ -39,7 +40,7 @@ fn set(actors: &[Actor]) -> BTreeSet<Actor> {
 
 /// Simulates `plan` (it must pass and fit the gas cap), applies it signed by `keys`, and checks
 /// every actor the run changed is declared.
-fn run(w: &mut World, label: &str, plan: &Plan, keys: &[&PrivateKey]) {
+fn run(w: &mut World, label: &str, plan: &Plan, keys: &[&Key]) {
     let cycles = simulate_with(&InProcess(&w.chain), w.chain.catalog(), plan, w.admin)
         .unwrap_or_else(|err| panic!("{label} simulates: {err}"));
     fit_gas(cycles).unwrap_or_else(|err| panic!("{label} fits the gas cap: {err}"));
@@ -150,6 +151,7 @@ fn init_and_set_engine_params_plans_declare_every_touched_actor() {
             ref_oracle: None,
             protocol_genesis: None,
             ext: clamped,
+            clock_granularity_ms: CLOCK_GRANULARITY_MS,
         },
     )
     .expect("the init plan builds");

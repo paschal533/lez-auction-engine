@@ -10,7 +10,8 @@ workspace = true
 # Pure Tier 2 risk logic (ADR-069, ADR-076): v04-only, builds for the host and the riscv guest.
 [features]
 borsh = ["dep:borsh"]
-# The `legacy`/`recommended` parameter presets (ADR-082); never enabled on chain.
+# The `RiskArgs`/`EngineExtArgs` presets and the stairstep schedule preset (ADR-082, ADR-079);
+# never enabled on chain.
 presets = []
 
 [dependencies]

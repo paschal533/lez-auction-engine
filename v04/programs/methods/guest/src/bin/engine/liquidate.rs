@@ -4,7 +4,8 @@
 //! 1. `Bump { position, nonce }` to the record (LIQREC seed): `nonce == count`, then `count + 1`;
 //! 2. `Open` to the auction `auction_actor(E, K, position, nonce)` (AUCTION seed);
 //! 3. `LiquidatePosition { custody: auction vault, reply_to: auction }` to the host (which checks
-//!    `from == (K, E)`, sweeps the position vault to custody, then reports `Seized`);
+//!    `from == (K, E)`, moves the seized part of the position vault (all of it for a whole
+//!    seizure) to custody, then reports `Seized`);
 //! 4. `Finish` to the auction: depth-first order runs it after every earlier subtree, so it sees
 //!    the whole conversation (Sentinel).
 //!
@@ -26,6 +27,7 @@ use lee_core::{
     program::{ReceiveInput, Response, SyncMessage},
 };
 use mock_host_core::HostMsg;
+use risk_core::{ChunkLimit, NoRoom, Room, chunk_limit};
 
 use crate::admin::{engine, engine_sender};
 
@@ -36,6 +38,7 @@ pub struct LiqCtx {
     pub keeper: AccountId,
     pub now_ms: u64,
     pub price_ray: u128,
+    pub min_cr_ray: u128,
 }
 
 /// At the config: the observed liquidation from exactly `collateral_actor(E, K, def)`.
@@ -52,8 +55,27 @@ pub fn on_liq_ctx(input: &ReceiveInput, c: &LiqCtx, collateral: CollateralState)
     if cfg.pending_read.is_some() || collateral.config != k.account_id {
         fail(EngineError::WrongAccount("config"));
     }
+    let room = Room {
+        type_cap: collateral.type_cap,
+        type_reserved: collateral.type_reserved,
+        global_cap: cfg.global_cap,
+        global_reserved: cfg.global_reserved,
+    };
+    // Before any message: a full cap refuses as the quote's cap check does, and nothing moves.
+    let max_debt = match chunk_limit(
+        &room,
+        collateral.penalty_bps,
+        collateral.ext.risk.max_liquidation_debt,
+        collateral.debt_floor,
+    ) {
+        Ok(ChunkLimit::Unlimited) => u128::MAX,
+        Ok(ChunkLimit::Debt(chunk)) => chunk,
+        Err(NoRoom) => fail(EngineError::CapacityExhausted),
+    };
     let auction = auction_actor(e, k.account_id, c.position, c.nonce);
     let vault = vault_holding(e, cfg.token, auction.account_id);
+    // Read before `collateral` moves into `Open`.
+    let collateral_debt_floor = collateral.debt_floor;
     let bump = SyncMessage::new(
         record_actor(e, k.account_id, c.position),
         &EngineMsg::Bump {
@@ -74,6 +96,7 @@ pub fn on_liq_ctx(input: &ReceiveInput, c: &LiqCtx, collateral: CollateralState)
         collateral: Box::new(collateral),
         global_cap: cfg.global_cap,
         global_reserved: cfg.global_reserved,
+        min_cr_ray: c.min_cr_ray,
     };
     let open = SyncMessage::new(auction, &open).with_pda_seeds([auction_seed(
         k.account_id,
@@ -84,6 +107,8 @@ pub fn on_liq_ctx(input: &ReceiveInput, c: &LiqCtx, collateral: CollateralState)
         position: c.position,
         custody: vault.account_id,
         reply_to: auction,
+        max_debt,
+        min_remainder: collateral_debt_floor,
     };
     Response::keep_state()
         .send(bump)
@@ -100,7 +125,7 @@ pub fn on_bump(input: &ReceiveInput, position: AccountId, nonce: u64) -> Respons
         fail(EngineError::WrongAccount("record"));
     }
     let current = if input.pre_state.as_ref().is_empty() {
-        if !input.is_authorized {
+        if !input.is_authorized() {
             fail(EngineError::WrongAccount("record"));
         }
         LiquidationRecordState {

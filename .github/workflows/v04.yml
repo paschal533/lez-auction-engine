@@ -1,8 +1,9 @@
 name: v04
-# The LEZ v0.4.0-rc1 port (Plan 5): the separate `v04` workspace and the shared crates it uses.
-# Host toolchain: Rust 1.98.1 from v04/rust-toolchain.toml (as LEZ v0.4.0-rc1). Guests: built by
-# risc0_build during `cargo test` with the pinned rzup components (r0vm 3.0.5, see
-# .github/actions/install-risc0). librocksdb-sys (via LEZ) needs libclang.
+# The LEZ v0.4.1 port (Plan 5, re-ported to v0.4.1 by Plan 13): the separate `v04` workspace and the
+# shared crates it uses. Host toolchain: Rust 1.98.1 from v04/rust-toolchain.toml. Guests: built by
+# risc0_build (`cargo build -p methods`, then reused by `cargo test`) with the pinned rzup components
+# (r0vm 3.1.0 for risc0-zkvm 3.1.0, see .github/actions/install-risc0), and checked against LEZ
+# v0.4.1's deploy limits (v04/scripts/check-elf-limits.sh). librocksdb-sys (via LEZ) needs libclang.
 # The standalone-sequencer e2e (v04/scripts/e2e.sh) runs in .github/workflows/v04-e2e.yml.
 on:
   push:
@@ -41,12 +42,25 @@ jobs:
           rustup toolchain install || rustup toolchain install 1.98.1 --profile default
           cargo --version | grep -q "1.98.1"
       - uses: ./.github/actions/install-risc0
+        with: { r0vm: "3.1.0" }
       - uses: Swatinem/rust-cache@v2
-        with: { workspaces: v04, shared-key: v04 }
+        with: { workspaces: v04, shared-key: v04-lez-v041 }
       # Our crates only: `--all` would also format the shared crates (crates/*) under rules their own CI owns.
       - run: cargo fmt -p risk_core -p engine_core -p methods -p mock_host_core -p oracle_core -p token_core -p harness -p sdk -- --check
       # Ruling R-2b: guests are built by `cargo test`, not by clippy (the methods build script fails under clippy).
       - run: RISC0_SKIP_BUILD=1 cargo clippy --locked --workspace --all-targets -- -D warnings
       # `sdk::session` is behind the `session` feature (ruling R-1a), so the default clippy above skips it.
       - run: RISC0_SKIP_BUILD=1 cargo clippy --locked -p sdk --all-targets --features session -- -D warnings
+      # The guests, built once here (risc0_build) and reused by `cargo test` below.
+      - run: cargo build --locked -p methods
+      # LEZ v0.4.1's loader refuses a program over 8 PT_LOAD segments or 4 MiB of loadable memory.
+      - name: guest ELFs within the deploy limits
+        run: |
+          set -euo pipefail
+          guests=target/riscv-guest/methods/v04-guests/riscv32im-risc0-zkvm-elf/release
+          mapfile -t elfs < <(find "$guests" -maxdepth 1 -type f ! -name '*.*' | sort)
+          [[ ${#elfs[@]} -gt 0 ]] || { echo "no guest ELFs in $guests" >&2; exit 1; }
+          bash scripts/check-elf-limits.sh "${elfs[@]}"
       - run: cargo test --locked --workspace
+      # `--workspace` leaves the `session` feature off, so the SDK's session-plan tests run here.
+      - run: cargo test --locked -p sdk --features session

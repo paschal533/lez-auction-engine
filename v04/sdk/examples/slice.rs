@@ -1,4 +1,4 @@
-//! The liquidation slice end to end on a live LEZ v0.4.0-rc1 sequencer, through the SDK:
+//! The liquidation slice end to end on a live LEZ v0.4.1 sequencer, through the SDK:
 //! `init → set collateral → open an unsafe position (mock host) → liquidate → partial bid →
 //! final bid → claim leftover`, printing each transaction's hash, simulated cycles, declared
 //! `gas_limit` and the fee charged (the payer's balance before and after), and asserting the end
@@ -9,7 +9,8 @@
 //! - `TOKEN_PROGRAM`, `ORACLE_PROGRAM`, `HOST_PROGRAM`, `RELAY_PROGRAM`, `ENGINE_PROGRAM`: the
 //!   deployed program accounts (the loader's header accounts);
 //! - `PAYER`: the fee payer, whose key the wallet (`LEE_WALLET_HOME_DIR`) holds;
-//! - optional `RUN_TAG` (fresh actor keys per tag) and `SLACK_MS` (the config's clock slack).
+//! - optional `RUN_TAG` (fresh actor keys per tag), `SLACK_MS` (the config's clock slack) and
+//!   `CLOCK_GRANULARITY_MS` (the config's clock granularity, default 1 000 ms).
 //!
 //! Every other actor (admin, host params, token definitions, owners, keeper, bidder) signs with a
 //! key derived from `RUN_TAG` and its label; only the payer pays fees.
@@ -42,14 +43,34 @@ const PARTIAL: u128 = 100_000;
 const TARGET: u128 = 660_000;
 const FUNDS: u128 = 1_000_000;
 
-/// Half the price at which the position would sit exactly at the minimum ratio.
+/// The factor of `debt / collateral` published as the unsafe price (the harness's
+/// `SCENARIO_PRICE_FACTOR_RAY`).
+const SCENARIO_PRICE_FACTOR_RAY: u128 = RAY * 3 / 4;
+
+/// The price at which `(collateral, debt)` is unsafe at [`MIN_CR_RAY`]: the scenario factor, or,
+/// if that leaves the position safe, a price 25 % past the threshold.
 fn unsafe_price(collateral: u128, debt: u128) -> Res<u128> {
-    let price = debt
-        .checked_mul(MIN_CR_RAY)
-        .and_then(|needed| needed.checked_div(collateral))
-        .and_then(|at_ratio| at_ratio.checked_div(2))
+    let scenario = debt
+        .checked_mul(SCENARIO_PRICE_FACTOR_RAY)
+        .and_then(|scaled| scaled.checked_div(collateral))
         .ok_or("unsafe price overflows")?
         .max(1);
+    let price = if is_unsafe(collateral, debt, scenario, MIN_CR_RAY) {
+        scenario
+    } else {
+        let required = debt
+            .checked_mul(MIN_CR_RAY)
+            .and_then(|needed| needed.checked_div(RAY))
+            .filter(|required| *required > 0)
+            .ok_or("unsafe price overflows")?;
+        collateral
+            .checked_mul(RAY)
+            .map(|scaled| scaled.div_ceil(required))
+            .and_then(|threshold| threshold.checked_mul(5))
+            .and_then(|raised| raised.checked_div(4))
+            .and_then(|raised| raised.checked_add(1))
+            .ok_or("unsafe price overflows")?
+    };
     if !is_unsafe(collateral, debt, price, MIN_CR_RAY) {
         return Err("the position is not unsafe at the published price".into());
     }
@@ -71,6 +92,7 @@ async fn engine_up(live: &mut Live, s: &Setup, slack_ms: u64) -> Res<Deployment>
         ref_oracle: None,
         protocol_genesis: None,
         ext: risk_core::EngineExtArgs::legacy(),
+        clock_granularity_ms: live.clock_granularity_ms,
     };
     let init = sdk::plan_init(s.p.engine, admin.account, args)?;
     live.run("engine: Init", &init).await?;
@@ -78,7 +100,7 @@ async fn engine_up(live: &mut Live, s: &Setup, slack_ms: u64) -> Res<Deployment>
     let config = engine_core::actors::config_actor(s.p.engine, admin.account, SALT);
     let snapshot = live.snapshot(&[config.account_id]).await?;
     let d = Deployment::load(&snapshot, s.p.engine, config.account_id)?;
-    let now = live.now_ms().await?;
+    let now = live.claim_ms().await?;
     let set = sdk::plan_set_collateral(
         &d,
         s.collateral_def,
@@ -132,7 +154,7 @@ async fn auction(live: &mut Live, s: &Setup, d: &Deployment) -> Res<()> {
         collateral_def: s.collateral_def,
         position,
         nonce,
-        now_ms: live.now_ms().await?,
+        now_ms: live.claim_ms().await?,
     };
     let host_actors = s.seized_actors(owner.account);
     let liq = sdk::plan_liquidate(d, &args, &host_actors)?;
@@ -151,7 +173,7 @@ async fn auction(live: &mut Live, s: &Setup, d: &Deployment) -> Res<()> {
             nonce,
             max_debt_in,
             min_collateral_out: 0,
-            now_ms: live.now_ms().await?,
+            now_ms: live.claim_ms().await?,
         };
         let bid = sdk::plan_bid(d, &args)?;
         live.run(label, &bid).await?;
@@ -197,14 +219,15 @@ async fn main() -> Res<()> {
     let programs = Programs::from_env()?;
     let slack_ms = sdk::session::slack_ms_from_env()?;
     let tag = std::env::var("RUN_TAG").unwrap_or_else(|_| "slice".into());
-    let mut live = Live::connect(tag)?;
+    let granularity_ms = sdk::session::clock_granularity_ms_from_env()?;
+    let mut live = Live::connect(tag, granularity_ms)?;
     println!(
         "payer {} balance {}",
         live.payer,
         live.client.get_account_balance(live.payer).await?
     );
     println!(
-        "head clock {} ms, slack {slack_ms} ms",
+        "head clock {} ms, slack {slack_ms} ms, clock granularity {granularity_ms} ms",
         live.now_ms().await?
     );
     let first_price = ("oracle: safe price", SAFE_PRICE_RAY);

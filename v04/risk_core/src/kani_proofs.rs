@@ -174,4 +174,26 @@ mod proofs {
         let back = mul_div_floor(price, RAY, keep);
         assert!(matches!(back, Ok(b) if b <= cap));
     }
+
+    /// Plan 11 (ADR-077): for schedule bounds `first <= max <= 3_000`, `floor <= 3_000`,
+    /// `under <= 10_000` and `slope <= 50_000`, the health cap lies in `[first, max]` and is at
+    /// least `min(max, max(floor, first))`.
+    /// Run it with `cargo kani -p risk_core --harness health_cap_within_floor_and_schedule`.
+    /// Status: written, not run (Kani is not installed). Do not cite it as proven.
+    #[kani::proof]
+    fn health_cap_within_floor_and_schedule() {
+        use crate::health::discount_cap_bps;
+        let (first, max, floor, under, slope): (u16, u16, u16, u16, u16) = (
+            kani::any(),
+            kani::any(),
+            kani::any(),
+            kani::any(),
+            kani::any(),
+        );
+        kani::assume(first <= max && max <= 3_000 && floor <= 3_000);
+        kani::assume(under <= 10_000 && slope <= 50_000);
+        let cap = discount_cap_bps(under, slope, floor, first, max);
+        assert!(first <= cap && cap <= max);
+        assert!(cap >= max.min(floor.max(first)));
+    }
 }

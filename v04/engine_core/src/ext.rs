@@ -91,8 +91,13 @@ impl CollateralState {
 
 /// `RiskArgs::validate` as an engine refusal: any out-of-bound field is `InvalidConfig`.
 pub fn validate_risk(risk: &RiskArgs, args: &CollateralArgs) -> Result<(), EngineError> {
-    risk.validate(args.max_oracle_age_ms, args.band_lo_bps, args.band_hi_bps)
-        .map_err(|_| EngineError::InvalidConfig)
+    risk.validate(
+        args.max_oracle_age_ms,
+        args.band_lo_bps,
+        args.band_hi_bps,
+        args.debt_floor,
+    )
+    .map_err(|_| EngineError::InvalidConfig)
 }
 
 /// `EngineExtArgs::validate` as an engine refusal: any out-of-bound field is `InvalidConfig`.

@@ -131,7 +131,7 @@ fn new_definition(
     initial_to: Option<AccountId>,
     initial_supply: u128,
 ) -> Response {
-    assert!(input.is_authorized, "token: Unauthorized");
+    assert!(input.is_authorized(), "token: Unauthorized");
     assert!(input.pre_state.as_ref().is_empty(), "token: AlreadyExists");
     let state = Response::set_state(encode(&Definition::new(initial_supply, minter)));
     match initial_to {
@@ -151,7 +151,7 @@ fn forward_debit(
     to: Option<AccountId>,
     action: DebitAction,
 ) -> Response {
-    assert!(input.is_authorized, "token: Unauthorized");
+    assert!(input.is_authorized(), "token: Unauthorized");
     let owner = input.receiver.account_id;
     assert_ne!(to, Some(owner), "token: SelfTransfer");
     let holding = holding_actor(token(input), owner, definition);

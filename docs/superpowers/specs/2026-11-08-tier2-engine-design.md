@@ -607,7 +607,7 @@ d_cap = min(sched_max, max(health_floor_bps, sched_0, under * health_slope_bps /
 
 The snapshotted schedule becomes `points.map(|p| min(p.discount_bps, d_cap))`, still a valid
 non-decreasing schedule whose first point is unchanged (`d_cap >= sched_0`). The cap is written once;
-`quote_bid` and every bid are untouched, so the per-bid cost is zero. A barely-unsafe owner
+`quote_bid` is untouched and the rule adds no per-bid computation (as built, Plan 11 as a whole still raised `Bid` by about 5,700 to 7,100 cycles, mostly the larger collateral state; `v04/CYCLES.md`). A barely-unsafe owner
 (`h` near 1) is sold at no more than `health_floor_bps`; a deeply under-water position keeps the
 full schedule and clears (Euler reverse Dutch, Kamino solvency cap).
 
@@ -636,6 +636,65 @@ Errors: none new. Tests: `barely_unsafe_owner_capped_at_the_floor`,
 `capped_schedule_validates`, `safe_at_engine_price_gets_the_floor`; Kani
 `health_cap_within_floor_and_schedule`; harness `health_cap_is_snapshotted_at_seize`,
 `capped_auction_still_clears_at_the_floor`. Cycles: ~4 `mul_div` on `Liquidate` (~10,000).
+
+**As built (Plan 11, ADR-077, ADR-078).**
+
+- **Where.** `risk_core::health::{HealthInput, under_bps, discount_cap_bps, cap_schedule}`;
+  `quote_seized` calls `cap_schedule` with the amounts the host reports in `Seized`, so a chunk
+  (§3.5) is capped by its own reported amounts. `min_cr_ray` is carried `PendingObserve` → `LiqCtx`
+  → `Open` → `QuoteCtx`, each appended last; `EngineMsg::LiqCtx` and `EngineMsg::Open` gain it with
+  no index move. The capped schedule also feeds the D4 stale floor (ADR-074), the auction's
+  snapshot and `Auction::open`. The cap is computed once, at `Seized`: a later `SetCollateral` does
+  not change a live auction, and between two chunks a setting change binds only the next chunk
+  (`a_setting_change_between_chunks_binds_only_the_next_chunk`).
+- **Rounding and saturation (R11-6).** `value` floors, the required value ceils, `under` floors (the direct shortfall form, see the deviations below).
+  Overflow or a zero divisor never refuses: a `value` overflow, `P = 0` or `D = 0` give
+  `under = 0`; an overflow of the required value gives `under = 10_000`. The health rule never
+  refuses a `Liquidate` (`extreme_inputs_saturate_and_never_refuse`). `slope = 0` returns the
+  schedule unchanged and requires `floor = 0`. A `None` from `cap_schedule` is unreachable and maps
+  to `EngineError::Math`.
+- **Parameters (R11-5).** `RiskArgs` gains `health_slope_bps: u16, health_floor_bps: u16,
+  max_liquidation_debt: u128`, appended in that order; legacy `0, 0, 0`, recommended `10_000, 500,
+  0`. `validate` takes `debt_floor` as a fourth argument. Bounds as in the table above.
+- **Recorded deviations.**
+  - **R11-1 (384 bits).** "Exact 256-bit products" above is not enough: `C · RAY²` and
+    `D · min_cr · P` are three-factor products of up to 384 bits. `is_unsafe` keeps its signature
+    and compares them exactly as three 128-bit limbs (`mul3_wide`, checked against a schoolbook
+    reference by `mul3_wide_matches_a_schoolbook_reference_including_the_middle_carry`).
+  - **R11-2 (the ratio rises, not the price).** The harness does not adjust the scenario's price.
+    `harness::world::MIN_CR_RAY` and `sdk::session::MIN_CR_RAY` become `2 · RAY`, so the standard
+    scenario `(500_000, 600_000)` is unsafe at both prices the tests use (ratios 0.93 and 1.67) and
+    no quoted amount or `CYCLES.md` row moves. `open_unsafe_position` keeps its price
+    (`SCENARIO_PRICE_FACTOR_RAY`) and falls back to a price 25 % past the threshold only if the
+    position is not unsafe there.
+  - **Direct shortfall form (R11-6, §3.4 formula).** The formula above goes through `h` (`h = value · RAY / required`, `under = (RAY − h) · 10_000 / RAY`), and ruling R11-6 says "`h` floors". The code (`risk_core::health::under_bps`) computes `under = floor((required − value) · 10_000 / required)` directly, with no intermediate `h`, so it is the same quantity in one division, and it is `under` that floors. Saturation is as R11-6 says, except that there is no `h` overflow case.
+  - **Execution-time setup edits (Task 1).** The convention fix inverts every test that names a
+    price by its safety, which R11-2 did not foresee. In `harness/tests/mock_host.rs`,
+    `OWNER_COLLATERAL` goes from 10_000 to 1_000_000, `SAFE_PRICE` and `UNSAFE_PRICE` swap, and
+    `seize_from_another_params_actor_reverts` publishes `UNSAFE_PRICE` as the rogue oracle price;
+    no assertion changed. `liquidate_safe_position_reverts` keeps its assertions (`host:
+    PositionSafe`, no auction, no record, collateral untouched) and changes its setup only: the
+    standard position is unsafe at every price inside the feed's sanity window (ratio 1.67 at 0.5),
+    so the test opens its own `(2_000_000, 600_000)` at price `RAY` (ratio 3.33 against 200 %).
+- **Not verified by Kani.** The harness `health_cap_within_floor_and_schedule`
+  (`risk_core/src/kani_proofs.rs`) was written but has never been compiled or run (Kani is not
+  installed in the build environment, R11-10). The property is checked by its proptest twin,
+  `health_cap_within_floor_and_schedule_prop`, and is not claimed as proven.
+- **Tests.** As named above; the harness tests are in `v04/harness/tests/health_cap.rs`, which also
+  holds `a_chunk_has_the_health_of_its_position` and `a_setting_change_between_chunks_binds_only_the_next_chunk`.
+  The ones that prove the convention: `unsafe_reads_the_price_as_collateral_per_coin`
+  (`mock_host_core`), `a_position_safe_at_collateral_per_coin_is_not_seized`
+  (`harness/tests/mock_host.rs`).
+- **Migration.** Local 0.4 state does not decode after this plan (appended fields: `RiskArgs`,
+  `QuoteCtx.min_cr_ray`, `PendingObserve.min_cr_ray`, the host's `PendingLiquidation` and
+  `SeizeOrder`); in particular an observation in flight (`PendingObserve`) from before the change
+  does not decode. Recreate local state; tags unchanged.
+- **Cycles.** `Liquidate` (Tier 2 preset, ring full) 909,608 → 926,673 (+17,065, health cap and
+  chunk limit together; the estimates in §3.4 and §3.5 were about 10,000 and 8,000), still under its
+  1,000,000 budget (`v04/CYCLES.md`, "Plan 11 re-measure").
+- **Evidence scope.** The `tier2` e2e stage printed `health_cap ok: 500` on a standalone sequencer,
+  run locally on 2026-11-24. There is no hosted CI run for Plan 11 yet, and the workspace test run
+  for Plan 11 has not been recorded yet.
 
 ### 3.5 E5 — Chunked partial liquidation (F1, R3)
 
@@ -677,6 +736,43 @@ liquidation at a constant price, equal up to per-chunk rounding), `capacity_refu
 the existing `liquidate_opens_an_auction_and_pays_the_keeper` keeps passing (legacy).
 Cycles: two `mul_div` at the config, one at the host; no new executions (~8,000 on `Liquidate`).
 
+**As built (Plan 11, ADR-078).**
+
+- **Where.** `risk_core::chunk::{Room, ChunkLimit, NoRoom, chunk_limit}`; `on_liq_ctx` builds the
+  `Room` from the type's and the config's caps and reservations and computes `max_debt` before sending
+  any message (a full cap refuses there with 6033, nothing moves), then sends `Bump`, `Open` and a
+  third message, `LiquidatePosition`, carrying `max_debt`. The host interface is v3: `LiquidatePosition` (and the host's `PendingLiquidation`
+  and `SeizeOrder`) gain `max_debt` and `min_remainder`, appended last; the host refuses
+  `max_debt = 0` (`host: BadMaxDebt`). `mock_host_core::seize_parts` splits the position.
+- **Recorded deviations.**
+  - **R11-3 (chunking is opt-in).** The text above reads as if room fitting always applied. It
+    would turn today's legacy refusals into partial liquidations, so chunking is on only when
+    `max_liquidation_debt > 0`; with 0 the config sends `max_debt = u128::MAX` and does no room
+    check, and legacy behaviour is today's (the quote's cap check still refuses, as before).
+  - **R11-4 (nothing reserved, room below the floor).** The config sends `max_debt = u128::MAX`:
+    a full seizure, and the "alone" rule decides, as today. A limit below `debt_floor` with
+    something reserved is `CapacityExhausted` (6033) at the config, before the host is asked.
+  - **Partial seizure with no collateral (execution-time ruling, Task 2).** If the collateral part
+    of a partial seizure floors to 0 the host seizes the whole position instead, because a chunk
+    with debt and no collateral is a pure shortfall auction that the engine may refuse, which would
+    leave a tiny-collateral position unliquidatable in chunks (`a_part_with_no_collateral_seizes_fully`).
+- **Room and chunk.** The free room is the smaller headroom of the two caps (a reservation above
+  its cap counts as no room); the chunk is `min(max_liquidation_debt, floor(room · 10_000 / (10_000
+  + penalty_bps)))`. `max_liquidation_debt` is 0 or at least `debt_floor` (`validate`). The SDK
+  fills it: `recommended_risk_for(bounds, type_cap, penalty_bps, debt_floor)` (R11-7).
+- **Dust.** A remainder below `debt_floor` is seized with the chunk and may exceed the room; the
+  quote's cap check then refuses it (6033) unless the auction is alone, and nothing moves
+  (`a_dust_remainder_over_the_room_is_refused_when_not_alone`).
+- **Tests.** The host tests as named above plus `the_remainder_at_min_remainder_exactly_stays_partial`
+  and `a_zero_max_debt_is_refused`; the harness tests are in `v04/harness/tests/chunks.rs`. The
+  chunk fixture turns the TWAP, stale-bid, health and grace fields off because chunking does not
+  depend on them.
+- **Not changed.** The upstream host: its port has to implement the same two arguments and the
+  corrected price convention (`docs/architecture/hooks.md`). `max_debt = u128::MAX` reproduces v2.
+- **Evidence scope.** The `tier2` e2e stage printed `chunks ok: nonces 0,1` (two chunks of one
+  position) on a standalone sequencer, run locally on 2026-11-24; no hosted CI run exists for
+  Plan 11 yet.
+
 ### 3.6 E6 — Stairstep preset for private bidding (U6)
 
 The shared schedule is piecewise-linear (`Schedule::discount_ray`, `schedule.rs:56-75`) and holds its
@@ -701,6 +797,29 @@ Tests: `stairstep_is_a_valid_schedule`, `stairstep_quote_constant_within_a_step`
 design-log:811 and is re-measured in M4); harness `stairstep_auction_quote_survives_a_proving_window`.
 Documented in `pricing-model.md` as the recommended schedule for privacy-heavy deployments.
 Cycles: none.
+
+**As built (Plan 11, ADR-079).**
+
+- **Where.** `risk_core::presets::{stairstep, stairstep_private, PRIVATE_BID_PROVE_MS}`,
+  re-exported by the SDK. Nothing on chain changes. `stairstep` refuses `levels = 0`
+  (`EmptySchedule`), more than 4 levels (`TooManyPoints`), a discount past `u16`
+  (`DiscountAboveMax`) and a step too short for its riser or a time past `u64`
+  (`TimeNotIncreasing`); anything else is `Schedule::new`'s verdict.
+- **The preset.** `stairstep_private()` = `stairstep(200, 250, 4, 1_800_000)`: 200 bps start, 250
+  rise, 4 levels, 1_800_000 ms steps, 1 ms risers; points `(0, 200)`, `(1_799_999, 200)`,
+  `(1_800_000, 450)`, `(3_599_999, 450)`, `(3_600_000, 700)`, `(5_399_999, 700)`,
+  `(5_400_000, 950)`.
+- **The margin.** `PRIVATE_BID_PROVE_MS` = 938_200 (design-log:811). `938_200 · 3 / 2 + 300_000 =
+  1_707_300 < 1_800_000`, a margin of 92_700 ms; the assertion is
+  `stairstep_step_exceeds_measured_private_proving_time`, in `v04/harness/tests/stairstep.rs`
+  (not in `risk_core`) because `MAX_SLACK_MS` is in `engine_core`. The constant is re-measured in M4.
+- **The health cap interacts.** With the recommended floor (500 bps) a barely unsafe owner's
+  stairstep is flattened to 200, 450, 500, 500 (ADR-077); `stairstep_auction_quote_survives_a_proving_window`
+  runs with the cap on but not binding (cap 950), so its assertions use the 200 and 450 steps only.
+- **Tests.** `stairstep_is_a_valid_schedule`, `stairstep_quote_constant_within_a_step`,
+  `the_riser_has_no_interior_millisecond`, `stairstep_refuses_bad_shapes` (`risk_core`); the two
+  harness tests above. Documented in `pricing-model.md` §1.
+- **Cycles.** None.
 
 ### 3.7 E7 — Per-type deficit ledger and the mint bucket (F4, R6)
 

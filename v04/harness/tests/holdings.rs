@@ -4,8 +4,9 @@
 //! debit a holding; a credit reaches only the holding it names; and a credit can no longer
 //! pre-block a definition address.
 
+use harness::Key;
 use harness::{Chain, World, bidding::Bidder, expect_revert, world::RAY};
-use lee::{AccountId, Actor, PrivateKey, error::LeeError};
+use lee::{AccountId, Actor, error::LeeError};
 use lee_core::program::TransactionEvent;
 use token_core::{DebitAction, Definition, Holding, TokenMsg, holding_actor};
 
@@ -125,7 +126,7 @@ struct Tokens {
     token: AccountId,
     def: AccountId,
     a: AccountId,
-    a_key: PrivateKey,
+    a_key: Key,
     b: AccountId,
 }
 

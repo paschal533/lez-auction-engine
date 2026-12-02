@@ -18,11 +18,11 @@ use engine_core::{
 };
 use harness::{
     World, expect_revert, invariants,
-    world::{Forward, SLACK_MS},
+    world::{Forward, Owner, RAY, SLACK_MS},
 };
 use lee::{AccountId, Actor};
 use mock_host_core::{Params, Position, TAG_PARAMS};
-use risk_core::RiskArgs;
+use risk_core::{RiskArgs, RiskError};
 use token_core::TokenMsg;
 
 const COLLATERAL: u128 = 500_000;
@@ -144,13 +144,24 @@ fn liquidate_opens_an_auction_and_pays_the_keeper() {
 
 #[test]
 fn liquidate_safe_position_reverts() {
-    let (mut w, position) = world_with_position();
-    w.set_price(harness::world::SAFE_PRICE_RAY);
+    // The oracle number is collateral per coin. The standard position is unsafe at every price
+    // the feed accepts (its sanity window is [R / 2, 2R] = [0.5, 2]), so this test opens its own,
+    // larger one: 4 x the collateral at price 1 is a ratio of 3.33, above the host's 200 %.
+    let mut w = World::new();
+    w.set_now_ms(T);
+    let safe_collateral = COLLATERAL.checked_mul(4).expect("collateral fits");
+    let (key, account, position) = w.open_position("owner-safe", safe_collateral, DEBT);
+    w.owners.push(Owner {
+        key,
+        account,
+        position,
+    });
+    w.set_price(RAY);
     expect_revert(w.liquidate(position, 0), "host: PositionSafe");
     invariants::check(&w);
     assert_eq!(auction_state(&w, position, 0), None);
     assert_eq!(record_count(&w, position), None);
-    assert_eq!(position_state(&w, position).collateral, COLLATERAL);
+    assert_eq!(position_state(&w, position).collateral, safe_collateral);
 }
 
 #[test]
@@ -200,7 +211,10 @@ fn stale_feed_pauses_and_reverts_liquidate() {
 fn liquidate_with_now_outside_the_clock_window_reverts() {
     let (mut w, position) = world_with_position();
     for now_ms in [T - SLACK_MS - 1, T + 1] {
-        expect_revert(w.liquidate_at(position, 0, now_ms), "Clock timestamp");
+        expect_revert(
+            w.liquidate_at(position, 0, now_ms),
+            &fail_text(RiskError::ClockClaim),
+        );
         invariants::check(&w);
     }
     assert_eq!(auction_state(&w, position, 0), None);

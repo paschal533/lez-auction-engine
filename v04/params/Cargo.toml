@@ -1,0 +1,20 @@
+# Ruling R13-11: a v04-local manifest twin of the frozen `crates/auction_engine_params`. The frozen
+# manifest pins risc0-zkvm =3.0.5 (the v0.2.4 guest's image id depends on it); LEZ v0.4.1 needs
+# 3.1.0, and one graph holds one 3.x. The sources are shared (src/lib.rs includes the frozen ones
+# by `#[path]`); only this manifest differs. Same package name, so no code renames anywhere.
+[package]
+name = "auction_engine_params"
+version = "0.1.0"
+# The frozen sources are edition 2021 (the root workspace's), as is the frozen manifest.
+edition = "2021"
+license.workspace = true
+
+[dependencies]
+auction_core = { path = "../../crates/auction_core" }
+risc0-zkvm = { version = "=3.1.0", default-features = false }
+# Wire encoding of the flat argument structs; only the v0.4 engine messages enable it.
+borsh = { version = "1.5", features = ["derive"], optional = true }
+
+[features]
+default = []
+borsh = ["dep:borsh"]

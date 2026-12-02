@@ -24,7 +24,8 @@ pub enum EngineMsg {
     ///    `protocol_genesis.to` (none without a genesis). The config names that definition only
     ///    while `params.protocol_token_enabled`; `ref_oracle` fills the reference-oracle slot,
     ///    present iff `params.ref_oracle_enabled`. `ext` is the engine's reference-oracle and
-    ///    relist parameters (Plan 10, R10-1), appended last.
+    ///    relist parameters (Plan 10, R10-1). `clock_granularity_ms` is the step the clock's
+    ///    timestamp is read at, `1..=slack_ms + 1` (ruling R13-2), appended last.
     Init {
         salt: u64,
         params: Box<EngineParamsArgs>,
@@ -37,6 +38,7 @@ pub enum EngineMsg {
         ref_oracle: Option<Actor>,
         protocol_genesis: Option<ProtocolGenesis>,
         ext: Box<EngineExtArgs>,
+        clock_granularity_ms: u64,
     },
     /// 1. Sets (or replaces) a collateral type's parameters, then observes the feed with the new
     ///    admin flag at the clock claim `now_ms` (row 2). `risk` is the type's Tier 2 parameters
@@ -96,6 +98,8 @@ pub enum EngineMsg {
         price_ray: u128,
         /// The collateral actor's state after this observation.
         collateral: Box<CollateralState>,
+        /// The host's minimum collateral ratio, in RAY, of this observation (Plan 11).
+        min_cr_ray: u128,
     },
     /// 7. Config to `position`'s record: auction number `nonce`; the record asserts
     ///    `nonce == count`, then increments.
@@ -114,6 +118,8 @@ pub enum EngineMsg {
         collateral: Box<CollateralState>,
         global_cap: u128,
         global_reserved: u128,
+        /// The host's minimum collateral ratio, in RAY, of this observation (Plan 11).
+        min_cr_ray: u128,
     },
     /// 9. Auction to collateral actor and config: reserve `amount` of cap for the auction.
     Reserve {
@@ -172,9 +178,11 @@ pub enum EngineMsg {
         /// The validated `SetCollateral` risk parameters (Plan 9 ruling R9-4).
         risk: Box<RiskArgs>,
     },
-    /// 16. A seeded probe (ruling R-8b): its handler only asserts the receiver holds a `kind`
-    ///     state and sends nothing, so the PDA seed it carries is inherited by no other message.
-    ///     The real message follows it unseeded, as its next sibling.
+    /// 16. A seeded probe (ruling R-8b, kept by R13-7): its handler only asserts the receiver
+    ///     holds a `kind` state and sends nothing, so an absent PDA fails with the engine's own
+    ///     error. The real message follows it unseeded, as its next sibling. (LEZ v0.4.1
+    ///     inherits no grant, so R-8b's reason is gone; the probes keep the conversations and
+    ///     refusal texts unchanged.)
     Probe { kind: ProbeKind },
     /// 17. After the seeded `Init` created the config: proxy to config, the config's reads and
     ///     the accounting's creation; config to accounting (ACCT seed), the creation itself.
@@ -224,25 +232,27 @@ pub enum EngineMsg {
     ///     `min(amount, buffer, unbacked - debt_on_auction)` from it.
     SettleDebt { config: AccountId, amount: u128 },
     /// 25. Config to its accounting `accounting_actor(E, config)`: run `op` with the config's
-    ///     context at the clock claim `now_ms` (asserted by `K` for every op but `SettleDebt`).
-    ///     The accounting reads the buffer (and the reference oracle), then acts at `Proceed`.
+    ///     context at the clock claim `now_ms` (checked by `K` against the clock's reading,
+    ///     ADR-083, for every op but `SettleDebt`). The accounting reads the buffer (and the
+    ///     reference oracle), then acts at `Proceed`.
     System {
         op: SystemOp,
         now_ms: u64,
         ctx: Box<SystemCtx>,
     },
     /// 26. Root at the config `K`, permissionless (row 10; v0.2.4 `start_surplus_auction`): `K`
-    ///     asserts the clock claim and sends `System { StartSurplus { nonce } }` to its
-    ///     accounting, which reads the buffer (and the reference oracle), settles, moves the lot
-    ///     into the auction's vault and opens `surplus_actor(E, config, nonce)`.
+    ///     reads the clock to check the claim (ADR-083) and sends
+    ///     `System { StartSurplus { nonce } }` to its accounting, which reads the buffer (and the
+    ///     reference oracle), settles, moves the lot into the auction's vault and opens
+    ///     `surplus_actor(E, config, nonce)`.
     StartSurplus {
         config: AccountId,
         nonce: u64,
         now_ms: u64,
     },
     /// 27. Root at `K` (row 11; v0.2.4 `take_surplus`): `taker` pays protocol tokens from its own
-    ///     holding (so it signs) for up to `amount_coin` stablecoin. `K` asserts the clock,
-    ///     probes the auction and sends it `SurplusTake`.
+    ///     holding (so it signs) for up to `amount_coin` stablecoin. `K` reads the clock to check
+    ///     the claim (ADR-083), probes the auction and sends it `SurplusTake`.
     TakeSurplus {
         taker: AccountId,
         config: AccountId,
@@ -252,8 +262,8 @@ pub enum EngineMsg {
         now_ms: u64,
     },
     /// 28. Root at `K`, permissionless (row 12; v0.2.4 `close_surplus_auction`): after the TTL
-    ///     the vault's whole balance returns to the buffer. `K` asserts the clock, probes the
-    ///     auction and sends it `SurplusClose`.
+    ///     the vault's whole balance returns to the buffer. `K` reads the clock to check the
+    ///     claim (ADR-083), probes the auction and sends it `SurplusClose`.
     CloseSurplus {
         config: AccountId,
         nonce: u64,
@@ -294,9 +304,10 @@ pub enum EngineMsg {
         amount: u128,
         now_ms: u64,
     },
-    /// 34. Root at `K`, permissionless (row 13; v0.2.4 `start_debt_auction`): `K` asserts the
-    ///     clock and sends `System { StartDebt { nonce } }`; the accounting reads the buffer (and
-    ///     the reference oracle), settles, reserves the lot and opens `debt_actor(E, K, nonce)`.
+    /// 34. Root at `K`, permissionless (row 13; v0.2.4 `start_debt_auction`): `K` reads the
+    ///     clock to check the claim (ADR-083) and sends `System { StartDebt { nonce } }`; the
+    ///     accounting reads the buffer (and the reference oracle), settles, reserves the lot and
+    ///     opens `debt_actor(E, K, nonce)`.
     StartDebt {
         config: AccountId,
         nonce: u64,
@@ -361,24 +372,34 @@ pub enum EngineMsg {
         to: AccountId,
         amount: u128,
     },
-    /// 43. Root at `K`, permissionless (row 16; v0.2.4 `check_solvency`): `K` asserts the clock
-    ///     claim and sends `System { CheckSolvency }`; the accounting reads the buffer (and the
-    ///     reference oracle), settles what it can, then refuses while a debt auction is live
-    ///     (`RecoveryInProgress`) or, on a `Freeze` decision, sends [`EngineMsg::Freeze`].
+    /// 43. Root at `K`, permissionless (row 16; v0.2.4 `check_solvency`): `K` reads the clock
+    ///     to check the claim (ADR-083) and sends `System { CheckSolvency }`; the accounting reads
+    ///     the buffer (and the reference oracle), settles what it can, then refuses while a debt
+    ///     auction is live (`RecoveryInProgress`) or, on a `Freeze` decision, sends
+    ///     [`EngineMsg::Freeze`].
     CheckSolvency { config: AccountId, now_ms: u64 },
     /// 44. Accounting to its config `K`: freeze new debt at the host. `K` accepts it only from
     ///     `accounting_actor(E, K)` and sends `EngineFreezeNewDebt` to its bound host.
     Freeze,
     /// 45. Root at the admin's proxy (ADR-064): a seeded `Probe { Config }`, then this message
     ///     unseeded to the config, which checks the admin and
-    ///     [`slack_in_range`](crate::check::slack_in_range), writes `slack_ms` and sends
-    ///     the recorded collateral actor a [`EngineMsg::SlackUpdate`], if any. The system
-    ///     instructions copy the new value from the config at their next relay.
-    SetSlack { salt: u64, slack_ms: u64 },
+    ///     [`clock_in_range`](crate::check::clock_in_range), writes `slack_ms` and
+    ///     `clock_granularity_ms` (ruling R13-2, appended last) and sends the recorded collateral
+    ///     actor a [`EngineMsg::SlackUpdate`], if any. The system instructions copy the new
+    ///     values from the config at their next relay.
+    SetSlack {
+        salt: u64,
+        slack_ms: u64,
+        clock_granularity_ms: u64,
+    },
     /// 46. Config to its recorded collateral actor, behind a seeded `Probe { Collateral }`, from
     ///     `SetSlack` (ADR-064): the collateral actor accepts it only from its own config, writes
-    ///     `ctx.slack_ms` and sends nothing. Not sent while the config has no collateral type.
-    SlackUpdate { slack_ms: u64 },
+    ///     `ctx.slack_ms` and `ctx.clock_granularity_ms` and sends nothing. Not sent while the
+    ///     config has no collateral type.
+    SlackUpdate {
+        slack_ms: u64,
+        clock_granularity_ms: u64,
+    },
     /// 47. Root at the admin's proxy (ADR-073, spec §3.2.1): a seeded `Probe { Config }`, then
     ///     this message unseeded to the config, which checks the admin, `level <= 3`
     ///     (`InvalidConfig`) and that `collateral_def` is its recorded type
@@ -418,23 +439,31 @@ pub enum ProbeKind {
     Debt,
 }
 
-/// The clock program's message set (`clock_core::Message` at LEZ v0.4.0-rc1), mirrored so the
-/// guest needs no clock crate; only `AssertTimestamp` is sent. Pinned by a test.
+/// The clock program's message set (`clock_core::Message` at LEZ v0.4.1), mirrored so the guest
+/// needs no clock crate; only `ReadTimestamp` is sent (ruling R13-3). Pinned by a test.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, BorshSerialize, BorshDeserialize)]
 pub enum ClockMsg {
     Tick {
         timestamp: u64,
         block_id: u64,
     },
-    Record {
-        block_id: u64,
-        timestamp: u64,
+    /// The clock replies [`ClockReply::BlockId`] with its block id rounded down to `granularity`.
+    ReadBlockId {
+        granularity: u64,
     },
-    /// The clock asserts its timestamp lies in `[at_least, at_most]`.
-    AssertTimestamp {
-        at_least: u64,
-        at_most: u64,
+    /// The clock replies [`ClockReply::Timestamp`] with its timestamp, ms, rounded down to
+    /// `granularity` (at least 1).
+    ReadTimestamp {
+        granularity: u64,
     },
+}
+
+/// The clock's reply to a read (`clock_core::Reply` at LEZ v0.4.1), a sync message from
+/// `clock_core::clock_actor()` back to the reader. Pinned by a test.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, BorshSerialize, BorshDeserialize)]
+pub enum ClockReply {
+    BlockId(u64),
+    Timestamp(u64),
 }
 
 #[cfg(test)]

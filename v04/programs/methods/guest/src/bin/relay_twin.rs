@@ -33,5 +33,6 @@ fn handle_message(input: &ReceiveInput) -> Response {
         to: forward.to,
         message: forward.message,
         pda_seeds: Default::default(),
+        grants: Default::default(),
     })
 }

@@ -9,6 +9,7 @@
 
 use auction_engine_params::args::{DEBT_RELIST_DELAY_MS, EngineParamsArgs};
 use engine_core::msg::EngineMsg;
+use harness::Key;
 use harness::{
     World,
     bidding::Bidder,
@@ -16,7 +17,7 @@ use harness::{
     system::{TAKER, TAKER_GENESIS},
     world::RAY,
 };
-use lee::{AccountId, Actor, PrivateKey, PublicAccountEvidence};
+use lee::{AccountId, Actor, PublicAccountEvidence};
 
 const COLLATERAL: u128 = 500_000;
 const DEBT: u128 = 600_000;
@@ -27,12 +28,15 @@ const T: u64 = 1_000_000;
 
 /// Executions (messages delivered, replies included) of each transaction, counted from the
 /// as-built message sequences: `lee::simulate_public_transaction` returns cycles only. Each token
-/// debit is two executions since ADR-062 (the owner's token actor, then its holding).
+/// debit is two executions since ADR-062 (the owner's token actor, then its holding). Every
+/// observation reads the clock with `ReadTimestamp` and takes its `ClockReply` (two executions
+/// since ADR-083, where rc1's `AssertTimestamp` was one), so the observing rows are one more
+/// than on rc1; `Init`, `ClaimLeftover` and `SettleEmpty` read no clock.
 const INIT_EXECUTIONS: u32 = 9;
-const SET_COLLATERAL_EXECUTIONS: u32 = 11;
-const LIQUIDATE_EXECUTIONS: u32 = 29;
-const PARTIAL_BID_EXECUTIONS: u32 = 15;
-const FINAL_BID_EXECUTIONS: u32 = 21;
+const SET_COLLATERAL_EXECUTIONS: u32 = 12;
+const LIQUIDATE_EXECUTIONS: u32 = 30;
+const PARTIAL_BID_EXECUTIONS: u32 = 16;
+const FINAL_BID_EXECUTIONS: u32 = 22;
 const CLAIM_EXECUTIONS: u32 = 6;
 const SETTLE_EMPTY_EXECUTIONS: u32 = 6;
 
@@ -143,39 +147,43 @@ fn every_slice_instruction_fits_the_gas_cap() {
 }
 
 /// Executions of the system instructions, counted from the as-built message sequences (a
-/// `ReadState` is two: the read and its `StateReply`; a token debit three: the owner's token
-/// actor, its holding, then the credit or the definition's `SupplyDown`):
+/// `ReadState` is two: the read and its `StateReply`; so is a clock read, `ReadTimestamp` and its
+/// `ClockReply`, ADR-083; a token debit three: the owner's token actor, its holding, then the
+/// credit or the definition's `SupplyDown`). A root that claims time ends with `Proceed` at the
+/// config (`system::end_at_config`), so it is two more than on rc1:
 ///
 /// - `SetEngineParams` (a locked field changes, the type recorded): proxy, config probe, config,
 ///   collateral probe, `AssertCapAtMost`, `AssertSystemIdle`.
 /// - `SetSlack` (the type recorded): proxy, config probe, config, collateral probe, `SlackUpdate`.
-/// - `ObserveFeed`: collateral actor, two reads, the clock, `Proceed`.
-/// - `SettleDebt` (burns): config, `System`, buffer read, `Proceed`, the buffer's `Burn`.
-/// - `StartSurplus` (no burn, no reference oracle): config, clock, `System`, buffer read,
-///   `Proceed`, the lot's `Transfer`, `SurplusOpen`.
-/// - `TakeSurplus`: config, clock, probe, `SurplusTake`, the protocol `Burn`, the vault's
-///   `Transfer`, `SurplusTaken`.
-/// - `CloseSurplus` (non-empty vault): config, clock, probe, `SurplusClose`, vault read,
-///   `Proceed`, the vault's `Sweep`, `SurplusReturned`.
-/// - `StartDebt` (no burn, no reference oracle): config, clock, `System`, buffer read, `Proceed`,
-///   `DebtOpen`.
-/// - `TakeDebt`: config, clock, probe, `DebtTake`, the stablecoin `Burn`, `DebtTaken`, `Mint`,
-///   `MintTo`, its `Credit`.
-/// - `CloseDebt`: config, clock, probe, `DebtClose`, `DebtClosed`.
-/// - `CheckSolvency` `Healthy` (burns): config, clock, `System`, buffer read, `Proceed`, `Burn`;
-///   `Freeze` (no burn): the same without the burn, then `Freeze` and `EngineFreezeNewDebt`.
+/// - `ObserveFeed`: collateral actor, two reads, the clock read, `Proceed`.
+/// - `SettleDebt` (burns; claims no time): config, `System`, buffer read, `Proceed`, the buffer's
+///   `Burn`.
+/// - `StartSurplus` (no burn, no reference oracle): config, clock read, `System`, buffer read,
+///   `Proceed`, the lot's `Transfer`, `SurplusOpen`, the config's `Proceed`.
+/// - `TakeSurplus`: config, clock read, probe, `SurplusTake`, the protocol `Burn`, the vault's
+///   `Transfer`, `SurplusTaken`, the config's `Proceed`.
+/// - `CloseSurplus` (non-empty vault): config, clock read, probe, `SurplusClose`, vault read,
+///   `Proceed`, the vault's `Sweep`, `SurplusReturned`, the config's `Proceed`.
+/// - `StartDebt` (no burn, no reference oracle): config, clock read, `System`, buffer read,
+///   `Proceed`, `DebtOpen`, the config's `Proceed`.
+/// - `TakeDebt`: config, clock read, probe, `DebtTake`, the stablecoin `Burn`, `DebtTaken`,
+///   `Mint`, `MintTo`, its `Credit`, the config's `Proceed`.
+/// - `CloseDebt`: config, clock read, probe, `DebtClose`, `DebtClosed`, the config's `Proceed`.
+/// - `CheckSolvency` `Healthy` (burns): config, clock read, `System`, buffer read, `Proceed`,
+///   `Burn`, the config's `Proceed`; `Freeze` (no burn): the same without the burn, plus `Freeze`
+///   and `EngineFreezeNewDebt`.
 const SET_ENGINE_PARAMS_EXECUTIONS: u32 = 6;
 const SET_SLACK_EXECUTIONS: u32 = 5;
-const OBSERVE_FEED_EXECUTIONS: u32 = 7;
+const OBSERVE_FEED_EXECUTIONS: u32 = 8;
 const SETTLE_DEBT_EXECUTIONS: u32 = 8;
-const START_SURPLUS_EXECUTIONS: u32 = 10;
-const TAKE_SURPLUS_EXECUTIONS: u32 = 11;
-const CLOSE_SURPLUS_EXECUTIONS: u32 = 11;
-const START_DEBT_EXECUTIONS: u32 = 7;
-const TAKE_DEBT_EXECUTIONS: u32 = 11;
-const CLOSE_DEBT_EXECUTIONS: u32 = 5;
-const HEALTHY_EXECUTIONS: u32 = 9;
-const FREEZE_EXECUTIONS: u32 = 8;
+const START_SURPLUS_EXECUTIONS: u32 = 12;
+const TAKE_SURPLUS_EXECUTIONS: u32 = 13;
+const CLOSE_SURPLUS_EXECUTIONS: u32 = 13;
+const START_DEBT_EXECUTIONS: u32 = 9;
+const TAKE_DEBT_EXECUTIONS: u32 = 13;
+const CLOSE_DEBT_EXECUTIONS: u32 = 7;
+const HEALTHY_EXECUTIONS: u32 = 11;
+const FREEZE_EXECUTIONS: u32 = 10;
 
 /// `EngineParamsArgs::defaults_for_tests().system_ttl_ms`.
 const TTL: u64 = 14_400_000;
@@ -186,7 +194,7 @@ const SHORTFALL: u128 = 10_000;
 fn system_cycles(
     w: &World,
     msg: &EngineMsg,
-    keys: &[&PrivateKey],
+    keys: &[&Key],
     evidence: &[PublicAccountEvidence],
 ) -> (u64, Result<(), lee::error::LeeError>) {
     let actors = w.system_actors(msg);
@@ -212,7 +220,7 @@ fn plain_rows(rows: &mut Vec<Row>) {
     let mut w = World::new();
     w.set_now_ms(T);
     assert_eq!(w.book_shortfall(), SHORTFALL);
-    let (admin_key, slack) = (w.admin_key.clone(), w.set_slack_msg(30_000));
+    let (admin_key, slack) = (w.admin_key.clone(), w.set_slack_msg(30_000, 1));
     rows.push(measured(
         "SetSlack",
         SET_SLACK_EXECUTIONS,

@@ -117,6 +117,7 @@ fn internal_variant_indices_are_fixed() {
             position,
             nonce,
             amount: 3,
+            shortfall: 4,
         },
         EngineMsg::Settled {
             config: id(3),
@@ -635,4 +636,21 @@ fn the_clock_granularity_is_the_last_field() {
         assert!(bytes.ends_with(&g.to_le_bytes()), "{msg:?}");
         assert_eq!(EngineMsg::try_from_slice(&bytes).expect("decodes"), msg);
     }
+}
+
+/// `Release` carries the booked shortfall as its last field, so the fields before it keep their
+/// layout.
+#[test]
+fn release_carries_the_shortfall_last() {
+    let shortfall = 0x0102_0304_0506_0708_090a_0b0c_0d0e_0f10_u128;
+    let msg = EngineMsg::Release {
+        position: id(1),
+        nonce: 7,
+        amount: 9,
+        shortfall,
+    };
+    let bytes = borsh::to_vec(&msg).expect("encodes");
+    assert_eq!(bytes.first(), Some(&10));
+    assert!(bytes.ends_with(&shortfall.to_le_bytes()));
+    assert_eq!(EngineMsg::try_from_slice(&bytes).expect("decodes"), msg);
 }

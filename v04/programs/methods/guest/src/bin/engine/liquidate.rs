@@ -163,7 +163,7 @@ pub enum Reservation {
 pub fn on_reservation(
     input: &ReceiveInput,
     (position, nonce): (AccountId, u64),
-    amount: u128,
+    (amount, shortfall): (u128, u128),
     way: Reservation,
 ) -> Response {
     let e = engine(input);
@@ -180,8 +180,17 @@ pub fn on_reservation(
         if coll.pending.is_some() {
             fail(EngineError::WrongAccount("pending"));
         }
+        // Only a `Release` books a shortfall (`Reserve` passes 0).
+        let ext = match way {
+            Reservation::Reserve => coll.ext.clone(),
+            Reservation::Release => coll
+                .ext
+                .with_shortfall(shortfall)
+                .unwrap_or_else(|e| fail(e)),
+        };
         let next = CollateralState {
             type_reserved: apply(coll.type_reserved),
+            ext,
             ..coll
         };
         return Response::set_state(next.encode());

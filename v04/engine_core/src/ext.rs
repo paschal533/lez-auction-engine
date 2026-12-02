@@ -44,6 +44,16 @@ pub struct CollateralExt {
     pub feed_invalid_since_ms: Option<u64>,
     /// `Liquidate` waits while `now_ms < grace_until_ms` (ADR-075, ruling R10-12); 0 = never.
     pub grace_until_ms: u64,
+    /// The per-type deficit ledger (spec §3.7). `None` until the first shortfall: the quote
+    /// copy and an untouched type carry one byte for it (`for_quote` strips it).
+    pub ledger: Option<TypeLedger>,
+}
+
+/// What the collateral actor records per type (spec §3.7). A struct so later fields append.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, BorshSerialize, BorshDeserialize)]
+pub struct TypeLedger {
+    /// The cumulative shortfall booked against this type, in stablecoin units.
+    pub deficit_booked: u128,
 }
 
 impl CollateralExt {
@@ -57,7 +67,30 @@ impl CollateralExt {
             last_good_ts_ms: None,
             feed_invalid_since_ms: None,
             grace_until_ms: 0,
+            ledger: None,
         }
+    }
+
+    /// The cumulative shortfall booked against this type (0 before the first).
+    #[must_use]
+    pub fn deficit_booked(&self) -> u128 {
+        self.ledger.map_or(0, |l| l.deficit_booked)
+    }
+
+    /// The extension with `shortfall` added to the ledger. A zero shortfall returns a clone
+    /// (the ledger stays `None` if it was); an overflow is `Math`.
+    pub fn with_shortfall(&self, shortfall: u128) -> Result<Self, EngineError> {
+        if shortfall == 0 {
+            return Ok(self.clone());
+        }
+        let deficit_booked = self
+            .deficit_booked()
+            .checked_add(shortfall)
+            .ok_or(EngineError::Math)?;
+        Ok(Self {
+            ledger: Some(TypeLedger { deficit_booked }),
+            ..self.clone()
+        })
     }
 
     /// The three grace fields as the pure rule's state (`risk_core::grace`).
@@ -79,12 +112,14 @@ impl CollateralState {
         self.ext.pause_level.max(admin)
     }
 
-    /// The state as a quote carries it: the ring is dropped, everything else is kept.
+    /// The state as a quote carries it: the ring and the ledger are dropped, everything else is
+    /// kept.
     #[must_use]
     pub fn for_quote(&self) -> Self {
         // One deep clone, then the ring reset in place on the copy (the original is untouched).
         let mut quoted = self.clone();
         quoted.ext.ring = TwapRing::default();
+        quoted.ext.ledger = None;
         quoted
     }
 }
@@ -136,6 +171,55 @@ mod tests {
                 ..quoted
             },
             full
+        );
+    }
+
+    #[test]
+    fn for_quote_strips_the_ledger() {
+        let base = coll();
+        let ledger = Some(TypeLedger { deficit_booked: 77 });
+        let full = CollateralState {
+            ext: CollateralExt {
+                ledger,
+                ..base.ext.clone()
+            },
+            ..base.clone()
+        };
+        let quoted = full.for_quote();
+        assert_eq!(quoted.ext.ledger, None);
+        assert_eq!(
+            CollateralState {
+                ext: CollateralExt {
+                    ledger,
+                    ..quoted.ext.clone()
+                },
+                ..quoted
+            },
+            full
+        );
+    }
+
+    #[test]
+    fn with_shortfall_adds_and_stays_compact() {
+        let e = CollateralExt::new(RiskArgs::legacy());
+        assert_eq!(e.with_shortfall(0).expect("no-op"), e); // still `ledger: None`
+        let one = e.with_shortfall(10_000).expect("adds");
+        assert_eq!(
+            (
+                one.deficit_booked(),
+                one.with_shortfall(5).expect("adds").deficit_booked()
+            ),
+            (10_000, 10_005)
+        );
+        assert_eq!(
+            CollateralExt {
+                ledger: Some(TypeLedger {
+                    deficit_booked: u128::MAX
+                }),
+                ..e.clone()
+            }
+            .with_shortfall(1),
+            Err(EngineError::Math)
         );
     }
 

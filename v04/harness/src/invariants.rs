@@ -72,6 +72,14 @@ pub fn check(w: &World) {
         assert_eq!(accounting.pending, None, "F6: accounting scratch cleared");
         check_surplus(w, &accounting);
         check_debt(w, &accounting);
+        check_booked_identity(&accounting);
+        if let Some(collateral) = &collateral {
+            assert_eq!(
+                collateral.ext.deficit_booked(),
+                accounting.total_shortfall_booked,
+                "E7: per-type deficit sums to booked"
+            );
+        }
         check_protocol_supply(w, &accounting);
     }
     if let Some(config) = decoded(w, w.config, ConfigState::decode) {
@@ -214,6 +222,20 @@ fn check_debt(w: &World, acc: &AccountingState) {
         acc.debt_on_auction,
         live.first().copied().unwrap_or(0),
         "debt_on_auction == the live debt auction's lot_left, else 0"
+    );
+}
+
+/// E7: every shortfall the accounting booked is still unbacked, settled, or on its way through a
+/// debt auction.
+fn check_booked_identity(acc: &AccountingState) {
+    let accounted = acc
+        .total_debt_settled
+        .checked_add(acc.total_debt_auctioned)
+        .and_then(|sum| sum.checked_add(acc.unbacked_debt))
+        .expect("E7: the accounted debt fits u128");
+    assert_eq!(
+        acc.total_shortfall_booked, accounted,
+        "E7: booked == settled + auctioned + unbacked"
     );
 }
 

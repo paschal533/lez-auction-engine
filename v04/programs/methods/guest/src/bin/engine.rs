@@ -146,17 +146,18 @@ fn handle_message(input: &ReceiveInput) -> Response {
         } => liquidate::on_reservation(
             input,
             (position, nonce),
-            amount,
+            (amount, 0),
             liquidate::Reservation::Reserve,
         ),
         EngineMsg::Release {
             position,
             nonce,
             amount,
+            shortfall,
         } => liquidate::on_reservation(
             input,
             (position, nonce),
-            amount,
+            (amount, shortfall),
             liquidate::Reservation::Release,
         ),
         EngineMsg::Open {

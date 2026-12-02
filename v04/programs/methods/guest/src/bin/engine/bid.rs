@@ -192,6 +192,7 @@ pub fn chain_end(
         position: settled.position,
         nonce: settled.nonce,
         amount: end.release,
+        shortfall: end.shortfall,
     };
     response
         .send_sync(accounting_actor(e, settled.config), &report)

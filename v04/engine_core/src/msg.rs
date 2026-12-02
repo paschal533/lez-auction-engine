@@ -128,10 +128,13 @@ pub enum EngineMsg {
         amount: u128,
     },
     /// 10. Auction to collateral actor and config: release `amount` of cap at chain end.
+    ///     `shortfall` is the debt this auction's chain end booked as unbacked; the collateral
+    ///     actor adds it to its per-type ledger, the config ignores it.
     Release {
         position: AccountId,
         nonce: u64,
         amount: u128,
+        shortfall: u128,
     },
     /// 11. Auction to accounting `accounting_actor(E, config)`: the auction `(config, position,
     ///     nonce)` settled with these cumulative totals and this chain end (v0.2.4

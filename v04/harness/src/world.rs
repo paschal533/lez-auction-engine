@@ -346,27 +346,25 @@ impl World {
         self.set_engine_params_msg_ext(params, EngineExtArgs::legacy(), ref_oracle)
     }
 
-    /// [`World::set_engine_params_msg`] with the engine parameters `ext`.
+    /// [`World::set_engine_params_msg`] with the engine parameters `ext`, claiming the world's
+    /// time ([`World::set_engine_params_msg_at`]).
     pub fn set_engine_params_msg_ext(
         &self,
         params: EngineParamsArgs,
         ext: EngineExtArgs,
         ref_oracle: Option<Actor>,
     ) -> EngineMsg {
-        EngineMsg::SetEngineParams {
-            salt: SALT,
-            params: Box::new(params),
-            ref_oracle,
-            ext: Box::new(ext),
-        }
+        self.set_engine_params_msg_at(params, ext, ref_oracle, self.now_ms)
     }
 
-    /// `SetSlack` for salt [`SALT`] with `slack_ms` and `clock_granularity_ms`.
+    /// `SetSlack` for salt [`SALT`] with `slack_ms` and `clock_granularity_ms`, claiming the
+    /// world's time (read only if the change queues).
     pub fn set_slack_msg(&self, slack_ms: u64, clock_granularity_ms: u64) -> EngineMsg {
         EngineMsg::SetSlack {
             salt: SALT,
             slack_ms,
             clock_granularity_ms,
+            now_ms: self.now_ms,
         }
     }
 
@@ -427,11 +425,11 @@ impl World {
             return actors;
         }
         if let EngineMsg::SetEngineParams { salt, .. } = msg {
-            // The accounting (`AssertSystemIdle`) and the config's recorded collateral type
-            // (`AssertCapAtMost`), read from the config's state.
+            // The accounting (`AssertSystemIdle`), the clock (a queued change's claim) and the
+            // config's recorded collateral type (`AssertCapAtMost`), read from the config's state.
             let config = config_actor(self.engine, proxy, *salt);
             let accounting = accounting_actor(self.engine, config.account_id);
-            let mut actors = vec![at, config, accounting];
+            let mut actors = vec![at, config, accounting, self.chain.clock()];
             let recorded = self
                 .chain
                 .raw_state(config)
@@ -442,9 +440,10 @@ impl World {
             return actors;
         }
         if let EngineMsg::SetSlack { salt, .. } = msg {
-            // The config's recorded collateral type (`SlackUpdate`), read from its state.
+            // The clock (a queued change's claim) and the config's recorded collateral type
+            // (`SlackUpdate`), read from its state.
             let config = config_actor(self.engine, proxy, *salt);
-            let mut actors = vec![at, config];
+            let mut actors = vec![at, config, self.chain.clock()];
             let recorded = self
                 .chain
                 .raw_state(config)
@@ -486,6 +485,9 @@ impl World {
         {
             let mut actors = vec![at];
             actors.extend(self.claim_actors(*position, *nonce));
+            return actors;
+        }
+        if let Some(actors) = self.pending_proxy_actors(proxy, msg) {
             return actors;
         }
         panic!("not a proxied engine message: {msg:?}")

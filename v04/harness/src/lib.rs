@@ -30,6 +30,7 @@ pub mod init;
 pub mod invariants;
 pub mod levels;
 pub mod levels_fixtures;
+pub mod pending;
 pub mod system;
 pub mod tier2;
 pub mod token_probe;

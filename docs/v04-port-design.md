@@ -150,18 +150,29 @@ position, and each new field is the last of its struct (`v04/engine_core/src/sta
 | `SetCollateral` (1) | `risk: Box<RiskArgs>` | the type's Tier 2 parameters, validated at the config |
 | `BidCtx` (13) | `paused_since_ms: Option<u64>`, `fallback: bool` | a D4 fallback bid's open pause (so the auction's discount stays frozen) and its flag; `None`/`false` for a live bid |
 | `Configure` (15) | `risk: Box<RiskArgs>` | the validated `RiskArgs`, relayed from the config to the collateral actor (Plan 9 ruling R9-4) |
-| `SetEngineParams` (20) | `ext: Box<EngineExtArgs>` | replaces `ConfigExt.engine` (Plan 10); a change of `ref_scale` needs an idle system, like the reference oracle (ruling R10-5). No `now_ms` field (R10-3) |
+| `SetEngineParams` (20) | `ext: Box<EngineExtArgs>`; `now_ms: u64` (Plan 12, appended last) | `ext` replaces `ConfigExt.engine` (Plan 10); a change of `ref_scale` needs an idle system, like the reference oracle (ruling R10-5). `now_ms` is the claim a queued change is due from (`now_ms + loosen_delay_ms`); a change that applies at once reads no clock, so legacy keeps its message sequence (it replaces "No `now_ms` field", R10-3) |
 | `SetPauseLevel { salt, collateral_def, level, now_ms }` (47, new) | — | root at the admin's proxy; the config checks the admin, `level <= 3` (`InvalidConfig`) and that `collateral_def` is its recorded type (`WrongAccount("collateral_def")`), writes `system_level`, then sends a seeded `Probe { Collateral }`, `PauseLevelUpdate` and `Observe { now_ms }` to the collateral actor |
 | `PauseLevelUpdate { level }` (48, new) | — | config to its collateral actor, accepted only from that config: writes `ext.pause_level`, sends nothing |
+| `AccountingState.ext` (Plan 12) | `ext: AccountingExt { bucket: u128, bucket_ts_ms: u64 }` | the mint bucket's level and the newest time it was credited up to (ADR-080); default 0 and 0, untouched while the bucket is off |
+| `CollateralExt.ledger` (Plan 12) | `ledger: Option<TypeLedger { deficit_booked: u128, pending_change: Option<PendingCollateralChange> }>` | the per-type deficit ledger and the collateral actor's pending slot; `None` until the first shortfall or queued change and `None` again when both are empty; `for_quote` sets it to `None`, so the `LiqCtx`/`Open` copy carries one byte for it (ADR-080, ADR-081) |
+| `ConfigExt.pending_change` (Plan 12) | `Option<PendingConfigChange { change: ConfigChange, eta_ms: u64 }>`, `ConfigChange::{Engine(Box<EngineChange>), Slack { slack_ms, clock_granularity_ms }, PauseLevel { level }}` | the config's one pending slot, for any config-routed change (ADR-081) |
+| `EngineExtArgs` (Plan 12) | `mint_bucket_cap: u128`, `mint_bucket_period_ms: u64`, `loosen_delay_ms: u64` | the mint bucket (ADR-080) and the loosening delay (ADR-081); +32 bytes in `ConfigState`, which `Liquidate` decodes |
+| `Release` (10) | `shortfall: u128` | the debt the auction's chain end booked as unbacked; the collateral actor adds it to `ledger.deficit_booked` |
+| `DebtTaken` (40) | `mint_bucket_cap: u128`, `mint_bucket_period_ms: u64` | the bucket's parameters from the debt auction's `SystemCtx`, since the accounting stores no config |
+| `SetSlack` (45) | `now_ms: u64` (appended last; `SetEngineParams` (20) gains the same) | the claim a queued change is due from; `SetSlack` is classified (a wider slack loosens) |
+| `Configure` (15) | `now_ms: u64`, `loosen_delay_ms: u64` | the collateral actor decides apply-or-queue for a `SetCollateral` against its current values |
+| `ApplyPending { config, target, now_ms }` (49, new) | — | root at the config `K`, permissionless and unsigned; `target: PendingTarget::{Config = 0, Collateral = 1}` names the slot; refuses `ChangeNotDue` / `NoPendingChange` |
+| `CancelPending { salt, target }` (50, new) | — | root at the admin's proxy; empties the named slot; refuses `NoPendingChange` when it is empty |
+| `CollateralPending { op }` (51, new) | `op: CollateralPendingOp::{Apply { now_ms, global_cap } = 0, Cancel = 1}` | config to its collateral actor, accepted only from that config: the collateral slot lives at the collateral actor, and re-validation there needs the config's `global_cap`, so `K` relays |
 
 The copy of the collateral state that rides in `LiqCtx`/`Open` and the auction's quote scratch drops the
-ring (`CollateralState::for_quote`). Indices 49 and 50 are reserved for Plan 12. The pure Tier 2 logic is in
+ring (`CollateralState::for_quote`). Plan 12 uses indices 49 (`ApplyPending`), 50 (`CancelPending`) and 51 (`CollateralPending`); every Plan 12 field is appended last in its struct. The pure Tier 2 logic is in
 the v04-only crate `v04/risk_core` (`no_std` outside its tests; it depends on `auction_core` and,
 behind a feature, `borsh`), so the frozen v0.2.4 sources are untouched (ADR-069).
 
 Plan 11 appended `min_cr_ray` (`PendingObserve`, `QuoteCtx`, and `EngineMsg::LiqCtx` / `Open`), three fields of `RiskArgs` (`health_slope_bps`, `health_floor_bps`, `max_liquidation_debt`) and, on the host, `max_debt` and `min_remainder` (`LiquidatePosition`, `PendingLiquidation`, `SeizeOrder`) (ADR-077, ADR-078).
 
-Migration note: Borsh does not decode a pre-Plan-9 encoding, nor a Plan 9 encoding after Plan 10, nor a Plan 10 encoding after Plan 11 (in particular an observation in flight, `PendingObserve`), into the new layout. No 0.4 state exists outside
+Migration note: Borsh does not decode a pre-Plan-9 encoding, nor a Plan 9 encoding after Plan 10, nor a Plan 10 encoding after Plan 11 (in particular an observation in flight, `PendingObserve`), nor a Plan 11 or Plan 13 encoding after Plan 12, into the new layout. No 0.4 state exists outside
 local runs, so: **recreate local state; tags unchanged.**
 
 ## 4. Instruction-by-instruction mapping

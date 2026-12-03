@@ -70,6 +70,20 @@ pub fn recs_from_schedule(s: &Schedule) -> Vec<SchedulePointRec> {
         .collect()
 }
 
+/// The schedule as the args' interleaved `(elapsed_ms, discount_bps)` words; a time past `u32`
+/// saturates (unreachable for a schedule that came from words).
+#[must_use]
+pub fn words_from_recs(recs: &[SchedulePointRec]) -> Vec<u32> {
+    recs.iter()
+        .flat_map(|r| {
+            [
+                u32::try_from(r.elapsed_ms).unwrap_or(u32::MAX),
+                u32::from(r.discount_bps),
+            ]
+        })
+        .collect()
+}
+
 pub fn schedule_from_recs(recs: &[SchedulePointRec]) -> Result<Schedule, EngineError> {
     let pts: Vec<SchedulePoint> = recs
         .iter()
@@ -573,6 +587,23 @@ pub(crate) mod fixtures {
             ext: ConfigExt::new(risk_core::EngineExtArgs::legacy()),
             clock_granularity_ms: 1,
             pending_clock: None,
+        }
+    }
+
+    /// [`config`] whose pending slot holds its own engine values with a raised cap, due at 77.
+    pub fn config_with_pending() -> ConfigState {
+        let base = config();
+        let mut change = base.engine_change();
+        change.params.global_cap = 11;
+        ConfigState {
+            ext: ConfigExt {
+                pending_change: Some(crate::pending::PendingConfigChange {
+                    change: crate::pending::ConfigChange::Engine(Box::new(change)),
+                    eta_ms: 77,
+                }),
+                ..base.ext.clone()
+            },
+            ..base
         }
     }
 

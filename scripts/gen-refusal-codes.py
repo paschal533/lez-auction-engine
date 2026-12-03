@@ -99,9 +99,9 @@ MEANINGS = {
     'GracePeriod': 'Liquidation refused during the grace period after a feed or chain gap (`grace_ms`).',
     'PriceFeedPinned': "The reading is at or beyond the feed's configured answer bound (`feed_min_raw` / `feed_max_raw`), which pauses the type.",
     'ClockClaim': "The time claim `now_ms` does not hold against the clock's reading `r` rounded down to `clock_granularity_ms` `g` (`now_ms <= r` and `r + g - 1 <= now_ms + slack_ms`), the clock's reply is not a timestamp, or the clock never answered (ADR-083).",
-    'EpochMintCapReached': 'A debt take would mint more than the mint bucket holds for the current period.',
-    'ChangeNotDue': "`ApplyPending` was sent before the pending change's due time.",
-    'NoPendingChange': '`ApplyPending` or `CancelPending` found nothing pending.',
+    'EpochMintCapReached': "The debt take would mint more than the mint bucket holds (`mint_bucket_cap`, refilled over `mint_bucket_period_ms`, ADR-080).",
+    'ChangeNotDue': "`ApplyPending` before the pending change's `eta_ms` (`loosen_delay_ms` after it was queued, ADR-081).",
+    'NoPendingChange': "`ApplyPending`, `CancelPending` or `CollateralPending` with an empty slot (ADR-081).",
     'Math': 'Arithmetic overflow, underflow or division by zero.',
 }
 
@@ -109,8 +109,6 @@ MEANINGS = {
 KNOWN_GAPS = {
     "VaultBelowCollateral": "Core refusal tested in auction_core (crates/auction_core/src/liquidation.rs:164-167); "
                             "no engine-level test drives it to wire code 6032; engine-level test planned in Tier 2 (M1).",
-    "ChangeNotDue": "Raised by ApplyPending, which lands in Plan 12 Task 4; remove this entry with its tests.",
-    "NoPendingChange": "Raised by ApplyPending / CancelPending, which land in Plan 12 Task 4; remove this entry with its tests.",
 }
 
 CODE_ARM = re.compile(r"Self::(\w+)(?:\([^)]*\))?\s*=>\s*(\d+)\s*,")

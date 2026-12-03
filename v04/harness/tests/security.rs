@@ -194,6 +194,8 @@ impl Forged {
                 args: World::collateral_args(),
                 ctx: collateral.ctx,
                 risk: Box::new(RiskArgs::legacy()),
+                now_ms: T,
+                loosen_delay_ms: 0,
             },
             settle_empty: EngineMsg::SettleEmpty {
                 config: w.config.account_id,

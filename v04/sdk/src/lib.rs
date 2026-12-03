@@ -7,6 +7,7 @@
 pub mod builder;
 pub mod decode;
 pub mod live;
+pub mod pending;
 pub mod scan;
 #[cfg(feature = "session")]
 pub mod session;
@@ -21,7 +22,10 @@ pub use builder::{
     plan_set_pause_level, plan_settle_empty, recommended_clock_granularity, recommended_risk,
     recommended_risk_for, rounded_claim_ms,
 };
+pub use engine_core::pending::PendingTarget;
 pub use live::{Sent, Snapshot, confirm, max_fee, send, send_signed, simulate};
+pub use pending::{mint_bucket_room, plan_apply_pending, plan_cancel_pending};
+pub use risk_core::EngineExtArgs;
 pub use risk_core::args::RiskArgs;
 pub use risk_core::presets::{PRIVATE_BID_PROVE_MS, stairstep, stairstep_private};
 pub use simulate::{MAX_GAS_EXEC, StateSource, fit_gas, simulate_with};

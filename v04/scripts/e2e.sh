@@ -17,13 +17,15 @@
 #      prices, a level 1 bid, a stale-feed fallback bid; Plan 10: `grace_refused`, a simulated
 #      Liquidate of a third position refused with 6072 once the feed is back; Plan 11: a
 #      SetCollateral turns on the health cap (10_000 / 500) and a chunk size, and a fourth
-#      position is liquidated in two chunks, printing "health_cap ok:" and "chunks ok:"; level 3
+#      position is liquidated in two chunks, printing "health_cap ok:" and "chunks ok:"; Plan 12: a
+#      180 s loosen delay is switched on, a lowered pause level queues, its early ApplyPending is
+#      refused with 6080 (simulated), and once due it applies, printing "delay ok:"; level 3
 #      settles; expects "tier2 complete"),
 #   9. stop the sequencer by its exact process name.
 # `e2e.sh` (or `e2e.sh all`) runs every step; `up`, `deploy`, `slice`, `system`, `tier2`, `down` run
 # them in stages. Exits non-zero on any failed step. Runs locally and on hosted CI
 # (.github/workflows/v04-e2e.yml, which runs the stages as separate steps): it needs a few GB of
-# LEZ build and about 50 minutes of 15 s blocks (the tier2 stage alone about 25).
+# LEZ build and about 53 minutes of 15 s blocks (the tier2 stage alone about 28, including the 3 minute delay wait).
 #
 # Environment (all optional):
 #   LEZ_DIR        LEZ checkout at v0.4.1          (default ~/lez-spikes/lez-v041, cloned if absent)
@@ -179,10 +181,12 @@ run_example() {
   grep -q "^$1 complete\$" "$log" || die "no '$1 complete' in $log"
   # The system example also scans the chain it just wrote (Plan 7, ADR-066).
   if [[ "$1" == system ]]; then grep -q '^scan ok: ' "$log" || die "no 'scan ok:' in $log"; fi
-  # The tier2 example prints one line per Plan 11 check (health cap, chunked liquidation).
+  # The tier2 example prints one line per Plan 11 check (health cap, chunked liquidation) and one for
+  # Plan 12's delayed loosening.
   if [[ "$1" == tier2 ]]; then
     grep -q '^health_cap ok: ' "$log" || die "no 'health_cap ok:' in $log"
     grep -q '^chunks ok: ' "$log" || die "no 'chunks ok:' in $log"
+    grep -q '^delay ok: ' "$log" || die "no 'delay ok:' in $log"
   fi
 }
 

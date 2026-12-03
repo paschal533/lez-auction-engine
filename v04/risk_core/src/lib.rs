@@ -17,6 +17,7 @@ pub mod feed;
 pub mod grace;
 pub mod health;
 mod kani_proofs;
+pub mod loosen;
 pub mod math;
 pub mod pause;
 #[cfg(feature = "presets")]

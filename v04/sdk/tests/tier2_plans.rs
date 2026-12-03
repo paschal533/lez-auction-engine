@@ -170,6 +170,7 @@ fn init_and_set_engine_params_plans_declare_every_touched_actor() {
             params: World::engine_params(),
             ref_oracle: None,
             ext,
+            now_ms: w.now_ms,
         };
         let plan = plan_set_engine_params(&InProcess(&w.chain), w.engine, w.admin, args)
             .expect("the set-engine-params plan builds");
@@ -181,7 +182,10 @@ fn init_and_set_engine_params_plans_declare_every_touched_actor() {
         // No collateral type is recorded and no locked field changes (R10-5: `ref_clamp_bps`
         // is not one), so neither the collateral actor nor the accounting is declared; World's
         // list always carries the accounting.
-        assert_eq!(set(&plan.actors), set(&[init.root, w.config]));
+        assert_eq!(
+            set(&plan.actors),
+            set(&[init.root, w.config, w.chain.clock()])
+        );
         run(&mut w, "set_engine_params", &plan, &[&key]);
         assert_eq!(w.config_state().ext.engine, ext);
     }

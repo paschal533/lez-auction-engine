@@ -5,25 +5,31 @@ use auction_engine_params::{EngineError, args::CollateralArgs};
 use borsh::{BorshDeserialize, BorshSerialize};
 use risk_core::{EngineExtArgs, RiskArgs, TwapRing, grace::GraceState};
 
-use crate::state::CollateralState;
+use crate::{
+    pending::{PendingCollateralChange, PendingConfigChange},
+    state::CollateralState,
+};
 
 /// Engine-level Tier 2 state on the config. No `Default`: a zeroed [`EngineExtArgs`] is not a
 /// valid configuration (Plan 10 ruling R10-4).
-#[derive(Debug, Clone, Copy, PartialEq, Eq, BorshSerialize, BorshDeserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, BorshSerialize, BorshDeserialize)]
 pub struct ConfigExt {
     /// The system pause level (spec §3.2.1): 0 = none.
     pub system_level: u8,
     /// The validated engine parameters of the last `Init` or `SetEngineParams` (R10-1).
     pub engine: EngineExtArgs,
+    /// The config's pending slot (spec §3.8): a loosening change waiting `loosen_delay_ms`.
+    pub pending_change: Option<PendingConfigChange>,
 }
 
 impl ConfigExt {
-    /// A fresh extension: system level 0 and the engine parameters `engine`.
+    /// A fresh extension: system level 0, the engine parameters `engine` and an empty slot.
     #[must_use]
     pub const fn new(engine: EngineExtArgs) -> Self {
         Self {
             system_level: 0,
             engine,
+            pending_change: None,
         }
     }
 }
@@ -44,23 +50,27 @@ pub struct CollateralExt {
     pub feed_invalid_since_ms: Option<u64>,
     /// `Liquidate` waits while `now_ms < grace_until_ms` (ADR-075, ruling R10-12); 0 = never.
     pub grace_until_ms: u64,
-    /// The per-type deficit ledger (spec §3.7). `None` until the first shortfall: the quote
-    /// copy and an untouched type carry one byte for it (`for_quote` strips it).
+    /// The per-type deficit ledger (spec §3.7) and pending slot (§3.8). `None` until the first
+    /// shortfall or queued change, and again once both are empty: the quote copy and an
+    /// untouched type carry one byte for it (`for_quote` strips it).
     pub ledger: Option<TypeLedger>,
 }
 
-/// What the collateral actor records per type (spec §3.7). A struct so later fields append.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, BorshSerialize, BorshDeserialize)]
+/// What the collateral actor records per type (spec §3.7, §3.8). A struct so later fields append.
+#[derive(Debug, Clone, PartialEq, Eq, BorshSerialize, BorshDeserialize)]
 pub struct TypeLedger {
     /// The cumulative shortfall booked against this type, in stablecoin units.
     pub deficit_booked: u128,
+    /// The type's pending slot: a loosening `SetCollateral` waiting `loosen_delay_ms`.
+    pub pending_change: Option<PendingCollateralChange>,
 }
 
 /// Engine-level Tier 2 state on the accounting (spec 3.7). A struct so later fields append.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, BorshSerialize, BorshDeserialize)]
 pub struct AccountingExt {
-    /// The mint bucket's level at `bucket_ts_ms`, in protocol-token units. Stays 0 while the
-    /// bucket is off.
+    /// The mint bucket's level at `bucket_ts_ms`, in protocol-token units. Starts at 0. While the
+    /// bucket is off (cap 0) it is neither refilled nor spent: it keeps its last level, which a
+    /// later switch-on clamps to the new cap.
     pub bucket: u128,
     /// The newest time the bucket has been credited up to, ms. Never moves back.
     pub bucket_ts_ms: u64,
@@ -84,11 +94,11 @@ impl CollateralExt {
     /// The cumulative shortfall booked against this type (0 before the first).
     #[must_use]
     pub fn deficit_booked(&self) -> u128 {
-        self.ledger.map_or(0, |l| l.deficit_booked)
+        self.ledger.as_ref().map_or(0, |l| l.deficit_booked)
     }
 
-    /// The extension with `shortfall` added to the ledger. A zero shortfall returns a clone
-    /// (the ledger stays `None` if it was); an overflow is `Math`.
+    /// The extension with `shortfall` added to the ledger (a queued change is kept). A zero
+    /// shortfall returns a clone (the ledger stays `None` if it was); an overflow is `Math`.
     pub fn with_shortfall(&self, shortfall: u128) -> Result<Self, EngineError> {
         if shortfall == 0 {
             return Ok(self.clone());
@@ -98,9 +108,33 @@ impl CollateralExt {
             .checked_add(shortfall)
             .ok_or(EngineError::Math)?;
         Ok(Self {
-            ledger: Some(TypeLedger { deficit_booked }),
+            ledger: Some(TypeLedger {
+                deficit_booked,
+                pending_change: self.pending_change().cloned(),
+            }),
             ..self.clone()
         })
+    }
+
+    /// The type's queued `SetCollateral`, if any.
+    #[must_use]
+    pub fn pending_change(&self) -> Option<&PendingCollateralChange> {
+        self.ledger.as_ref()?.pending_change.as_ref()
+    }
+
+    /// The extension with its slot set to `pending_change`, the deficit kept. With no deficit
+    /// and an empty slot the ledger is `None` again.
+    #[must_use]
+    pub fn with_pending_change(&self, pending_change: Option<PendingCollateralChange>) -> Self {
+        let deficit_booked = self.deficit_booked();
+        let ledger = (deficit_booked != 0 || pending_change.is_some()).then_some(TypeLedger {
+            deficit_booked,
+            pending_change,
+        });
+        Self {
+            ledger,
+            ..self.clone()
+        }
     }
 
     /// The three grace fields as the pure rule's state (`risk_core::grace`).
@@ -187,10 +221,13 @@ mod tests {
     #[test]
     fn for_quote_strips_the_ledger() {
         let base = coll();
-        let ledger = Some(TypeLedger { deficit_booked: 77 });
+        let ledger = Some(TypeLedger {
+            deficit_booked: 77,
+            pending_change: None,
+        });
         let full = CollateralState {
             ext: CollateralExt {
-                ledger,
+                ledger: ledger.clone(),
                 ..base.ext.clone()
             },
             ..base.clone()
@@ -224,13 +261,50 @@ mod tests {
         assert_eq!(
             CollateralExt {
                 ledger: Some(TypeLedger {
-                    deficit_booked: u128::MAX
+                    deficit_booked: u128::MAX,
+                    pending_change: None,
                 }),
                 ..e.clone()
             }
             .with_shortfall(1),
             Err(EngineError::Math)
         );
+    }
+
+    /// A queued collateral change lives in the ledger: setting it creates the ledger, clearing it
+    /// on a type with no deficit normalises back to `ledger: None`, a deficit survives both ways
+    /// (and a later shortfall keeps the change), and `for_quote` strips it with the ledger.
+    #[test]
+    fn with_pending_change_round_trips_to_none() {
+        let e = CollateralExt::new(RiskArgs::legacy());
+        let p = PendingCollateralChange {
+            change: Box::new(coll().collateral_change()),
+            eta_ms: 9,
+        };
+        assert_eq!(e.pending_change(), None);
+        let held = e.with_pending_change(Some(p.clone()));
+        assert_eq!(
+            (held.pending_change(), held.deficit_booked()),
+            (Some(&p), 0)
+        );
+        assert_eq!(held.with_pending_change(None), e); // `ledger: None` again
+        assert_eq!(e.with_pending_change(None), e);
+
+        let booked = e.with_shortfall(7).expect("adds");
+        let both = booked.with_pending_change(Some(p.clone()));
+        let more = both.with_shortfall(3).expect("adds");
+        assert_eq!(
+            (more.pending_change(), more.deficit_booked()),
+            (Some(&p), 10)
+        );
+        assert_eq!(both.with_pending_change(None), booked);
+
+        let quoted = CollateralState {
+            ext: both,
+            ..coll()
+        }
+        .for_quote();
+        assert_eq!(quoted.ext.ledger, None);
     }
 
     #[test]

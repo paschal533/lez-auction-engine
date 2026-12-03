@@ -71,7 +71,8 @@ line with links, then its deliverables.
 
 - **Real custody and payouts.** Seized collateral moves through the token program into a per-auction vault; the
   keeper reward and every fill are real token transfers. A 0.4 liquidation under the Tier 2 preset
-  with a full TWAP ring is under 10 % of the 10,000,000-cycle gas cap
+  with a full TWAP ring is under 10 % of the 10,000,000-cycle gas cap on `main` (after Plan 12, built on a branch,
+  one row at a price of 2,000,000 is 1,004,761 cycles, 4,761 over its 1,000,000 budget, pending a decision)
   ([`v04/CYCLES.md`](https://github.com/paschal533/lez-auction-engine/blob/main/v04/CYCLES.md); breakdown in
   [`pricing-model.md`](https://github.com/paschal533/lez-auction-engine/blob/main/docs/architecture/pricing-model.md) §4).
 - **Live pricing on every bid.** Each bid re-reads and validates the feed; only the discount moves with time, so
@@ -285,9 +286,16 @@ Payout: $3,000
 Duration: 1 week
 **Built before the grant:** `settle_debt`, the debt and surplus auctions, the burn and `check_solvency` with the
 host freeze on both engines, and in the 0.4 e2e `system` stage.
-Deliverables: a deficit ledger with a minimum write-off amount and a rolling-window mint cap on debt auctions;
-safety-loosening parameter changes wait a delay, tightening is instant; a test of the buffer accumulating surplus
-while no protocol token is configured (F5).
+**Built on a branch, not yet merged (Plan 12, 2026-12-03):** a per-collateral-type deficit ledger and a token-bucket
+cap on debt-auction minting (E7, ADR-080), and delayed loosening of admin parameters, with instant tightening
+(E8, ADR-081). The ledger has no separate minimum write-off: dust shortfalls cannot start recovery already, so a
+third knob would change nothing observable. Two things are open: one cycle budget is over (`Liquidate` at a price of
+2,000,000 measures 1,004,761 against 1,000,000) and awaits a decision, and the live end-to-end run for Plan 12 is
+still owed.
+Deliverables: a per-type deficit ledger and a rolling-window mint cap on debt auctions (a separate minimum write-off
+amount was dropped, because dust shortfalls cannot start recovery already, see ADR-080); safety-loosening parameter
+changes wait a delay, tightening is instant; a test of the buffer accumulating surplus while no protocol token is
+configured (F5). The first two are built as above, on the branch; the third remains.
 
 Milestone 4 — Private accounts and liquidator bot
 Payout: $6,000
@@ -387,3 +395,13 @@ figure above that changed.
   cannot yet satisfy the time-claim rule (ADR-083).
 - 2026-12-02: proposal published in the repository as `docs/PROPOSAL.md`. README rewritten with architecture
   and lifecycle diagrams; internal plan files removed (PR #14). RFP-014 still closed upstream.
+- 2026-12-03: Plan 12 (E7, E8) built on the branch `feat/tier2-plan-12`; not yet merged to `main`. A per-type
+  deficit ledger and a mint bucket on debt auctions (ADR-080), and tighten-now, loosen-after-a-delay admin
+  changes (ADR-081), with refusal codes 6079 to 6081. In `REQUIREMENTS.md`, F4, F8 and R6 gained evidence (the
+  bucket, delay and ledger tests) and keep their status; P1 gained a note. Test counts on the branch: 2259 (0.4
+  engine 640). Open: `Liquidate` at a price of 2,000,000 measures 1,004,761 cycles against its 1,000,000
+  budget (4,761 over), so one budget test fails and no budget has been changed (in three other states it measures more, with no budget asserted); the choice between raising the
+  budget and restructuring state is pending. Not yet run for Plan 12: the full workspace test and the live
+  end-to-end run on a standalone sequencer. Three admin-key choices that depart from the first design or are left open (eight parameters
+  that always wait the delay, when a queued change is cleared, and whether to bound the instant drift of the reference price) are recorded as pending in ADR-081 and
+  `f8-parameters.md`.

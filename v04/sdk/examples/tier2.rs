@@ -29,7 +29,12 @@
 //!    the cap is its floor) is liquidated twice: 400_000 debt, then the remaining 200_000. The
 //!    first auction's last discount is the floor (`health_cap ok: 500`), the second auction has
 //!    nonce 1 (`chunks ok: nonces 0,1`), and P4 is left at `(0, 0)`.
-//! 10. `SetPauseLevel 3`: `ClaimLeftover` on P1 and `SettleEmpty` on P2 still run.
+//! 10. A delayed loosening (Plan 12, `tier2/delay.rs`): `SetEngineParams` raises `loosen_delay_ms`
+//!     from 0 to 180_000 (a tightening: instant), `SetPauseLevel 1` applies at once, `SetPauseLevel 0`
+//!     queues, `ApplyPending` before the eta is refused with 6080 (`ChangeNotDue`, simulated), and
+//!     once the head clock reaches the eta it applies and both stored levels read 0
+//!     (`delay ok: queued <eta_ms>, applied at <now_ms>`).
+//! 11. `SetPauseLevel 3`: `ClaimLeftover` on P1 and `SettleEmpty` on P2 still run.
 //!
 //! Prints each transaction's hash, simulated cycles, `gas_limit` and fee, and `tier2 complete` on
 //! success; any failed check exits non-zero. Driven by `v04/scripts/e2e.sh` (stage `tier2`, after
@@ -56,6 +61,9 @@ use sdk::{
     },
 };
 use sequencer_service_rpc::RpcClient as _;
+
+#[path = "tier2/delay.rs"]
+mod delay;
 
 /// Every publication's price: the redemption price, inside the band and the breaker.
 const PRICE_RAY: u128 = REDEMPTION_PRICE_RAY;
@@ -638,7 +646,7 @@ async fn level_3_settles(run: &mut Run, p1: &Pos, p2: &Pos) -> Res<()> {
     Ok(())
 }
 
-/// Steps 2 to 10.
+/// Steps 2 to 11.
 async fn scenario(run: &mut Run) -> Res<()> {
     let Positions { p1, p2, p3, bidder } = open_positions(run).await?;
     let fresh = warm_up_refused(run, &p1).await?;
@@ -648,6 +656,7 @@ async fn scenario(run: &mut Run) -> Res<()> {
     fallback_final(run, &p1, &bidder, newest).await?;
     grace_refused(run, &p3).await?;
     health_cap_and_chunks(run).await?;
+    delay::delayed_loosening(run).await?;
     level_3_settles(run, &p1, &p2).await
 }
 

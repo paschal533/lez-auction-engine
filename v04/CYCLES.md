@@ -481,3 +481,165 @@ At a price of 2,000,000, and the two other `Liquidate` rows (each 30 executions 
 Other live figures from the same run: `SetPauseLevel` 3 429,356 cycles (fee 3,443,072), `SetCollateral`
 with the health cap 426,070 (fee 3,418,640), `ObserveFeed` at most 231,235. The live figures differ from
 the in-process rows by scenario (epoch-millisecond claims, the e2e's own amounts and presets).
+
+## Plan 12 re-measure (2026-12-03)
+
+Re-measured during Plan 12 on LEZ `v0.4.1`, risc0-zkvm 3.1.0, same scenarios and commands as the
+Plan 13 section above, in WSL from `v04/`: `cargo test --locked --no-fail-fast -p harness --test cycles
+--test cycles_tier2 --test cycles_plan12 -- --nocapture`. First run (new budgets 0):
+`cycles` 2 passed, `cycles_plan12` 1 failed (zero budgets, every figure printed), `cycles_tier2` 4 passed
+and 1 failed. Second run (budgets set): `cycles` 2 passed, `cycles_plan12` 1 passed,
+`cycles_tier2` 4 passed and **1 failed**. Deltas are against the "Plan 13 re-measure" figures above.
+
+### Result: one existing budget is breached
+
+- **`Liquidate` at a price of 2,000,000 costs 1,004,761 cycles against its 1,000,000 budget: 4,761 over.**
+  `tier2_rows_fit_the_budget_at_a_high_price` fails ("Liquidate: 1004761 cycles against a budget of
+  1000000") and is left failing. **No budget constant was changed** and no test was weakened or skipped.
+- The other three `Liquidate` rows are under 1,000,000 with 1,246 to 2,085 cycles of headroom (below).
+- **The decision is pending with the project owner:** raise the `Liquidate` budget, or restructure state
+  so the path stays under it by moving the three new engine fields (`EngineExtArgs`, +32 bytes in
+  `ConfigState`, which `Liquidate` decodes) into an `Option` in `ConfigExt`, as the collateral side already
+  does with `ledger: Option<TypeLedger>`. This section does not make that choice. The
+  Plan 13 section already recorded that the `Liquidate` rows had 1,111 to 7,957 cycles of headroom and
+  that this was to be decided before Plan 12 added to the path.
+- The 1,000,000 budget is a regression gate, not the chain cap (10,000,000); 1,004,761 is 10.05 % of
+  the gas cap.
+
+### `Liquidate` at the high price in the states the gate does not measure
+
+The gate row above has the type's ledger `None` and both pending slots empty. A live system is also in
+three other states, each of which makes a state that `Liquidate` decodes and encodes larger. They are measured
+by `liquidate_in_unmeasured_states_report_only_stays_under_the_gas_cap` in `cycles_plan12.rs`, in the high-price
+scenario of `tier2_rows_fit_the_budget_at_a_high_price` (price 2,000,000, full ring, recommended risk preset)
+with `loosen_delay_ms` switched on (86,400,000). Same command as above, `--test cycles_plan12`. The table is
+also written to `target/cycles-v04-plan12-liquidate-states.md`.
+
+| State | Executions | Cycles | Against 1,004,761 | Against the 1,000,000 budget |
+|---|---|---|---|---|
+| delay on, nothing booked or queued (reference) | 30 | 1,004,733 | -28 | +4,733 |
+| (a) a shortfall has been booked for the type (ledger `Some`) | 30 | 1,009,255 | +4,494 | +9,255 |
+| (b) an engine loosening is queued at the config | 30 | 1,019,576 | +14,815 | +19,576 |
+| (c) a collateral loosening is queued at the collateral actor | 30 | 1,047,670 | +42,909 | +47,670 |
+
+All three exceed the 1,000,000 regression budget, as the gate row already does. **No budget is asserted for
+them**: the test asserts only that each stays under the 10,000,000 chain gas cap (the largest, (c), is 10.5 %
+of it), and its name says so. None is a liveness risk, since the SDK sets gas from a simulation. This is part
+of the pending owner decision above (raise the `Liquidate` budget, or restructure): whichever is chosen, these
+three states, not only the gate's, are what a live system pays. The `Option` restructuring would not help (b)
+or (c) at all, since a queued change adds its bytes whatever the layout of the three engine fields.
+
+### Existing rows
+
+Slice (legacy preset), `cycles.rs`:
+
+| Instruction | Executions | Cycles Plan 13 | Cycles Plan 12 | Delta |
+|---|---|---|---|---|
+| Init | 9 | 290,356 | 296,711 | +6,355 |
+| SetCollateral | 12 | 383,235 | 389,235 | +6,000 |
+| Liquidate | 30 | 948,895 | 954,823 | +5,928 |
+| Bid (partial) | 16 | 482,878 | 484,442 | +1,564 |
+| Bid (final) | 22 | 667,738 | 674,186 | +6,448 |
+| ClaimLeftover | 6 | 150,450 | 150,077 | -373 |
+| SettleEmpty | 6 | 224,435 | 230,181 | +5,746 |
+
+System, `cycles.rs`:
+
+| Instruction | Executions | Cycles Plan 13 | Cycles Plan 12 | Delta |
+|---|---|---|---|---|
+| SetEngineParams | 6 | 217,073 | 229,238 | +12,165 |
+| SetSlack | 5 | 178,753 | 183,353 | +4,600 |
+| ObserveFeed | 8 | 215,904 | 218,117 | +2,213 |
+| SettleDebt | 8 | 219,000 | 227,384 | +8,384 |
+| StartSurplus | 12 | 346,755 | 358,419 | +11,664 |
+| TakeSurplus (partial) | 13 | 342,282 | 347,820 | +5,538 |
+| TakeSurplus (final) | 13 | 344,520 | 350,057 | +5,537 |
+| CloseSurplus | 13 | 324,147 | 329,619 | +5,472 |
+| StartDebt | 9 | 303,459 | 315,468 | +12,009 |
+| TakeDebt | 13 | 368,974 | 377,743 | +8,769 |
+| CloseDebt | 7 | 193,670 | 199,463 | +5,793 |
+| CheckSolvency (Healthy, burns the buffer) | 11 | 303,583 | 314,327 | +10,744 |
+| CheckSolvency (Freeze) | 10 | 320,445 | 333,053 | +12,608 |
+
+The shortfall path of `Release` (the ledger becoming `Some`) is the slice's `SettleEmpty` row, the lot-3
+case: 230,181 against 224,435, +5,746, no budget.
+
+Tier 2, `RiskArgs::recommended()`, ring full, `cycles_tier2.rs`:
+
+| Instruction | Executions | Cycles Plan 13 | Cycles Plan 12 | Delta | Budget | Headroom |
+|---|---|---|---|---|---|---|
+| Liquidate | 30 | 992,134 | 998,006 | +5,872 | <= 1,000,000 | 1,994 |
+| Bid (partial) | 16 | 506,314 | 507,675 | +1,361 | <= 520,000 | 12,325 |
+| Bid (final) | 22 | 694,600 | 700,886 | +6,286 | <= 720,000 | 19,114 |
+| ObserveFeed | 8 | 230,830 | 231,606 | +776 | gas cap | — |
+| SetCollateral | 12 | 427,557 | 435,544 | +7,987 | gas cap | — |
+| SetPauseLevel | 13 | 428,895 | 433,734 | +4,839 | <= 470,000 | 36,266 |
+
+At a price of 2,000,000, and the two other `Liquidate` rows (30 executions each):
+
+| Instruction | Cycles Plan 13 | Cycles Plan 12 | Delta | Budget | Headroom |
+|---|---|---|---|---|---|
+| **Liquidate (price 2,000,000)** | 998,889 | **1,004,761** | +5,872 | <= 1,000,000 | **-4,761 (over, test fails)** |
+| Bid (partial) (price 2,000,000) | 509,500 | 510,861 | +1,361 | <= 520,000 | 9,139 |
+| Liquidate (chunk) | 992,882 | 998,754 | +5,872 | <= 1,000,000 | 1,246 |
+| Liquidate (grace configured, inactive) | 992,043 | 997,915 | +5,872 | <= 1,000,000 | 2,085 |
+
+- Every `Liquidate` row grew by the same 5,872 (the slice's by 5,928). Not measured: how much of that is
+  the larger `ConfigState` that `Liquidate` decodes (the three new engine fields), how much the one-byte
+  `ledger` option on the collateral copy, and how much anything else Plan 12 added to the path.
+- **Ring fill:** a partial bid with `twap_min_obs` 1 costs 488,099 cycles with 1 sample and 507,582 with
+  8, a spread of 19,483 (Plan 13: 19,152, +331; asserted at most 40,000).
+- `Liquidate` at 2,000,000 costs 6,755 more than the Tier 2 row (1,004,761 - 998,006), the same
+  difference as in Plan 13 (998,889 - 992,134), inside `HIGH_PRICE_EXTRA` 20,000 by arithmetic. The
+  test's own `HIGH_PRICE_EXTRA` assertion did not run, because the budget assertion fails first.
+
+### New rows (`cycles_plan12.rs`)
+
+`RiskArgs::recommended()` and `EngineExtArgs { loosen_delay_ms: 86_400_000, ..EngineExtArgs::recommended_for(5_000) }`.
+Each budget is the measurement plus 40,000, rounded up to the next 10,000 (the R9-10 / Plan 13 margin
+rule); none is above 600,000.
+
+| Instruction | Executions | Cycles | Budget | Headroom | Earlier figure |
+|---|---|---|---|---|---|
+| SetEngineParams (queued) | 6 | 222,765 | 270,000 (`SET_ENGINE_PARAMS_QUEUED_BUDGET`) | 47,235 | new row (the immediate `SetEngineParams` is 229,238 above) |
+| SetPauseLevel (lower, queued) | 6 | 189,206 | 230,000 (`SET_PAUSE_LEVEL_LOWER_BUDGET`) | 40,794 | new row |
+| ApplyPending (engine) | 6 | 210,792 | 260,000 (`APPLY_PENDING_ENGINE_BUDGET`) | 49,208 | new row |
+| ApplyPending (pause level) | 11 | 347,076 | 390,000 (`APPLY_PENDING_LEVEL_BUDGET`) | 42,924 | new row |
+| ApplyPending (collateral) | 11 | 377,058 | 420,000 (`APPLY_PENDING_COLLATERAL_BUDGET`) | 42,942 | new row |
+| CancelPending (config) | 3 | 113,986 | 160,000 (`CANCEL_PENDING_BUDGET`) | 46,014 | new row |
+| TakeDebt (bucket on) | 13 | 377,827 | 420,000 | 42,173 | `TakeDebt` 377,743 above (different scenario, see below) |
+
+The `TakeDebt (bucket on)` budget is `TAKE_DEBT_BUCKET_BUDGET` in `cycles_plan12.rs`; that row
+runs in the lot-3 shortfall world of `mint_bucket.rs` (legacy risk, bucket on), not under recommended
+risk, so it and `TakeDebt` are close but not a like-for-like pair. Executions of the new rows are the
+plan's counts, not re-derived from the code. The lowering
+`SetPauseLevel` only queues the change (189,206 cycles, 6 executions), where the instant raise observes
+(433,734, 13 executions).
+
+### `SetPauseLevel` ("Plan 12 re-read")
+
+433,734 cycles, 13 executions, +4,839 on Plan 13's 428,895. Headroom against the kept budget of
+**470,000** is **36,266** (it was 41,105). The budget is kept: the row fits, and the judgment recorded in
+Plan 13 (the rc1 margin of 39,794 over the measurement) is not reopened by a 4,839 rise. The lowering path
+is the separate row `SetPauseLevel (lower, queued)` above.
+
+### Bucket refill divides natively
+
+The mint bucket's refill takes no `mul_div`. When `elapsed >= period` the refill is `cap`; otherwise
+`elapsed < period <= 604,800,000 < 2^30` and `cap <= MAX_MINT_HARD_CAP < 2^90`, so `cap * elapsed` fits a
+u128 and is divided natively. The spec's "~2 `mul_div` (~6,000)" overestimated; The two measured `TakeDebt` rows
+differ by 84 cycles (377,827 and 377,743), but they come from different scenarios, so the bucket's own
+cost is not isolated; what is established is that the refill uses a native division and no `mul_div`.
+
+### State bytes added
+
+- `ConfigState`: +33 bytes (borsh): the three `EngineExtArgs` fields `mint_bucket_cap`,
+  `mint_bucket_period_ms`, `loosen_delay_ms` (+16 +8 +8), and `pending_change: None` (+1).
+- `CollateralState`: +1 byte (the `ledger: Option<TypeLedger>` tag, `None` on an untouched type).
+- `LiqCtx`: +1 byte, the same `ledger` option (`for_quote` sets `ledger` to `None`); not re-derived from the
+  code.
+
+### Not measured
+
+The e2e (`scripts/e2e.sh all`, with its new `delay ok:` line) is the owner's and has not been run for
+this section; no live figure is given.

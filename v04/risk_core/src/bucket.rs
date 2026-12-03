@@ -31,6 +31,8 @@ pub fn refill(bucket: u128, bucket_ts_ms: u64, args: MintBucketArgs, now_ms: u64
         args.cap
             .checked_mul(u128::from(elapsed))
             .and_then(|x| x.checked_div(u128::from(args.period_ms)))
+            // Unreachable: the product fits (above) and `validate` keeps `period_ms` at least one
+            // hour whenever `cap > 0`, so neither step returns `None`; `cap` is the safe ceiling.
             .unwrap_or(args.cap)
     };
     (

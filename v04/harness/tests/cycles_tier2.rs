@@ -18,6 +18,9 @@
 //! `Liquidate (chunk)` (Plan 11) is measured on a position of twice the chunk size: the config
 //! fits the chunk in `on_liq_ctx` and the host seizes part of the position under the health cap
 //! of the recommended preset, against the same `Liquidate` budget.
+//!
+//! Plan 12 re-measured these rows and added `cycles_plan12.rs` for its own instructions; no budget
+//! here changed (`v04/CYCLES.md`, "Plan 12 re-measure").
 
 use engine_core::{msg::EngineMsg, state::AuctionState};
 use harness::{

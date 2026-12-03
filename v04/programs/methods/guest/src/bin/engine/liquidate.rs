@@ -180,18 +180,24 @@ pub fn on_reservation(
         if coll.pending.is_some() {
             fail(EngineError::WrongAccount("pending"));
         }
-        // Only a `Release` books a shortfall (`Reserve` passes 0).
-        let ext = match way {
-            Reservation::Reserve => coll.ext.clone(),
-            Reservation::Release => coll
+        let type_reserved = apply(coll.type_reserved);
+        // Only a `Release` with a nonzero shortfall books one (`Reserve` passes 0); every other
+        // case moves `coll` as is, so the ext (with its TWAP ring) is never cloned.
+        let next = if matches!(way, Reservation::Release) && shortfall != 0 {
+            let ext = coll
                 .ext
                 .with_shortfall(shortfall)
-                .unwrap_or_else(|e| fail(e)),
-        };
-        let next = CollateralState {
-            type_reserved: apply(coll.type_reserved),
-            ext,
-            ..coll
+                .unwrap_or_else(|e| fail(e));
+            CollateralState {
+                type_reserved,
+                ext,
+                ..coll
+            }
+        } else {
+            CollateralState {
+                type_reserved,
+                ..coll
+            }
         };
         return Response::set_state(next.encode());
     }

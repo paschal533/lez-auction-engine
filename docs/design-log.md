@@ -2314,3 +2314,88 @@ Plan 5 built `v04/` on LEZ `v0.4.0-rc1` (`1806e873`). LEZ `v0.4.1` (`34782113`) 
 Accepted (Plan 13, Tasks 1, 2 and 6)
 
 ---
+
+## ADR-080: A Per-Type Deficit Ledger and a Token-Bucket Cap on Debt-Auction Minting
+
+**Context**
+`record_chain_end` already books every shortfall into `unbacked_debt` and `total_shortfall_booked`, and the accounting identity `booked = settled + auctioned + unbacked` holds (spec §3.7). Two things were missing: a record of which collateral type produced the shortfall, and a bound on how much protocol token the debt auctions may mint in a period. `max_mint_per_auction` bounds one auction only; a restart can mint it again at once.
+
+**Options**
+- (A) Per-type `deficit_booked` plus a rolling cap on minting (a token bucket), with no separate minimum write-off.
+- (B) Also add a minimum shortfall below which nothing is booked.
+- (C) Keep a history of mints and cap the sum over a sliding window.
+
+**Decision**
+(A), spec §3.7.
+- **The ledger.** `Release` carries the shortfall its chain end booked (`Release.shortfall`, appended last). The collateral actor adds it to `CollateralExt.ledger: Option<TypeLedger>`; the ledger is `None` until the first shortfall or queued change and is normalised back to `None` when empty, so an untouched type carries one extra byte (the cycle cost is in `v04/CYCLES.md`). `for_quote` sets it to `None`. `harness::invariants::check` asserts `Σ per-type deficit == total_shortfall_booked` and `booked == settled + auctioned + unbacked` after every harness step. One type per config (R-F3) makes the sum a single term.
+- **No separate minimum write-off.** Dust shortfalls cannot start recovery already (`InsufficientBadDebt` needs `unbacked - buffer >= debt_lot`; the freeze threshold must be `>= debt_lot`). A third knob would change nothing observable, so the ledger shows dust as it is.
+- **The bucket.** `AccountingExt { bucket, bucket_ts_ms }` on the accounting; `EngineExtArgs { mint_bucket_cap, mint_bucket_period_ms }`. At every debt take the level is refilled to `min(cap, bucket + cap * elapsed / period)` and the take spends what it mints; a take that would mint more than the level refuses `EpochMintCapReached` (wire 6079) and reverts rather than shrinks. `mint_bucket_cap` 0 is off (legacy). Recommended: `recommended_for(max_mint_per_auction)` sets the cap to `4 * max_mint_per_auction`, period 86_400_000. Bounds: cap `<= MAX_MINT_HARD_CAP`; with a cap, period `3_600_000..=604_800_000`. A bucket bounds minting in any window of one period by twice the cap.
+- **`bucket_ts = max(bucket_ts, now)`**, not `= now`. Two takes within one slack window can claim times out of order; resetting the timestamp backwards would credit the same refill twice.
+- **The refill is native.** When `elapsed >= period` the refill is `cap`; otherwise `elapsed < period <= 604_800_000 < 2^30` and `cap < 2^90`, so `cap * elapsed` fits a `u128` and is divided natively. No `mul_div`. The two measured `TakeDebt` rows differ by 84 cycles (bucket on 377,827, off 377,743) but come from different scenarios, so the bucket's own cost is not isolated.
+- **The parameters travel on `DebtTaken`.** The accounting does not store its config, so `book_debt_take` receives `mint_bucket_cap` and `mint_bucket_period_ms` from the debt auction's `SystemCtx` through `DebtTaken`.
+- **A fresh bucket is full once the chain time reaches one period.** A new accounting starts at level 0 and timestamp 0, so the first take credits `now - 0`: full at real epoch-millisecond times, partly empty only at small test timestamps (the harness starts at 2_000_000_000 for this reason).
+- **No events.** v04 emits no `ProgramEvent`; `DeficitBooked`, `DebtCovered` and `ParamChangeQueued` are not emitted. State is the record (spec §7 permits this).
+- **Code number.** The refusal is 79 (wire 6079); the spec's 78 is `ClockClaim` (ADR-083). `ChangeNotDue` is 80 and `NoPendingChange` is 81 (ADR-081).
+
+**Trade-offs**
+- The bucket sits on top of `max_mint_per_auction`: restarts cannot mint faster than the bucket, and a legitimate large recovery is slowed to the bucket's rate. The admin may raise the cap, and that is a loosening (ADR-081), so it waits.
+- The ledger and the bucket add a few hundred cycles and 1 to 33 bytes of state to the paths they sit on; the `Liquidate` budget consequence is recorded in `v04/CYCLES.md` ("Plan 12 re-measure") and is not decided (see Status).
+- Local 0.4 state from before Plan 12 does not decode (appended fields): recreate it, tags unchanged.
+
+**Evidence**
+- `v04/risk_core/src/bucket.rs`: `mint_bucket_refills_linearly`, `mint_bucket_caps_at_cap`, `bucket_take_refuses_beyond_the_level`, `bucket_off_changes_nothing`, the proptest `bucket_minting_within_any_period_at_most_twice_cap_prop`; the Kani harness `bucket_minting_within_any_period_at_most_twice_cap` is written and has not been run (ADR-015).
+- `v04/engine_core/src/system.rs`: `book_debt_take_refuses_beyond_the_bucket`.
+- `v04/harness/tests/mint_bucket.rs`: `take_debt_refused_beyond_the_bucket`, `bucket_refill_allows_a_later_take`, `restarted_debt_auctions_share_the_bucket`, `legacy_bucket_off_is_unchanged`.
+- `v04/harness/tests/deficit_ledger.rs`: `per_type_deficit_sums_to_booked`; `v04/engine_core/src/ext.rs`: `with_shortfall_adds_and_stays_compact`, `for_quote_strips_the_ledger`.
+- Cycles: `v04/CYCLES.md` "Plan 12 re-measure (2026-12-03)", `v04/harness/tests/cycles_plan12.rs` (`TakeDebt` with the bucket on 377,827 cycles, budget 420,000).
+
+**Status**
+Built (Plan 12). Open, with the owner: after Plan 12, `Liquidate` at a price of 2,000,000 measures 1,004,761 cycles against its 1,000,000 budget (4,761 over), and `tier2_rows_fit_the_budget_at_a_high_price` fails. No budget was changed. The choice is to raise the budget or to restructure state (for example, move the three new `EngineExtArgs` fields out of the `ConfigState` that `Liquidate` decodes). The live end-to-end run for Plan 12 has not been run.
+
+---
+
+## ADR-081: Tighten Now, Loosen After `loosen_delay_ms`
+
+**Context**
+One admin key can change every parameter at once. A stolen key could loosen a safety limit (a cap, an oracle bound, a pause) and act on it in the same block. The aim is that a compromised or rushed admin can tighten at once, which includes pausing, while anything that loosens waits long enough for a watcher to notice and for the admin to cancel (spec §3.8).
+
+**Options**
+- (A) Compare each change with the current values; apply a pure tightening at once, queue any loosening for `loosen_delay_ms`, and let anyone apply it once due.
+- (B) A timelock on every change.
+- (C) A second key for loosening.
+
+**Decision**
+(A), spec §3.8, as Plan 12.
+- **One delay.** `EngineExtArgs.loosen_delay_ms` (legacy 0, so everything applies at once; recommended 86_400_000; at most 604_800_000). A change that loosens anything, or any change with a delay of 0, is decided by `engine_core::pending::decide`: apply at once, or queue due at `now_ms + loosen_delay_ms`.
+- **The classification** is `engine_core::classify` (`engine_change_loosens`, `collateral_change_loosens`, `slack_change_loosens`, `level_change_loosens`). Every args struct is destructured without `..`, so a field added later does not compile until it is classified (`classification_covers_every_field`). The per-field direction is in `docs/architecture/f8-parameters.md`. `protocol_token_ref_price` is exempt both ways: its safety is the ADR-031 step bound, and a delay would stop it tracking the market. A change that loosens in any field waits whole; the exempt reference price is written at once, and at apply the config's then-current price is kept. `SetSlack` is classified (a wider slack loosens) and `clock_granularity_ms`, a field the spec does not classify, loosens when lowered.
+- **One slot per actor, any kind.** The config holds one `Option<PendingConfigChange>` (`ConfigExt.pending_change`) for any config-routed change: `ConfigChange::{Engine, Slack, PauseLevel}`. The collateral actor holds one `PendingCollateralChange` inside its `TypeLedger` (`TypeLedger.pending_change`). A newly queued change replaces whatever its slot held, whatever its kind. Raising the pause level drops a queued config-slot change (an engine loosening, say), which is the safe direction; it does not touch the collateral actor's slot, so a queued `SetCollateral` survives and anyone may apply it when due. An admin responding to an incident also sends `CancelPending` for the collateral target.
+- **Three messages.** `ApplyPending { config, target, now_ms }` (49) is a root at the config, permissionless and unsigned; `CancelPending { salt, target }` (50) goes through the admin's proxy; `CollateralPending { op }` (51) is internal, from the config to its collateral actor. `target` is `PendingTarget::{Config, Collateral}`, since two slots exist and the spec's `ApplyPending` cannot name one. `SetEngineParams` and `SetSlack` gain `now_ms` (appended), as `Configure` gains `now_ms` and `loosen_delay_ms`. `ApplyPending` before the due time refuses `ChangeNotDue` (6080); with an empty slot it, `CancelPending` and `CollateralPending` refuse `NoPendingChange` (6081). Apply re-validates against the current state (the collateral target against the config's current `global_cap`) and re-checks the system-auction lock, then writes through the same mapping as the original message.
+- **A queued change has no effect.** It skips the cap and system-idle assertions that apply at the end; `ApplyPending` runs them.
+- **The clock** (as ADR-083). A queue, and an apply of an engine or slack change, claim the time with `claim_clock` and end at the config's `Proceed`, so the clock's reply checks the claim (6078). An apply of a pause-level change, and of the collateral slot, ends with the `Observe { now_ms }` that `SetPauseLevel` and `SetCollateral` send, and that block checks the claim. A change that applies at once reads no clock, so the message sequences of a legacy `SetEngineParams` and `SetSlack` are unchanged.
+- **The effective delay is at least `loosen_delay_ms - slack_ms`.** A claim may lag the clock by up to `slack_ms` and never lead it, so a change queued with a claim behind the chain time is due that much sooner in real time. The delay is in claimed time. If `loosen_delay_ms <= slack_ms` the effective delay can be zero, and `EngineExtArgs::validate` sets no floor relative to the slack, so operators should set the delay well above `slack_ms`. Raising `loosen_delay_ms` afterwards applies at once and clears a change queued at the config; a queued collateral change keeps its due time.
+- **Slot clearing (owner decision pending).** A change that applies at once clears the slot of its actor, with two exceptions: a message that changes nothing but the reference price keeps a queued change, and so does a no-op (a resend of the current values). Any real tightening clears it (spec §3.8: "a tightening-only change also clears it"). For the pause level the slot is cleared only when the level actually changes: raising it clears a queued change; resending the current level keeps it. The test `apply_keeps_the_current_ref_price` needs the exception; the owner has not confirmed the rule. If wrong, one predicate (`changes_nothing_but_the_ref_price`) is removed and one test rewritten.
+- **A shortfall booked while a collateral change is queued carries the queued change forward** (`CollateralExt::with_shortfall` keeps `pending_change`).
+- **Eight fields are classified "always delayed" where the spec gives a direction (owner decision pending).** `ref_oracle_max_age_ms`, `ref_conf_bps`, `ref_clamp_bps`, `ref_sanity_lo_bps`, `ref_sanity_hi_bps`, `twap_min_obs`, `max_oracle_age_ms` and `band_lo_bps`: any change, in either direction, waits the delay. Reason: under the spec's table an admin could get the effect of a loosening at once (a reference-feed limit or age can pin the reference price to the admin price; a shorter `max_oracle_age_ms` or a larger `twap_min_obs` can drop the bid's TWAP anchor). The stricter rule can only add delay. Cost: no instant tightening lever on these eight; the pause level remains the instant brake. For `band_lo_bps` the owner has three options: the spec's direction (raise tightens), the reverse (lower tightens), or delayed both ways, as built. Each line reverts in `classify.rs`.
+- **The reference price is an instant lever (owner decision pending).** `protocol_token_ref_price` is exempt both ways. Each `SetEngineParams` may move it by at most the ADR-031 step ([old / 2, 2 · old]); there is no time term and a price-only message reads no clock, so consecutive messages compound with no wait (2^N after N transactions). The step bound limits one transaction, not the drift. What bounds the gain is `max_mint_per_auction` per debt auction, the mint bucket when it is on (the recommended preset leaves it off), and `surplus_lot` per surplus auction. Because the price is already instant, delaying the five `ref_*` fields above adds delay without closing that route. Whether to bound the instant drift, for example with an anchor price that only a queued change may move, is open.
+- **Presets.** `EngineExtArgs::recommended()` keeps the E9 values and sets `loosen_delay_ms` 86_400_000, `mint_bucket_period_ms` 86_400_000 and `mint_bucket_cap` 0; `recommended_for(max_mint_per_auction)` sets the cap to `4 * max_mint_per_auction`.
+- **No grants and no events.** None of the new messages debits a token, so none carries a grant (ADR-084); `ParamChangeQueued` is not emitted (see ADR-080).
+- **Frozen paths.** `EngineParamsArgs` and `CollateralArgs` are in the frozen `programs/auction_engine/core/src/args.rs`; the classification only reads them.
+
+**Trade-offs**
+- A legitimate loosening takes `loosen_delay_ms` (recommended one day) and one more transaction by anyone; an emergency tightening of the eight fields above waits too until the owner rules.
+- Not covered: a key holder can raise `loosen_delay_ms` at once (up to 604_800_000 ms; a raise is a tightening), which slows every honest loosening, and can move the reference price at once within the per-transaction step (above).
+- The admin can cancel but not shorten a queued change; the watch is by reading the slot (`docs/architecture/security-checklist.md`, "Admin key (ADR-081)").
+- Cycles: queueing and cancelling are small rows; `ApplyPending` costs 210,792 (engine), 347,076 (pause level) and 377,058 (collateral), the last two because they run the Observe block (`v04/CYCLES.md`). The spec's "< 3 % of cap" for `ApplyPending` does not hold for those two; budgets were set by the Plan 13 margin rule.
+- Local 0.4 state from before Plan 12 does not decode (appended fields); recreate it, tags unchanged.
+
+**Evidence**
+- `v04/engine_core/src/classify_tests.rs`: `classification_covers_every_field`; `v04/engine_core/src/pending.rs`: `decide_applies_tightening_and_zero_delay`, `due_refuses_before_eta`, `only_a_ref_price_step_is_no_change`.
+- `v04/harness/tests/delayed_loosening.rs`: `tightening_applies_at_once`, `loosening_waits_the_delay`, `apply_before_eta_is_refused`, `apply_is_permissionless_after_eta`, `cancel_is_admin_only`, `a_new_change_replaces_the_pending_one`, `ref_price_step_is_exempt`, `apply_respects_the_system_auction_lock`, `legacy_delay_zero_is_instant`, `lowering_the_pause_level_is_delayed`, `raising_the_pause_level_clears_a_pending_lower`, `resending_the_current_pause_level_keeps_a_queued_change`, `apply_pending_claim_ahead_of_the_clock_is_refused`.
+- `v04/harness/tests/delayed_collateral.rs`: `collateral_loosening_waits_the_delay`, `collateral_tightening_applies_at_once`, `unpausing_the_type_is_delayed`, `apply_revalidates_against_the_current_global_cap`, `cancel_collateral_pending`, `collateral_pending_only_from_its_config`.
+- `v04/sdk/tests/pending_plans.rs` (the plans), `v04/harness/tests/cycles_plan12.rs` (the cycle rows).
+- Live: the tier2 e2e has a delay step (`v04/sdk/examples/tier2/delay.rs`, expected output `delay ok:`). It has not been run for Plan 12.
+
+**Status**
+Built (Plan 12). Owner decisions pending: the eight always-delayed fields (above), the slot-clearing rule (above) and the `Liquidate` budget (ADR-080, Status). Not merged: the work is on a branch.
+
+---

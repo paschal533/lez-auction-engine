@@ -26,7 +26,7 @@ use engine_core::{msg::EngineMsg, state::AuctionState};
 use harness::{
     World,
     bidding::Bidder,
-    cycles::{Row, measured, proxied, table, write_table},
+    cycles::{LIQUIDATE_BUDGET, Row, measured, proxied, table, write_table},
     tier2::{recommended_no_grace, tier2_collateral_args},
     world::{MIN_CR_RAY, RAY},
 };
@@ -92,7 +92,6 @@ const AFTER_SAMPLE_MS: u64 = 1_000;
 /// Budgets (spec §4, ruling R9-10).
 const PARTIAL_BID_BUDGET: u64 = 520_000;
 const FINAL_BID_BUDGET: u64 = 720_000;
-const LIQUIDATE_BUDGET: u64 = 1_000_000;
 /// R9-10 set 400_000 as 4 % of the gas cap; over the 360_206 then measured that choice happened to
 /// leave 39_794. On LEZ v0.4.1 the row measures 428_895 (the clock's read-and-reply, ADR-083, and the
 /// platform; `v04/CYCLES.md`, "Plan 13 re-measure"). The budget is that plus the same 39_794,

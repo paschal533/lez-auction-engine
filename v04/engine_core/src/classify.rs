@@ -2,9 +2,13 @@
 //! the engine (applies at once) or loosens it in any way (waits `loosen_delay_ms`).
 //!
 //! Every args struct is destructured without `..`, both sides, so a field added later does not
-//! compile until it is classified here. `protocol_token_ref_price` is exempt both ways (its safety
-//! is the ADR-031 step bound). Departures from the spec table, all to "always delayed when
-//! changed", are marked `DEPARTURE` (Plan 12 task-3 report).
+//! compile until it is classified here. `protocol_token_ref_price` is exempt both ways (the
+//! ADR-031 step bounds one change, not the drift over time; ADR-081 records that as accepted).
+//! Three fields depart from the spec table, each to "always delayed when changed", and are marked
+//! `DEPARTURE`: `max_oracle_age_ms`, `twap_min_obs` and `band_lo_bps`. The five reference-feed
+//! limits (`ref_oracle_max_age_ms`, `ref_conf_bps`, `ref_clamp_bps`, `ref_sanity_lo_bps`,
+//! `ref_sanity_hi_bps`) follow the table: delaying their tightening too would add nothing, since
+//! the exempt reference price already lets the admin key set the price basis at once.
 
 use auction_engine_params::args::{CollateralArgs, EngineParamsArgs};
 use borsh::{BorshDeserialize, BorshSerialize};
@@ -185,8 +189,7 @@ fn params_loosen(old: &EngineParamsArgs, new: &EngineParamsArgs) -> bool {
         || raised(bad_debt_freeze_threshold, n_bad_debt_freeze_threshold)
         || changed(protocol_token_enabled, n_protocol_token_enabled)
         || changed(ref_oracle_enabled, n_ref_oracle_enabled)
-        // DEPARTURE: a shorter age can pin the reference price to the admin price at once.
-        || changed(ref_oracle_max_age_ms, n_ref_oracle_max_age_ms)
+        || raised(ref_oracle_max_age_ms, n_ref_oracle_max_age_ms)
         || changed(surplus_buffer_target, n_surplus_buffer_target)
         || changed(surplus_lot, n_surplus_lot)
         || changed(surplus_delay_ms, n_surplus_delay_ms)
@@ -224,13 +227,11 @@ fn ext_loosen(old: &EngineExtArgs, new: &EngineExtArgs) -> bool {
         mint_bucket_period_ms: n_mint_bucket_period_ms,
         loosen_delay_ms: n_loosen_delay_ms,
     } = new;
-    // DEPARTURE: the four reference-feed limits can each pin the reference price to the admin
-    // price at once (an always-invalid reading, or a clamp of 0), as disabling the oracle does.
-    changed(ref_conf_bps, n_ref_conf_bps)
-        || changed(ref_clamp_bps, n_ref_clamp_bps)
+    raised(ref_conf_bps, n_ref_conf_bps)
+        || raised(ref_clamp_bps, n_ref_clamp_bps)
         || lowered(debt_relist_delay_ms, n_debt_relist_delay_ms)
-        || changed(ref_sanity_lo_bps, n_ref_sanity_lo_bps)
-        || changed(ref_sanity_hi_bps, n_ref_sanity_hi_bps)
+        || lowered(ref_sanity_lo_bps, n_ref_sanity_lo_bps)
+        || raised(ref_sanity_hi_bps, n_ref_sanity_hi_bps)
         || changed(ref_scale, n_ref_scale)
         || raised_zero_inf(*mint_bucket_cap, *n_mint_bucket_cap)
         || lowered(mint_bucket_period_ms, n_mint_bucket_period_ms)

@@ -189,6 +189,8 @@ fn mint_bucket_room_reads_the_accounting() {
 
 /// The delay of the simulated worlds, ms.
 const DELAY: u64 = 86_400_000;
+/// How long after its claim a queued change is due, ms: the world's slack plus the delay.
+const DUE: u64 = harness::world::SLACK_MS + DELAY;
 
 /// Sends `plan` in the in-process chain, as the SDK's session would: the plan's own root, actors
 /// and message, signed by `keys`.
@@ -232,7 +234,7 @@ fn plans_simulate_queue_early_apply_apply_and_cancel_on_empty() {
 
     // An early apply, built from the plan, is refused with 6080.
     let d = deployment(&w);
-    w.set_now_ms(DELAYED_T0 + DELAY - 1);
+    w.set_now_ms(DELAYED_T0 + DUE - 1);
     let early = plan_apply_pending(&d, w.collateral_def, PendingTarget::Config, w.now_ms)
         .expect("apply plan");
     expect_revert(
@@ -243,7 +245,7 @@ fn plans_simulate_queue_early_apply_apply_and_cancel_on_empty() {
     assert_eq!(w.config_state().global_cap, cap);
 
     // Once due, anyone applies it.
-    w.set_now_ms(DELAYED_T0 + DELAY);
+    w.set_now_ms(DELAYED_T0 + DUE);
     let due = plan_apply_pending(&d, w.collateral_def, PendingTarget::Config, w.now_ms)
         .expect("apply plan");
     send_plan(&mut w, &due, &[]).expect("the due change applies");
@@ -278,7 +280,7 @@ fn apply_plan_on_a_config_without_a_collateral_type() {
     assert!(w.config_state().ext.pending_change.is_some());
 
     let d = deployment(&w);
-    w.set_now_ms(DELAYED_T0 + DELAY);
+    w.set_now_ms(DELAYED_T0 + DUE);
     let due = plan_apply_pending(&d, w.collateral_def, PendingTarget::Config, w.now_ms)
         .expect("apply plan");
     send_plan(&mut w, &due, &[]).expect("the due change applies without a collateral type");

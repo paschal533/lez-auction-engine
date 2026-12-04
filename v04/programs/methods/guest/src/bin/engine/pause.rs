@@ -4,7 +4,8 @@
 //!   `level <= 3` (`InvalidConfig`) and that `collateral_def` is its recorded type
 //!   (`WrongAccount("collateral_def")`, Plan 9 ruling R9-9). Raising (or re-sending) the level
 //!   applies at once ([`apply_level`]); lowering it waits `loosen_delay_ms` in the config's pending
-//!   slot (`pending::queue_at_config`, spec §3.8). Applying writes `ext.system_level`, then
+//!   slot, due at its claim plus the config's slack plus the delay (`pending::queue_at_config`,
+//!   spec §3.8). Applying writes `ext.system_level`, then
 //!   relays `PauseLevelUpdate` behind a seeded `Probe { Collateral }` and `Observe { now_ms }`
 //!   unseeded, so the pause clock records the change (as `SetCollateral` does).
 //! - Collateral actor: accepts `PauseLevelUpdate` only from its own config, writes
@@ -61,7 +62,8 @@ pub fn on_set_pause_level(input: &ReceiveInput, message: &EngineMsg) -> Response
         fail(EngineError::WrongAccount("collateral_def"));
     }
     let loosens = level_change_loosens(config.ext.system_level, level);
-    match decide(loosens, config.ext.engine.loosen_delay_ms, *now_ms) {
+    let delay_ms = config.ext.engine.loosen_delay_ms;
+    match decide(loosens, delay_ms, config.slack_ms, *now_ms) {
         Decision::Apply => apply_level(input, config, *collateral_def, level, *now_ms),
         Decision::Queue { eta_ms } => pending::queue_at_config(
             input,

@@ -1,6 +1,10 @@
-//! The pending slot (spec §3.8, ADR-081): an admin change that loosens the engine waits
+//! The pending slot (spec §3.8, ADR-081): an admin change that loosens the engine waits at least
 //! `loosen_delay_ms` in its actor's slot; anyone applies it once due (`ApplyPending`), the admin
 //! may cancel it (`CancelPending`). A change that only tightens applies at once.
+//!
+//! A queued change is due at its queueing claim plus the slack that claim was checked against
+//! plus the delay ([`decide`]). A claim lags the clock by at most the slack and never leads it,
+//! so the wait between the queueing block and the applying block is at least the delay.
 //!
 //! One slot per actor: the config's holds any config-routed change ([`ConfigChange`]); a newly
 //! queued change replaces it, and one that applies at once clears it,
@@ -33,7 +37,8 @@ pub enum ConfigChange {
 #[derive(Debug, Clone, PartialEq, Eq, BorshSerialize, BorshDeserialize)]
 pub struct PendingConfigChange {
     pub change: ConfigChange,
-    /// Due once a clock-checked claim reaches it: the queueing claim plus `loosen_delay_ms`.
+    /// Due once a clock-checked claim reaches it: the queueing claim plus the slack then in
+    /// force plus `loosen_delay_ms`.
     pub eta_ms: u64,
 }
 
@@ -42,7 +47,8 @@ pub struct PendingConfigChange {
 #[derive(Debug, Clone, PartialEq, Eq, BorshSerialize, BorshDeserialize)]
 pub struct PendingCollateralChange {
     pub change: Box<CollateralChange>,
-    /// Due once a clock-checked claim reaches it: the queueing claim plus `loosen_delay_ms`.
+    /// Due once a clock-checked claim reaches it: the queueing claim plus the slack then in
+    /// force plus `loosen_delay_ms`.
     pub eta_ms: u64,
 }
 
@@ -75,14 +81,19 @@ pub enum Decision {
 }
 
 /// A change applies at once if it loosens nothing or the delay is 0 (legacy); otherwise it is
-/// due at `now_ms + loosen_delay_ms` (saturating).
+/// due at `now_ms + slack_ms + loosen_delay_ms` (saturating), where `slack_ms` is the slack the
+/// claim `now_ms` is checked against. That claim is at most `slack_ms` behind the clock of the
+/// block that queues the change, and the claim of an apply is never ahead of its own block's
+/// clock, so at least `loosen_delay_ms` passes between the two blocks.
 #[must_use]
-pub const fn decide(loosens: bool, loosen_delay_ms: u64, now_ms: u64) -> Decision {
+pub const fn decide(loosens: bool, loosen_delay_ms: u64, slack_ms: u64, now_ms: u64) -> Decision {
     if !loosens || loosen_delay_ms == 0 {
         return Decision::Apply;
     }
     Decision::Queue {
-        eta_ms: now_ms.saturating_add(loosen_delay_ms),
+        eta_ms: now_ms
+            .saturating_add(slack_ms)
+            .saturating_add(loosen_delay_ms),
     }
 }
 
@@ -117,17 +128,54 @@ mod tests {
 
     #[test]
     fn decide_applies_tightening_and_zero_delay() {
-        assert_eq!(decide(false, 86_400_000, 5), Decision::Apply);
-        assert_eq!(decide(true, 0, 5), Decision::Apply);
-        assert_eq!(decide(false, 0, 5), Decision::Apply);
+        assert_eq!(decide(false, 86_400_000, 6_000, 5), Decision::Apply);
+        assert_eq!(decide(true, 0, 6_000, 5), Decision::Apply);
+        assert_eq!(decide(false, 0, 6_000, 5), Decision::Apply);
         assert_eq!(
-            decide(true, 86_400_000, 5),
+            decide(true, 86_400_000, 6_000, 5),
+            Decision::Queue { eta_ms: 86_406_005 }
+        );
+        assert_eq!(
+            decide(true, 86_400_000, 0, 5),
             Decision::Queue { eta_ms: 86_400_005 }
         );
+        // Either addend saturates; `u64::MAX` is never due against a claim the clock accepts.
         assert_eq!(
-            decide(true, 2, u64::MAX),
+            decide(true, 2, 0, u64::MAX),
             Decision::Queue { eta_ms: u64::MAX }
         );
+        assert_eq!(
+            decide(true, 2, u64::MAX, 5),
+            Decision::Queue { eta_ms: u64::MAX }
+        );
+    }
+
+    /// The wait is at least the delay, even for a delay no longer than the slack: with the clock
+    /// at `clock`, the oldest claim it accepts is `clock - slack`, and the change it queues is
+    /// not due at any claim the clock accepts before `clock + delay`.
+    #[test]
+    fn a_lagging_claim_still_waits_the_whole_delay() {
+        const CLOCK: u64 = 1_000_000;
+        for (slack, delay) in [
+            (6_000, 6_000),
+            (6_000, 1),
+            (300_000, 60_000),
+            (6_000, 86_400_000),
+        ] {
+            for lag in [0, 1, slack] {
+                let Decision::Queue { eta_ms } = decide(true, delay, slack, CLOCK - lag) else {
+                    panic!("a loosening with a delay queues");
+                };
+                assert!(eta_ms >= CLOCK + delay, "{slack} {delay} {lag}");
+                assert_eq!(due(eta_ms, CLOCK), Err(RiskError::ChangeNotDue));
+                assert_eq!(due(eta_ms, CLOCK + delay - 1), Err(RiskError::ChangeNotDue));
+            }
+            // The oldest accepted claim is due exactly one delay after the queueing block.
+            let Decision::Queue { eta_ms } = decide(true, delay, slack, CLOCK - slack) else {
+                panic!("a loosening with a delay queues");
+            };
+            assert_eq!(eta_ms, CLOCK + delay);
+        }
     }
 
     #[test]

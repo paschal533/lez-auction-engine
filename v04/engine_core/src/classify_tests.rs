@@ -305,48 +305,33 @@ fn engine_rows() -> Vec<Row<EngineChange>> {
             ],
             vec![],
         ),
-        // Always delayed although the spec table tightens one direction: each of these can
-        // pin the reference price to the admin price at once, which is what disabling the
-        // (always delayed) reference oracle does (task-3 report).
+        // The reference-feed limits follow the spec table: narrowing one is instant, widening
+        // one waits. Delaying both directions bought nothing, because the exempt reference
+        // price already lets the admin key set the price basis at once.
         row(
             "ref_oracle_max_age_ms",
-            vec![
-                e(|c| c.params.ref_oracle_max_age_ms = 1_800_000),
-                e(|c| c.params.ref_oracle_max_age_ms = 7_200_000),
-            ],
-            vec![],
+            vec![e(|c| c.params.ref_oracle_max_age_ms = 7_200_000)],
+            vec![e(|c| c.params.ref_oracle_max_age_ms = 1_800_000)],
         ),
         row(
             "ref_conf_bps",
-            vec![
-                e(|c| c.ext.ref_conf_bps = 500),
-                e(|c| c.ext.ref_conf_bps = 1_001),
-            ],
-            vec![],
+            vec![e(|c| c.ext.ref_conf_bps = 1_001)],
+            vec![e(|c| c.ext.ref_conf_bps = 500)],
         ),
         row(
             "ref_clamp_bps",
-            vec![
-                e(|c| c.ext.ref_clamp_bps = 1_000),
-                e(|c| c.ext.ref_clamp_bps = 3_000),
-            ],
-            vec![],
+            vec![e(|c| c.ext.ref_clamp_bps = 3_000)],
+            vec![e(|c| c.ext.ref_clamp_bps = 1_000)],
         ),
         row(
             "ref_sanity_lo_bps",
-            vec![
-                e(|c| c.ext.ref_sanity_lo_bps = 6_000),
-                e(|c| c.ext.ref_sanity_lo_bps = 4_000),
-            ],
-            vec![],
+            vec![e(|c| c.ext.ref_sanity_lo_bps = 4_000)],
+            vec![e(|c| c.ext.ref_sanity_lo_bps = 6_000)],
         ),
         row(
             "ref_sanity_hi_bps",
-            vec![
-                e(|c| c.ext.ref_sanity_hi_bps = 15_000),
-                e(|c| c.ext.ref_sanity_hi_bps = 25_000),
-            ],
-            vec![],
+            vec![e(|c| c.ext.ref_sanity_hi_bps = 25_000)],
+            vec![e(|c| c.ext.ref_sanity_hi_bps = 15_000)],
         ),
     ]
 }
@@ -563,11 +548,11 @@ fn collateral_rows() -> Vec<Row<CollateralChange>> {
             ],
             vec![],
         ),
-        // Always delayed although the spec table tightens one direction (task-3 report):
-        // a higher `band_lo_bps` raises the floor of `band(x) = clamp(x, R·lo, R·hi)`, a
-        // payout; a lower `max_oracle_age_ms` (TWAP gap rule) or a higher `twap_min_obs` can
-        // make the TWAP unavailable, which drops the live bid's anchor at once, as the
-        // delayed `max_spot_twap_dev_bps = 0` does.
+        // Delayed both ways although the spec table tightens one direction: a higher
+        // `band_lo_bps` raises the floor of `band(x) = clamp(x, R·lo, R·hi)`, a payout; a lower
+        // `max_oracle_age_ms` (TWAP gap rule) or a higher `twap_min_obs` can make the TWAP
+        // unavailable, which drops the live bid's anchor at once, as the delayed
+        // `max_spot_twap_dev_bps = 0` does.
         row(
             "band_lo_bps",
             vec![

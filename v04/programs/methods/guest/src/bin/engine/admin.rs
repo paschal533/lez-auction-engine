@@ -301,8 +301,8 @@ fn init_accounting(input: &ReceiveInput) -> Response {
 ///   pending slot unless only the reference price moved, then [`engine_followups`] (no clock
 ///   read, so legacy keeps its message sequence);
 /// - it queues: only the reference price is written now; the change waits in the slot, due at
-///   the clock-checked claim `now_ms` plus the delay ([`pending::queue_at_config`]), and no
-///   assertion is sent.
+///   the clock-checked claim `now_ms` plus the config's slack plus the delay
+///   ([`pending::queue_at_config`]), and no assertion is sent.
 pub fn on_set_engine_params(input: &ReceiveInput, message: &EngineMsg) -> Response {
     let EngineMsg::SetEngineParams {
         salt,
@@ -325,7 +325,8 @@ pub fn on_set_engine_params(input: &ReceiveInput, message: &EngineMsg) -> Respon
         },
     );
     let loosens = engine_change_loosens(&old, &new);
-    match decide(loosens, config.ext.engine.loosen_delay_ms, *now_ms) {
+    let delay_ms = config.ext.engine.loosen_delay_ms;
+    match decide(loosens, delay_ms, config.slack_ms, *now_ms) {
         Decision::Apply => {
             let kept = changes_nothing_but_the_ref_price(&old, &new);
             let next = with_slot(next, kept);
@@ -392,7 +393,8 @@ pub(crate) fn engine_followups(
 /// Slack is not a locked field, so there is no cap check and no `AssertSystemIdle` (ADR-064).
 /// A narrower (or unchanged) window applies at once: write, clearing the pending slot unless
 /// nothing changed, then [`slack_followups`]. A wider one (spec §3.8)
-/// queues as `ConfigChange::Slack`, due at the clock-checked claim `now_ms` plus the delay.
+/// queues as `ConfigChange::Slack`, due at the clock-checked claim `now_ms` plus the slack in
+/// force (the current one, which the claim is checked against) plus the delay.
 pub fn on_set_slack(input: &ReceiveInput, message: &EngineMsg) -> Response {
     let EngineMsg::SetSlack {
         salt,
@@ -410,7 +412,8 @@ pub fn on_set_slack(input: &ReceiveInput, message: &EngineMsg) -> Response {
         (*slack_ms, *clock_granularity_ms),
     );
     let loosens = slack_change_loosens(old, new);
-    match decide(loosens, config.ext.engine.loosen_delay_ms, *now_ms) {
+    let delay_ms = config.ext.engine.loosen_delay_ms;
+    match decide(loosens, delay_ms, config.slack_ms, *now_ms) {
         Decision::Apply => {
             let next = with_slot(
                 ConfigState {
@@ -625,8 +628,9 @@ pub fn on_set_collateral(
 ///   reservation and the pause clock, and clearing the type's slot unless the values are exactly
 ///   the current ones;
 /// - it queues: every parameter is kept, `ctx` is written, and the change waits in the slot, due
-///   at the claim `now_ms` (checked by the config's `Observe`, which follows either way) plus the
-///   delay.
+///   at the claim `now_ms` plus `ctx.slack_ms` plus the delay. `ctx` is the config's own observe
+///   context, and the config's `Observe`, which follows either way, checks the claim against that
+///   same slack.
 ///
 /// Sends nothing.
 pub fn on_configure(
@@ -661,7 +665,7 @@ pub fn on_configure(
             },
         );
         let loosens = collateral_change_loosens(&old, &new);
-        match decide(loosens, loosen_delay_ms, now_ms) {
+        match decide(loosens, loosen_delay_ms, ctx.slack_ms, now_ms) {
             Decision::Apply => {
                 let written = configured(base, args, risk, ctx);
                 if old == new {

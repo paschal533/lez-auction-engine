@@ -2,7 +2,8 @@
 //! `CancelPending` (50) and the collateral actor's `CollateralPending` (51).
 //!
 //! - Queue ([`queue_at_config`], from `SetEngineParams` / `SetSlack` past the admin check): `K`
-//!   writes the change into `ext.pending_change` with its eta, claims the time it was queued at
+//!   writes the change into `ext.pending_change` with its eta (the claim plus the config's slack
+//!   plus the delay, `engine_core::pending::decide`), claims the time it was queued at
 //!   (`system::claim_clock`, so the clock's reply checks the claim, 6078) and ends with
 //!   `Proceed` to itself (`system::end_at_config`).
 //! - `ApplyPending` ([`on_apply_pending`]): a root at the named config `K`, permissionless and

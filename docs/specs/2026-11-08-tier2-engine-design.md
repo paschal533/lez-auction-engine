@@ -916,7 +916,8 @@ struct, so adding a field without classifying it fails to compile.
 
 Mechanism: a change that only tightens applies as today. Any other change is stored whole as
 `pending: Option<PendingChange { target: Engine | Collateral, args, eta_ms }>` (one slot in
-`ConfigExt`, one in `CollateralExt`) with `eta = now + loosen_delay_ms`, an event
+`ConfigExt`, one in `CollateralExt`) with `eta = now + slack_ms + loosen_delay_ms` (the claim `now` may lag
+the clock by up to the slack, so the wait is at least the delay; as built, ADR-081), an event
 `ParamChangeQueued`, and no effect. A new change to the same target replaces the pending one (a
 tightening-only change also clears it; the admin re-queues if still wanted). `ApplyPending` (49) is
 root at `K`, permissionless, asserts the clock, refuses before `eta` (`ChangeNotDue`, 6079) or with
@@ -947,18 +948,22 @@ depending on target.
   it only reads the frozen `EngineParamsArgs` and `CollateralArgs`. `SetSlack` is classified and gains `now_ms`:
   a wider slack loosens. `clock_granularity_ms`, which the table does not list, loosens when lowered (a coarser
   reading accepts fewer claims). Per field, see `docs/architecture/f8-parameters.md`.
-- **Always delayed, where the table gives a direction (owner decision pending).** `ref_oracle_max_age_ms`,
-  `ref_conf_bps`, `ref_clamp_bps`, `ref_sanity_lo_bps`, `ref_sanity_hi_bps`, `twap_min_obs`,
-  `max_oracle_age_ms` and `band_lo_bps` are classified "always delayed": any change, in either direction,
-  waits. Under the table above an admin could get the effect of a loosening at once (each reference-feed limit
-  or the reference age can pin the reference price to the admin price; a shorter `max_oracle_age_ms` or a
-  larger `twap_min_obs` can drop the bid's TWAP anchor). The stricter rule can only add delay. Cost: no instant
-  tightening lever on these eight; the pause level stays the instant brake. For `band_lo_bps` the options are
-  the table's direction, the reverse (a higher lower edge raises the payout floor), or delayed both ways, as
-  built.
-- **Slot clearing (owner decision pending).** A message that applies at once clears the slot of its actor,
-  except that a no-op or one that changes only `protocol_token_ref_price` keeps a queued change; any real
-  tightening clears it. For the pause level, the slot is cleared only when the level actually changes.
+- **Delayed both ways, where the table gives a direction (owner decision, 2026-12-04).** `max_oracle_age_ms`,
+  `twap_min_obs` and `band_lo_bps` are classified "always delayed": any change, in either direction, waits. A
+  shorter `max_oracle_age_ms` or a larger `twap_min_obs` can drop the bid's TWAP anchor while the feed is valid;
+  a higher `band_lo_bps` raises the payout floor, so neither direction is safely a tightening. Cost: no instant
+  tightening lever on these three; the pause level stays the instant brake. The five reference-feed limits
+  (`ref_oracle_max_age_ms`, `ref_conf_bps`, `ref_clamp_bps`, `ref_sanity_lo_bps`, `ref_sanity_hi_bps`) follow
+  the table. The first build delayed them both ways as well, because each can pin the reference price to the
+  admin price; the exempt reference price already gives a key holder that lever, so the extra delay bought
+  nothing and cost five instant tightening levers.
+- **Slot clearing (owner decision, 2026-12-04: as built).** A message that applies at once clears the slot of
+  its actor, except that a no-op or one that changes only `protocol_token_ref_price` keeps a queued change; any
+  real tightening clears it. For the pause level, the slot is cleared only when the level actually changes.
+- **The reference-price exemption is an accepted risk (owner decision, 2026-12-04).** The ADR-031 step bounds
+  one transaction and gives no bound in time: N transactions move the price by up to 2^N. What limits the
+  damage is `max_mint_per_auction`, the mint bucket when it is on (the recommended preset leaves it off) and
+  `surplus_lot` (ADR-081).
 - **The reference price stays exempt inside a queued mixed change:** it is written at once (after the ADR-031
   step check), and at apply the config's then-current price is kept. A queued `SetEngineParams` skips
   `AssertCapAtMost` and `AssertSystemIdle` (it has no effect yet); `ApplyPending` runs both.
@@ -966,8 +971,10 @@ depending on target.
   `Proceed` (checked at the clock's reply, 6078). An apply of a pause-level change or of the collateral slot
   ends with the `Observe { now_ms }` that `SetPauseLevel` and `SetCollateral` send; that block checks the claim.
   A change that applies at once reads no clock, so legacy message sequences are unchanged.
-- **The effective delay is at least `loosen_delay_ms - slack_ms`**, since a claim may lag the clock by up to
-  `slack_ms` and never lead it.
+- **The wait is at least `loosen_delay_ms`** (owner decision, 2026-12-04). A queued change is due at its claim plus `slack_ms` plus the delay, with the
+  slack in force when it is queued. A claim may lag the clock by up to `slack_ms` and never lead it, so claim
+  plus slack is never before the queueing block's clock, and a delay at or below the slack cannot be queued and
+  applied in one block.
 - **A shortfall booked while a collateral change is queued carries the queued change forward.**
 - **No grants** (none of the new messages debits a token, ADR-084) and **no events** (`ParamChangeQueued` is
   not emitted).
@@ -1074,10 +1081,11 @@ the 1,000,000 assertion for E4 and E5 (estimated at ~10,000 and ~8,000, §3.4-§
 
 As-built note (Plan 12, 2026-12-03): after Plan 12, `Liquidate` at a price of 2,000,000 measures 1,004,761
 cycles against its 1,000,000 assertion (4,761 over; about 10.05 % of the cap), so the statement above that
-every row stays under 10 % of the cap does not hold for that row, and `tier2_rows_fit_the_budget_at_a_high_price`
-fails. No budget was changed. The choice (raise the budget, or restructure where the three new `EngineExtArgs`
-fields live) is pending with the owner. The other three Tier 2 `Liquidate` rows (Tier 2, chunk, grace configured) measure 997,915 to 998,754 against
-the same assertion; the slice row (legacy preset) measures 954,823 and has no 1,000,000 assertion of its own. The new
+every row stays under 10 % of the cap does not hold for that row. With a booked shortfall or a queued change
+the same row measures 1,009,255 to 1,047,670 (at most 10.48 %). Decided on 2026-12-04: the `Liquidate`
+assertion is raised to 1,100,000, a regression gate at 11 % of the cap and not a limit, and it now also covers
+those three states (`v04/CYCLES.md`). The other three Tier 2 `Liquidate` rows (Tier 2, chunk, grace configured) measure 997,915 to 998,754 against
+the same assertion; the slice row (legacy preset) measures 954,823 and has no assertion of its own. The new
 rows (`ApplyPending`: 210,792 engine, 347,076 pause level, 377,058 collateral) and the full table are in
 `v04/CYCLES.md`.
 

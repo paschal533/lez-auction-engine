@@ -165,7 +165,8 @@ the choice (ruling R10-2). `risk_core` cannot name `auction_engine_params`, so i
 ### Tighten now, loosen after a delay (v04, E8, ADR-081)
 
 With `loosen_delay_ms > 0`, a `SetEngineParams`, `SetSlack`, `SetCollateral` or `SetPauseLevel` that loosens
-anything waits `loosen_delay_ms` in a pending slot before anyone may apply it (`ApplyPending`); a change that
+anything waits at least `loosen_delay_ms` in a pending slot before anyone may apply it (`ApplyPending`): it is due
+at its clock-checked claim plus `slack_ms` plus the delay, and a claim lags the clock by at most `slack_ms`. A change that
 only tightens applies at once. With `loosen_delay_ms` 0 (legacy) every change applies at once. A change is
 compared field by field with the current values; one loosening field makes the whole change wait. The
 classification is one exhaustive destructuring of every args struct in `v04/engine_core/src/classify.rs`
@@ -175,31 +176,32 @@ classification is one exhaustive destructuring of every args struct in `v04/engi
 | Field | Applies at once when | Waits the delay when |
 |---|---|---|
 | `global_cap`, `bad_debt_freeze_threshold`, `max_mint_per_auction`, `type_cap` | lowered | raised |
-| `max_conf_bps`, `band_hi_bps`, `tip`, `chip_bps`, `reward_cap` | lowered | raised |
+| `max_conf_bps`, `band_hi_bps`, `tip`, `chip_bps`, `reward_cap`, `ref_oracle_max_age_ms`, `ref_conf_bps`, `ref_clamp_bps`, `ref_sanity_hi_bps` | lowered | raised |
 | `freeze_on_bad_debt`, `admin_paused` | turned on | turned off |
 | `max_spot_twap_dev_bps`, `max_liquidation_debt`, `mint_bucket_cap` (0 counts as unlimited) | lowered, or set from 0 | raised, or set to 0 |
 | `stale_bid_max_age_ms`, `grace_min_gap_ms`, `sanity_hi_bps` | lowered | raised |
-| `grace_ms`, `sanity_lo_bps`, `debt_relist_delay_ms`, `mint_bucket_period_ms`, `loosen_delay_ms` | raised | lowered |
+| `grace_ms`, `sanity_lo_bps`, `ref_sanity_lo_bps`, `debt_relist_delay_ms`, `mint_bucket_period_ms`, `loosen_delay_ms` | raised | lowered |
 | `slack_ms` | lowered | raised |
 | `clock_granularity_ms` | raised | lowered |
 | the system pause level (`SetPauseLevel`) | raised | lowered |
 | the collateral `schedule` | same point times, no discount raised | any other change |
 | `oracle_scale`, `penalty_bps`, `debt_floor`, `min_bid`, `min_take`, `system_ttl_ms`, `twap_window_ms`, `twap_min_spacing_ms`, `feed_min_raw`, `feed_max_raw`, `health_slope_bps`, `health_floor_bps`, `ref_scale`, `protocol_token_enabled`, the reference oracle and its enabled flag, `surplus_buffer_target`, `surplus_lot`, `surplus_delay_ms`, `surplus_premium_bps`, `surplus_max_discount_bps`, `debt_lot`, `debt_initial_discount_bps` and both system schedules (`surplus_decay`, `debt_growth`) | unchanged | any change, in either direction |
-| `ref_oracle_max_age_ms`, `ref_conf_bps`, `ref_clamp_bps`, `ref_sanity_lo_bps`, `ref_sanity_hi_bps`, `twap_min_obs`, `max_oracle_age_ms`, `band_lo_bps` | unchanged | any change, in either direction (**owner decision pending**, below) |
-| `protocol_token_ref_price` | any change | never (exempt both ways: each change is bounded by the ADR-031 step, which has no time term, so consecutive changes compound with no wait; a delay would stop it tracking the market; whether to bound the instant drift is an open owner decision) |
+| `max_oracle_age_ms`, `twap_min_obs`, `band_lo_bps` | unchanged | any change, in either direction (the spec gives these a direction; see below) |
+| `protocol_token_ref_price` | any change | never (exempt both ways, so that it can track the market: each change is bounded by the ADR-031 step, which is per transaction and gives no bound in time, so consecutive changes compound with no wait; an accepted risk, ADR-081) |
 
-**As built, owner decision pending.** Spec §3.8 gives the eight fields in the second-to-last row a direction
-(it lists the lowering of `ref_oracle_max_age_ms`, `max_oracle_age_ms`, `ref_conf_bps`, `ref_clamp_bps` and
-`ref_sanity_hi_bps`, and the raising of `band_lo_bps`, `twap_min_obs` and `ref_sanity_lo_bps`, as tightening).
-The build classifies all eight as always delayed. Under the spec's table an admin could get the effect of a
-loosening at once: each of the four reference-feed limits, or a shorter reference age, can pin the reference
-price to the admin price (an always-invalid reading, a clamp of 0), as disabling the reference oracle does;
-a shorter `max_oracle_age_ms` or a larger `twap_min_obs` can make the TWAP unavailable and drop the bid
-anchor, as `max_spot_twap_dev_bps` going to 0 does. The stricter rule can only add delay, and each field
-reverts in one line of `classify.rs`. Cost: no instant tightening lever on these eight; the pause level stays
-the instant brake. For `band_lo_bps` the owner has three options: the spec's direction (raising tightens),
-the reverse (lowering tightens; a higher lower edge raises the payout floor, so a raise loosens), or delayed
-both ways, as built.
+**Where the build departs from spec §3.8 (owner decision, 2026-12-04).** The spec gives `max_oracle_age_ms`
+(lowering tightens), `twap_min_obs` and `band_lo_bps` (raising tightens) a direction. The build delays all
+three in both directions. A shorter `max_oracle_age_ms` or a larger `twap_min_obs` can make the TWAP
+unavailable while the feed is valid and drop the bid anchor, as `max_spot_twap_dev_bps` going to 0 does, and
+there is no other instant route to that. For `band_lo_bps` a higher lower edge raises the payout floor, so a
+raise may loosen; delayed both ways is safe under either reading. Cost: no instant tightening lever on these
+three; the pause level stays the instant brake.
+
+The five reference-feed limits (`ref_oracle_max_age_ms`, `ref_conf_bps`, `ref_clamp_bps`, `ref_sanity_lo_bps`,
+`ref_sanity_hi_bps`) follow the spec's directions. The first build delayed them both ways too, because each
+can pin the reference price to the admin price at once (an always-invalid reading, a clamp of 0). The exempt
+reference price already gives a key holder that lever, so delaying the five bought nothing and cost five
+instant tightening levers.
 
 Plan 12 added no "production default — Tier 2" row; the three new fields have legacy and recommended values
 in the table above.

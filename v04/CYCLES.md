@@ -1,8 +1,9 @@
 # Cycles and fees per instruction
 
 Since Plan 13 the workspace is on LEZ `v0.4.1` (`34782113`, ADR-085). The current figures are in "Plan 13
-re-measure (LEZ v0.4.1, 2026-12-02)" at the end; the sections before it are the `v0.4.0-rc1` records,
-kept as measured.
+re-measure (LEZ v0.4.1, 2026-12-02)", "Plan 12 re-measure (2026-12-03)" and "Plan 12: the `Liquidate`
+budget and the states it gates (2026-12-04)" at the end; the sections before them are the `v0.4.0-rc1`
+records, kept as measured.
 
 Measured 2026-11-03 on LEZ `v0.4.0-rc1` (`1806e873`) and re-measured 2026-11-11 after Plan 9 (the
 legacy preset: TWAP, breaker and D4 off) by `harness/tests/cycles.rs`
@@ -16,7 +17,8 @@ account is absent (`StartDebt` below).
 - **Gas cap:** 10,000,000 cycles per transaction (`max_gas_exec`, spike S8; on v0.4.1 `MAX_GAS_EXEC =
   2 * TARGET_GAS_EXEC` in `lez/programs/fee/core/src/market.rs`). The test asserts every row succeeds
   and stays below it. On v0.4.1 the most expensive row is `Liquidate` at a price of 2,000,000, 998,889
-  (9.99 %, Plan 13 re-measure). On rc1 the most expensive measured instruction, `Liquidate` under the
+  (9.99 %, Plan 13 re-measure); after Plan 12 it is 1,004,761 (10.05 %), and 1,047,670 (10.48 %) while a
+  collateral change is queued (the last section). On rc1 the most expensive measured instruction, `Liquidate` under the
   Tier 2 preset with a full ring, uses under 10% of it, at the price 0.5 (926,673) and at a price
   of 2,000,000 (933,428; Plan 11 re-measure, the rc1 column of the Plan 13 table; Plan 10's figures
   were 909,608 and 913,706, Plan 9's 884,567 and 888,662, see "Price and cost" in the Tier 2 section).
@@ -417,11 +419,12 @@ At a price of 2,000,000, and the two other `Liquidate` rows (each 30 executions 
 - **Headroom is thin on `Liquidate`.** At a price of 2,000,000 it is 1,111 cycles under its 1,000,000
   budget (9.99 % of the gas cap); the chunk row is 7,118 under. A change that adds about 1,200 cycles to
   the `Liquidate` path fails `tier2_rows_fit_the_budget_at_a_high_price`.
-- **Open decision: the `Liquidate` budget.** On v0.4.1 the four `Liquidate` rows are within 1,111 to 7,957
+- **The `Liquidate` budget (decided since; see the end of this point).** On v0.4.1 the four `Liquidate` rows are within 1,111 to 7,957
   cycles of the 1,000,000 test budget. That budget is a regression gate, not the chain cap (10,000,000):
   every row is far below the cap. A hosted build whose guest ELF differs slightly from the local one could
-  still tip the high-price row red. Whether to raise the budget or trim the path is not decided; it is to be
-  decided before Plan 12 adds to the liquidation path.
+  still tip the high-price row red. When this section was written the choice between raising the budget
+  and trimming the path had not been made. It was made on 2026-12-04: the budget is 1,100,000 (the last
+  section).
 - `Liquidate` at 2,000,000 costs 6,755 more than at 0.5 (`HIGH_PRICE_EXTRA` 20,000) and a partial `Bid`
   3,186 more, the same differences as on rc1.
 - **Ring fill:** a partial bid with `twap_min_obs` 1 costs 487,069 cycles with 1 sample and 506,221 with
@@ -494,15 +497,13 @@ and 1 failed. Second run (budgets set): `cycles` 2 passed, `cycles_plan12` 1 pas
 ### Result: one existing budget is breached
 
 - **`Liquidate` at a price of 2,000,000 costs 1,004,761 cycles against its 1,000,000 budget: 4,761 over.**
-  `tier2_rows_fit_the_budget_at_a_high_price` fails ("Liquidate: 1004761 cycles against a budget of
-  1000000") and is left failing. **No budget constant was changed** and no test was weakened or skipped.
+  `tier2_rows_fit_the_budget_at_a_high_price` failed ("Liquidate: 1004761 cycles against a budget of
+  1000000") and was left failing in this re-measure: no budget constant was changed and no test was
+  weakened or skipped.
 - The other three `Liquidate` rows are under 1,000,000 with 1,246 to 2,085 cycles of headroom (below).
-- **The decision is pending with the project owner:** raise the `Liquidate` budget, or restructure state
-  so the path stays under it by moving the three new engine fields (`EngineExtArgs`, +32 bytes in
-  `ConfigState`, which `Liquidate` decodes) into an `Option` in `ConfigExt`, as the collateral side already
-  does with `ledger: Option<TypeLedger>`. This section does not make that choice. The
-  Plan 13 section already recorded that the `Liquidate` rows had 1,111 to 7,957 cycles of headroom and
-  that this was to be decided before Plan 12 added to the path.
+- **Decided on 2026-12-04: the budget is raised to 1,100,000** (the next section has the decision, the
+  alternative that was rejected and the re-measured rows). The Plan 13 section had already recorded that
+  the `Liquidate` rows had 1,111 to 7,957 cycles of headroom.
 - The 1,000,000 budget is a regression gate, not the chain cap (10,000,000); 1,004,761 is 10.05 % of
   the gas cap.
 
@@ -510,7 +511,8 @@ and 1 failed. Second run (budgets set): `cycles` 2 passed, `cycles_plan12` 1 pas
 
 The gate row above has the type's ledger `None` and both pending slots empty. A live system is also in
 three other states, each of which makes a state that `Liquidate` decodes and encodes larger. They are measured
-by `liquidate_in_unmeasured_states_report_only_stays_under_the_gas_cap` in `cycles_plan12.rs`, in the high-price
+by a test in `cycles_plan12.rs` (report-only when these figures were taken; since 2026-12-04 it is
+`liquidate_fits_the_budget_with_a_booked_shortfall_or_a_queued_change` and asserts the budget), in the high-price
 scenario of `tier2_rows_fit_the_budget_at_a_high_price` (price 2,000,000, full ring, recommended risk preset)
 with `loosen_delay_ms` switched on (86,400,000). Same command as above, `--test cycles_plan12`. The table is
 also written to `target/cycles-v04-plan12-liquidate-states.md`.
@@ -522,12 +524,10 @@ also written to `target/cycles-v04-plan12-liquidate-states.md`.
 | (b) an engine loosening is queued at the config | 30 | 1,019,576 | +14,815 | +19,576 |
 | (c) a collateral loosening is queued at the collateral actor | 30 | 1,047,670 | +42,909 | +47,670 |
 
-All three exceed the 1,000,000 regression budget, as the gate row already does. **No budget is asserted for
-them**: the test asserts only that each stays under the 10,000,000 chain gas cap (the largest, (c), is 10.5 %
-of it), and its name says so. None is a liveness risk, since the SDK sets gas from a simulation. This is part
-of the pending owner decision above (raise the `Liquidate` budget, or restructure): whichever is chosen, these
-three states, not only the gate's, are what a live system pays. The `Option` restructuring would not help (b)
-or (c) at all, since a queued change adds its bytes whatever the layout of the three engine fields.
+All three exceed the old 1,000,000 regression budget, as the gate row did. When these figures were taken no
+budget was asserted for them, only the 10,000,000 chain gas cap (the largest, (c), is 10.5 % of it). None is a
+liveness risk, since the SDK sets gas from a simulation. These three states, not only the gate's, are what a
+live system pays; since 2026-12-04 each is asserted against the 1,100,000 budget (the last section).
 
 ### Existing rows
 
@@ -591,7 +591,8 @@ At a price of 2,000,000, and the two other `Liquidate` rows (30 executions each)
   8, a spread of 19,483 (Plan 13: 19,152, +331; asserted at most 40,000).
 - `Liquidate` at 2,000,000 costs 6,755 more than the Tier 2 row (1,004,761 - 998,006), the same
   difference as in Plan 13 (998,889 - 992,134), inside `HIGH_PRICE_EXTRA` 20,000 by arithmetic. The
-  test's own `HIGH_PRICE_EXTRA` assertion did not run, because the budget assertion fails first.
+  test's own `HIGH_PRICE_EXTRA` assertion did not run in this re-measure, because the budget assertion
+  failed first; it ran and held on 2026-12-04 (the last section).
 
 ### New rows (`cycles_plan12.rs`)
 
@@ -643,3 +644,81 @@ cost is not isolated; what is established is that the refill uses a native divis
 
 The e2e (`scripts/e2e.sh all`, with its new `delay ok:` line) is the owner's and has not been run for
 this section; no live figure is given.
+
+## Plan 12: the `Liquidate` budget and the states it gates (2026-12-04)
+
+### The decision
+
+- **The `Liquidate` budget is 1,100,000** (`harness::cycles::LIQUIDATE_BUDGET`, used by `cycles_tier2.rs`
+  and `cycles_plan12.rs`). It was 1,000,000. No other budget changed.
+- **What the budget is.** A regression gate: a test fails when a change makes `Liquidate` cost more than
+  it. It sits at 11 % of the 10,000,000-cycle chain cap. It is not a limit: the chain's limit is the cap,
+  and the SDK sets each transaction's gas from a simulation (ADR-061), so a row above the budget and below
+  the cap still runs.
+- **The gate now measures the states a live system is in.** The three high-price rows with a booked
+  shortfall, a queued engine change and a queued collateral change were printed without a budget; they are
+  now asserted against the same 1,100,000
+  (`liquidate_fits_the_budget_with_a_booked_shortfall_or_a_queued_change`).
+- **Considered and rejected: moving the three new engine fields behind an `Option`** (`mint_bucket_cap`,
+  `mint_bucket_period_ms`, `loosen_delay_ms`; +32 bytes in the `ConfigState` that `Liquidate` decodes).
+  It would help only while all three are at their legacy values, and a config with the delay switched on
+  pays the full cost anyway. By the measured cost per byte it would probably still leave the high-price
+  row a few hundred cycles over 1,000,000 (an estimate; it was not built or measured). It does nothing for
+  a booked shortfall or a queued change, which add their bytes whatever the layout: those rows are 9,255
+  to 47,670 over 1,000,000. It would also change the state layout for a figure the queued-change states
+  exceed regardless.
+
+### Re-measured rows
+
+LEZ `v0.4.1`, risc0-zkvm 3.1.0, in WSL from `v04/`, one suite at a time:
+`cargo test --locked --no-fail-fast -p harness --test cycles_tier2 -- --nocapture` (5 passed) and the same
+with `--test cycles_plan12` (2 passed). Between the 2026-12-03 figures and these the guest changed in two
+ways that touch no state layout: a queued change is due at its claim plus the slack plus the delay
+(ADR-081), and five reference-feed limits follow the spec's tighten and loosen directions again.
+
+`Liquidate`, 30 executions each, against the 1,100,000 budget:
+
+| Row | Test | Cycles | 2026-12-03 | Headroom | Share of the gas cap |
+|---|---|---|---|---|---|
+| Tier 2 preset, full ring, price 0.5 | `tier2_rows_fit_the_budget` | 998,006 | 998,006 | 101,994 | 9.98 % |
+| price 2,000,000 | `tier2_rows_fit_the_budget_at_a_high_price` | 1,004,761 | 1,004,761 | 95,239 | 10.05 % |
+| chunk | `liquidate_with_a_binding_chunk_fits_the_budget` | 998,754 | 998,754 | 101,246 | 9.99 % |
+| grace configured, inactive | `liquidate_with_grace_configured_but_inactive_fits_the_budget` | 997,915 | 997,915 | 102,085 | 9.98 % |
+| price 2,000,000, delay on, nothing booked or queued | `liquidate_fits_the_budget_with_a_booked_shortfall_or_a_queued_change` | 1,004,733 | 1,004,733 | 95,267 | 10.05 % |
+| price 2,000,000, a shortfall booked (ledger `Some`) | same | 1,009,255 | 1,009,255 | 90,745 | 10.09 % |
+| price 2,000,000, an engine loosening queued | same | 1,019,576 | 1,019,576 | 80,424 | 10.20 % |
+| price 2,000,000, a collateral loosening queued | same | 1,047,670 | 1,047,670 | 52,330 | 10.48 % |
+
+- Every `Liquidate` figure is the same as on 2026-12-03, as expected from a change that adds no state.
+- `tier2_rows_fit_the_budget_at_a_high_price` passes, and its `HIGH_PRICE_EXTRA` assertion now runs: the
+  high-price `Liquidate` costs 6,755 more than at 0.5 (at most 20,000 allowed).
+- The least headroom is 52,330, with a collateral change queued. A change that adds more than that to
+  the `Liquidate` path fails the gate.
+
+Other rows of the same two runs. Two queue rows moved by 9 and 10 cycles, which fits the one more
+saturating addition on a queue path (the cause was not isolated):
+
+| Instruction | Cycles | 2026-12-03 | Delta | Budget |
+|---|---|---|---|---|
+| SetEngineParams (queued) | 222,774 | 222,765 | +9 | 270,000 |
+| SetPauseLevel (lower, queued) | 189,216 | 189,206 | +10 | 230,000 |
+| ApplyPending (engine) | 210,792 | 210,792 | 0 | 260,000 |
+| ApplyPending (pause level) | 347,076 | 347,076 | 0 | 390,000 |
+| ApplyPending (collateral) | 377,058 | 377,058 | 0 | 420,000 |
+| CancelPending (config) | 113,986 | 113,986 | 0 | 160,000 |
+| TakeDebt (bucket on) | 377,827 | 377,827 | 0 | 420,000 |
+| SetPauseLevel | 433,734 | 433,734 | 0 | 470,000 |
+| SetCollateral (Tier 2) | 435,544 | 435,544 | 0 | gas cap |
+| ObserveFeed (Tier 2) | 231,606 | 231,606 | 0 | gas cap |
+| Bid (partial) | 507,675 | 507,675 | 0 | 520,000 |
+| Bid (final) | 700,886 | 700,886 | 0 | 720,000 |
+| Bid (partial) (price 2,000,000) | 510,861 | 510,861 | 0 | 520,000 |
+
+Ring fill: a partial bid costs 488,099 cycles with 1 sample and 507,582 with 8, as on 2026-12-03.
+
+### Not measured
+
+- `cycles.rs` (the slice and system rows under the legacy preset) was not re-run for this section; its
+  rows have no `Liquidate` budget. The queued `SetCollateral` row is still not measured on its own.
+- The full workspace test and the e2e (`scripts/e2e.sh all`) have not been run for Plan 12; no live
+  figure is given.

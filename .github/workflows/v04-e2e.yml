@@ -24,9 +24,9 @@ concurrency:
 jobs:
   v04-e2e:
     runs-on: ubuntu-22.04
-    # First hosted run (cold LEZ cache) took 59m30s; step budgets sum to 165, about twice each measured step
-    # (tier2: about 15 min of 15 s blocks, budget 30).
-    timeout-minutes: 180
+    # First hosted run (cold LEZ cache) took 59m30s; step budgets sum to 180, about twice each measured step
+    # (tier2: about 29 min of 15 s blocks by estimate, budget 45).
+    timeout-minutes: 195
     env:
       RISC0_DEV_MODE: "0"
     steps:
@@ -91,7 +91,7 @@ jobs:
         timeout-minutes: 15
         run: v04/scripts/e2e.sh system
       - name: tier2
-        timeout-minutes: 30
+        timeout-minutes: 45
         run: v04/scripts/e2e.sh tier2
       - name: stop the sequencer
         if: always()

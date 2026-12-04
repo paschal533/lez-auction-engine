@@ -18,14 +18,16 @@
 #      Liquidate of a third position refused with 6072 once the feed is back; Plan 11: a
 #      SetCollateral turns on the health cap (10_000 / 500) and a chunk size, and a fourth
 #      position is liquidated in two chunks, printing "health_cap ok:" and "chunks ok:"; Plan 12: a
-#      180 s loosen delay is switched on, a lowered pause level queues, its early ApplyPending is
-#      refused with 6080 (simulated), and once due it applies, printing "delay ok:"; level 3
+#      180 s loosen delay is switched on, a lowered pause level queues (due one clock slack plus the
+#      delay after its claim), its early ApplyPending is refused with 6080 (simulated), and once due
+#      it applies, printing "delay ok:"; level 3
 #      settles; expects "tier2 complete"),
 #   9. stop the sequencer by its exact process name.
 # `e2e.sh` (or `e2e.sh all`) runs every step; `up`, `deploy`, `slice`, `system`, `tier2`, `down` run
 # them in stages. Exits non-zero on any failed step. Runs locally and on hosted CI
 # (.github/workflows/v04-e2e.yml, which runs the stages as separate steps): it needs a few GB of
-# LEZ build and about 53 minutes of 15 s blocks (the tier2 stage alone about 28, including the 3 minute delay wait).
+# LEZ build and about 54 minutes of 15 s blocks (the tier2 stage alone about 29, including the 4 minute delay
+# wait: 60 s of slack plus the 180 s delay; estimated from the earlier runs, not yet re-timed).
 #
 # Environment (all optional):
 #   LEZ_DIR        LEZ checkout at v0.4.1          (default ~/lez-spikes/lez-v041, cloned if absent)

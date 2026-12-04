@@ -3,7 +3,8 @@
 //! 1. `SetEngineParams` with the current parameters and `loosen_delay_ms` 0 to [`DELAY_MS`]: a
 //!    raised delay tightens, so it applies at once; the read-back shows it.
 //! 2. `SetPauseLevel 1` (a raise: instant), then `SetPauseLevel 0` (a lowering: queued). The
-//!    config's slot holds the lowering, due at its claim plus the delay; both stored levels stay 1.
+//!    config's slot holds the lowering, due at its claim plus the config's slack plus the delay;
+//!    both stored levels stay 1.
 //! 3. `ApplyPending` before the eta is simulated and refused with 6080 (`ChangeNotDue`).
 //! 4. Once the head clock reaches the eta, `ApplyPending` is sent: both the config and the
 //!    collateral actor read level 0.
@@ -19,9 +20,15 @@ use sdk::{PendingTarget, SetEngineParamsArgs, session::Res};
 
 use super::{Run, SALT, collateral, expect_refusal, set_level, wait_for_head};
 
-/// The loosen delay the stage switches on, ms: three times the default slack, because a queueing
-/// transaction may be included up to one slack after its claim, which would otherwise leave the
-/// change already due when the stage tries its early apply.
+/// The loosen delay the stage switches on, ms.
+///
+/// A queued change is due at its claim plus the config's slack plus this delay, and the engine
+/// accepts the queueing transaction only in a block whose clock is at most one slack past the
+/// claim. So the change is due no earlier than `DELAY_MS` after the block that queued it,
+/// whatever the slack and however late the inclusion. The early apply below reads the head
+/// right after that block is confirmed (a 1 s poll, 15 s blocks), so it has the whole 180 s of
+/// margin, twelve blocks, before the change could already be due. The stage then waits for
+/// the due time: up to slack plus delay after the claim (240 s at the default 60 s slack).
 const DELAY_MS: u64 = 180_000;
 
 /// The config's state.
@@ -95,8 +102,15 @@ async fn queue_lowering(run: &mut Run) -> Res<u64> {
     if levels != (1, 1) {
         return Err(format!("the levels {levels:?} moved before the eta, expected (1, 1)").into());
     }
-    if slot.eta_ms < now {
-        return Err(format!("the eta {} is before its claim {now}", slot.eta_ms).into());
+    // Due at the claim plus the slack in force plus the delay (saturating).
+    let slack_ms = config(run).await?.slack_ms;
+    let expected = now.saturating_add(slack_ms).saturating_add(DELAY_MS);
+    if slot.eta_ms != expected {
+        return Err(format!(
+            "the eta {} is not claim {now} + slack {slack_ms} + delay {DELAY_MS} = {expected}",
+            slot.eta_ms
+        )
+        .into());
     }
     Ok(slot.eta_ms)
 }

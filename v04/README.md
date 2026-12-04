@@ -47,7 +47,7 @@ the guest build (`cargo build -p methods`) with every guest ELF checked against 
 session-plan tests the workspace run leaves out) on changes under `v04/`,
 `crates/auction_core/` or `crates/auction_engine_params/`. The e2e below also runs on hosted runners
 (`.github/workflows/v04-e2e.yml`: pushes to `main` that touch those paths, weekly, and on dispatch); it needs
-a LEZ build and about 25 minutes of 15 s blocks.
+a LEZ build and about 54 minutes of 15 s blocks (an estimate; not re-timed since the delay stage was added).
 
 ## End to end on a standalone sequencer
 
@@ -153,10 +153,12 @@ stays under 3 % of the cap.
 - Every instruction fits under the 10M gas cap (`Liquidate`, the largest: 948,895 cycles, 9.5 %, under the
   legacy preset, and 998,889, 9.99 %, at a price of 2,000,000 under the Tier 2 preset, on LEZ v0.4.1 after
   Plan 13; CYCLES.md), and simulate-then-send predicts what the sequencer charges (ADR-061).
-  Plan 12 status (built on a branch, not merged): `Liquidate` at a price of 2,000,000 now measures 1,004,761
-  cycles against its 1,000,000 budget (4,761 over); `tier2_rows_fit_the_budget_at_a_high_price` fails, no
-  budget was changed, and the decision (raise the budget or restructure state) is pending with the owner
-  (CYCLES.md, "Plan 12 re-measure").
+  Plan 12 status (built on a branch, not merged): `Liquidate` at a price of 2,000,000 measures 1,004,761
+  cycles (10.05 %), and up to 1,047,670 (10.48 %) while a shortfall is booked or a change is queued. The
+  `Liquidate` budget was raised from 1,000,000 to 1,100,000 on 2026-12-04 and now also gates those states.
+  The budget is a regression gate at 11 % of the gas cap, not a limit (CYCLES.md, "Plan 12: the `Liquidate`
+  budget and the states it gates"). The full workspace test and the live end-to-end run have not been run
+  for Plan 12.
 
 ## What Plan 6 proves
 

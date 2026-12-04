@@ -2,7 +2,8 @@
 //!
 //! - an admin `SetEngineParams` / `SetSlack` that only tightens applies at once (and clears the
 //!   slot); one that loosens anything waits `loosen_delay_ms` in `ConfigExt.pending_change`,
-//!   due at its clock-checked claim plus the delay;
+//!   due at its clock-checked claim plus the slack and the delay, so the wait is at least the
+//!   delay however far the claim lags the clock;
 //! - `ApplyPending` (49) is a permissionless root at the named config, refused before the eta
 //!   (`ChangeNotDue`) and re-validated against the config as it is then;
 //! - `CancelPending` (50) is the admin's, through its proxy (`NoPendingChange` when empty).
@@ -29,6 +30,8 @@ use risk_core::RiskError;
 
 /// The world's `loosen_delay_ms`.
 const DELAY: u64 = 86_400_000;
+/// How long after its claim a queued change is due: the slack in force plus the delay.
+const DUE: u64 = SLACK_MS + DELAY;
 /// The taker's stablecoin, minted by the host (as in the debt tests).
 const TAKER_STABLE: u128 = 1_000;
 /// The unsafe position's collateral and debt (unsafe at the redemption price, 1 RAY).
@@ -138,9 +141,9 @@ fn loosening_waits_the_delay() {
     let raised = with_cap(&p, p.global_cap + 1);
     set(&mut w, raised.clone()).expect("a loosening queues");
     assert_eq!(w.config_state().global_cap, p.global_cap);
-    assert_eq!(pending(&w), queued(&w, raised, T0 + DELAY));
+    assert_eq!(pending(&w), queued(&w, raised, T0 + DUE));
 
-    w.set_now_ms(T0 + DELAY);
+    w.set_now_ms(T0 + DUE);
     apply(&mut w).expect("applies once due");
     let c = w.config_state();
     assert_eq!(c.global_cap, p.global_cap + 1);
@@ -155,12 +158,12 @@ fn apply_before_eta_is_refused() {
     set(&mut w, raised.clone()).expect("a loosening queues");
     let slot = pending(&w);
 
-    w.set_now_ms(T0 + DELAY - 1);
+    w.set_now_ms(T0 + DUE - 1);
     expect_revert(apply(&mut w), &fail_text(RiskError::ChangeNotDue));
     assert_eq!(pending(&w), slot);
     assert_eq!(w.config_state().global_cap, p.global_cap);
 
-    w.set_now_ms(T0 + DELAY);
+    w.set_now_ms(T0 + DUE);
     apply(&mut w).expect("applies at the eta");
     assert_eq!(w.config_state().global_cap, p.global_cap + 1);
 }
@@ -170,9 +173,9 @@ fn apply_is_permissionless_after_eta() {
     let mut w = delayed();
     let p = params();
     set(&mut w, with_cap(&p, p.global_cap + 1)).expect("a loosening queues");
-    w.set_now_ms(T0 + DELAY);
+    w.set_now_ms(T0 + DUE);
     // `apply_pending_at` sends the root at the config with no signer at all.
-    let sent = w.apply_pending_at(PendingTarget::Config, T0 + DELAY);
+    let sent = w.apply_pending_at(PendingTarget::Config, T0 + DUE);
     checked(&w, sent).expect("anyone applies a due change");
     assert_eq!(w.config_state().global_cap, p.global_cap + 1);
     assert_eq!(pending(&w), None);
@@ -214,7 +217,7 @@ fn a_new_change_replaces_the_pending_one() {
     w.set_now_ms(T0 + 5);
     let plus_two = with_cap(&p, p.global_cap + 2);
     set(&mut w, plus_two.clone()).expect("queues +2");
-    assert_eq!(pending(&w), queued(&w, plus_two, T0 + 5 + DELAY));
+    assert_eq!(pending(&w), queued(&w, plus_two, T0 + 5 + DUE));
 
     set(&mut w, with_cap(&p, p.global_cap - 1)).expect("a tightening applies");
     assert_eq!(w.config_state().global_cap, p.global_cap - 1);
@@ -243,7 +246,7 @@ fn ref_price_step_is_exempt() {
     let c = w.config_state();
     assert_eq!(c.protocol_token_ref_price, price * 3 / 2);
     assert_eq!(c.global_cap, p.global_cap);
-    assert_eq!(pending(&w), queued(&w, mixed, T0 + DELAY));
+    assert_eq!(pending(&w), queued(&w, mixed, T0 + DUE));
 }
 
 #[test]
@@ -268,7 +271,7 @@ fn apply_keeps_the_current_ref_price() {
     assert_eq!(w.config_state().protocol_token_ref_price, p2);
     assert_eq!(pending(&w), slot);
 
-    w.set_now_ms(T0 + DELAY);
+    w.set_now_ms(T0 + DUE);
     apply(&mut w).expect("applies once due");
     let c = w.config_state();
     assert_eq!(c.protocol_token_ref_price, p2);
@@ -292,7 +295,7 @@ fn apply_respects_the_system_auction_lock() {
     let slot = pending(&w);
     assert!(slot.is_some());
 
-    w.set_now_ms(T0 + DELAY);
+    w.set_now_ms(T0 + DUE);
     expect_revert(apply(&mut w), &fail_text(EngineError::ProtocolTokenLocked));
     assert_eq!(pending(&w), slot);
     assert!(w.config_state().protocol_token.is_some());
@@ -353,8 +356,62 @@ fn queued_change_claim_is_checked_against_the_clock() {
     );
     assert_eq!(w.config_state(), before);
 
+    // A claim a whole slack behind is due no earlier than a change queued at the clock itself.
     set_at(&mut w, raised.clone(), T0 - SLACK_MS).expect("a claim a whole slack behind");
-    assert_eq!(pending(&w), queued(&w, raised, T0 - SLACK_MS + DELAY));
+    assert_eq!(pending(&w), queued(&w, raised, T0 + DELAY));
+}
+
+/// A delay no longer than the slack is still a wait of the whole delay: a change queued with a
+/// claim a whole slack behind the clock is not due in the block that queued it, on any of the
+/// config's three queue paths.
+#[test]
+fn a_delay_within_the_slack_still_waits_the_whole_delay() {
+    const SHORT: u64 = SLACK_MS;
+    let lagging = T0 - SLACK_MS;
+
+    // SetEngineParams.
+    let mut w = World::new_delayed(SHORT);
+    let p = params();
+    let raised = with_cap(&p, p.global_cap + 1);
+    set_at(&mut w, raised.clone(), lagging).expect("a loosening queues");
+    assert_eq!(pending(&w), queued(&w, raised, T0 + SHORT));
+    expect_revert(apply(&mut w), &fail_text(RiskError::ChangeNotDue));
+    w.set_now_ms(T0 + SHORT - 1);
+    expect_revert(apply(&mut w), &fail_text(RiskError::ChangeNotDue));
+    w.set_now_ms(T0 + SHORT);
+    apply(&mut w).expect("applies a whole delay after the queueing block");
+    assert_eq!(w.config_state().global_cap, p.global_cap + 1);
+
+    // SetSlack.
+    let mut w = World::new_delayed(SHORT);
+    let wider = EngineMsg::SetSlack {
+        salt: SALT,
+        slack_ms: SLACK_MS + 1_000,
+        clock_granularity_ms: CLOCK_GRANULARITY_MS,
+        now_ms: lagging,
+    };
+    let admin_key = w.admin_key.clone();
+    let sent = w.send_engine(w.admin, &[&admin_key], &wider);
+    checked(&w, sent).expect("a wider slack queues");
+    assert_eq!(pending(&w).map(|slot| slot.eta_ms), Some(T0 + SHORT));
+    expect_revert(apply(&mut w), &fail_text(RiskError::ChangeNotDue));
+    assert_eq!(w.config_state().slack_ms, SLACK_MS);
+
+    // SetPauseLevel, lowered.
+    let mut w = World::new_delayed(SHORT);
+    set_level(&mut w, 2).expect("raising is instant");
+    let lower = EngineMsg::SetPauseLevel {
+        salt: SALT,
+        collateral_def: w.collateral_def,
+        level: 0,
+        now_ms: lagging,
+    };
+    let admin_key = w.admin_key.clone();
+    let sent = w.send_engine(w.admin, &[&admin_key], &lower);
+    checked(&w, sent).expect("lowering queues");
+    assert_eq!(pending(&w), level_slot(0, T0 + SHORT));
+    expect_revert(apply(&mut w), &fail_text(RiskError::ChangeNotDue));
+    assert_eq!(levels(&w), (2, 2));
 }
 
 #[test]
@@ -385,7 +442,7 @@ fn a_narrower_slack_clears_a_queued_engine_change() {
     assert_eq!(pending(&w), None, "a real tightening clears the slot");
 
     // Nothing is left to apply.
-    w.set_now_ms(T0 + DELAY);
+    w.set_now_ms(T0 + DUE);
     expect_revert(apply(&mut w), &fail_text(RiskError::NoPendingChange));
 }
 
@@ -401,12 +458,12 @@ fn slack_raise_is_delayed() {
                 slack_ms: wider,
                 clock_granularity_ms: CLOCK_GRANULARITY_MS,
             },
-            eta_ms: T0 + DELAY,
+            eta_ms: T0 + DUE,
         })
     );
     assert_eq!(w.config_state().slack_ms, SLACK_MS);
 
-    w.set_now_ms(T0 + DELAY);
+    w.set_now_ms(T0 + DUE);
     apply(&mut w).expect("applies once due");
     assert_eq!(w.config_state().slack_ms, wider);
     assert_eq!(w.collateral_state().ctx.slack_ms, wider);
@@ -488,16 +545,16 @@ fn lowering_the_pause_level_is_delayed() {
 
     set_level(&mut w, 0).expect("lowering queues");
     assert_eq!(levels(&w), (2, 2));
-    assert_eq!(pending(&w), level_slot(0, T0 + DELAY));
+    assert_eq!(pending(&w), level_slot(0, T0 + DUE));
     let sent = w.liquidate(position, 0);
     expect_revert(checked(&w, sent), &fail_text(RiskError::LiquidationsPaused));
 
-    w.set_now_ms(T0 + DELAY - 1);
+    w.set_now_ms(T0 + DUE - 1);
     expect_revert(apply(&mut w), &fail_text(RiskError::ChangeNotDue));
     assert_eq!(levels(&w), (2, 2));
-    assert_eq!(pending(&w), level_slot(0, T0 + DELAY));
+    assert_eq!(pending(&w), level_slot(0, T0 + DUE));
 
-    w.set_now_ms(T0 + DELAY);
+    w.set_now_ms(T0 + DUE);
     w.set_price(RAY);
     apply(&mut w).expect("applies once due");
     assert_eq!(levels(&w), (0, 0));
@@ -516,7 +573,7 @@ fn applying_a_lowered_level_records_the_pause_clock() {
     set_level(&mut w, 0).expect("lowering queues");
     assert_eq!(w.collateral_state().paused_since_ms, Some(T0));
 
-    w.set_now_ms(T0 + DELAY);
+    w.set_now_ms(T0 + DUE);
     w.set_price(RAY / 2);
     apply(&mut w).expect("applies once due");
     assert_eq!(levels(&w), (0, 0));
@@ -528,7 +585,7 @@ fn raising_the_pause_level_clears_a_pending_lower() {
     let mut w = delayed();
     set_level(&mut w, 2).expect("raising is instant");
     set_level(&mut w, 0).expect("lowering queues");
-    assert_eq!(pending(&w), level_slot(0, T0 + DELAY));
+    assert_eq!(pending(&w), level_slot(0, T0 + DUE));
     set_level(&mut w, 3).expect("raising is instant");
     assert_eq!(levels(&w), (3, 3));
     assert_eq!(pending(&w), None);
@@ -566,7 +623,7 @@ fn a_queued_pause_level_replaces_a_queued_engine_loosening() {
     set_level(&mut w, 2).expect("raising is instant");
     queue_engine_loosening(&mut w);
     set_level(&mut w, 1).expect("lowering queues");
-    assert_eq!(pending(&w), level_slot(1, T0 + DELAY));
+    assert_eq!(pending(&w), level_slot(1, T0 + DUE));
     assert_eq!(levels(&w), (2, 2));
 }
 
@@ -594,8 +651,8 @@ fn apply_pending_claim_ahead_of_the_clock_is_refused() {
     let slot = pending(&w);
     let before = w.config_state();
 
-    w.set_now_ms(T0 + DELAY - 1);
-    let sent = w.apply_pending_at(PendingTarget::Config, T0 + DELAY);
+    w.set_now_ms(T0 + DUE - 1);
+    let sent = w.apply_pending_at(PendingTarget::Config, T0 + DUE);
     expect_revert(checked(&w, sent), &fail_text(RiskError::ClockClaim));
     assert_eq!(pending(&w), slot);
     assert_eq!(w.config_state(), before);
@@ -609,10 +666,10 @@ fn apply_pending_level_claim_ahead_of_the_clock_is_refused() {
     let before = w.config_state();
     let collateral = w.collateral_state();
 
-    w.set_now_ms(T0 + DELAY - 1);
-    let sent = w.apply_pending_at(PendingTarget::Config, T0 + DELAY);
+    w.set_now_ms(T0 + DUE - 1);
+    let sent = w.apply_pending_at(PendingTarget::Config, T0 + DUE);
     expect_revert(checked(&w, sent), &fail_text(RiskError::ClockClaim));
-    assert_eq!(pending(&w), level_slot(0, T0 + DELAY));
+    assert_eq!(pending(&w), level_slot(0, T0 + DUE));
     assert_eq!(w.config_state(), before);
     assert_eq!(w.collateral_state(), collateral);
     assert_eq!(levels(&w), (2, 2));

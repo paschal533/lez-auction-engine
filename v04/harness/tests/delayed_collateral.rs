@@ -2,7 +2,8 @@
 //!
 //! - an admin `SetCollateral` that only tightens applies at once (and clears the slot, unless it
 //!   resends the current values); one that loosens anything waits `loosen_delay_ms` in
-//!   `CollateralExt.ledger.pending_change`, due at its clock-checked claim plus the delay;
+//!   `CollateralExt.ledger.pending_change`, due at its clock-checked claim plus the slack and
+//!   the delay;
 //! - `ApplyPending { target: Collateral }` (49) is a permissionless root at the config, which
 //!   relays `CollateralPending { Apply }` (51) with its current `global_cap` and then `Observe`;
 //!   the collateral actor refuses it before the eta (`ChangeNotDue`) and re-validates it;
@@ -33,6 +34,8 @@ use risk_core::{RiskArgs, RiskError};
 
 /// The world's `loosen_delay_ms`.
 const DELAY: u64 = 86_400_000;
+/// How long after its claim a queued change is due: the slack in force plus the delay.
+const DUE: u64 = SLACK_MS + DELAY;
 /// The unsafe position's collateral and debt (unsafe at the redemption price, 1 RAY).
 const COLLATERAL: u128 = 500_000;
 const DEBT: u128 = 600_000;
@@ -120,14 +123,14 @@ fn collateral_loosening_waits_the_delay() {
     let age = World::collateral_args().max_oracle_age_ms;
     set(&mut w, older_age()).expect("a loosening queues");
     assert_eq!(w.collateral_state().max_oracle_age_ms, age);
-    assert_eq!(w.collateral_pending(), queued(older_age(), T0 + DELAY));
+    assert_eq!(w.collateral_pending(), queued(older_age(), T0 + DUE));
 
-    w.set_now_ms(T0 + DELAY - 1);
+    w.set_now_ms(T0 + DUE - 1);
     expect_revert(apply(&mut w), &fail_text(RiskError::ChangeNotDue));
     assert_eq!(w.collateral_state().max_oracle_age_ms, age);
-    assert_eq!(w.collateral_pending(), queued(older_age(), T0 + DELAY));
+    assert_eq!(w.collateral_pending(), queued(older_age(), T0 + DUE));
 
-    w.set_now_ms(T0 + DELAY);
+    w.set_now_ms(T0 + DUE);
     apply(&mut w).expect("applies once due");
     assert_eq!(
         w.collateral_state().max_oracle_age_ms,
@@ -180,13 +183,13 @@ fn unpausing_the_type_is_delayed() {
     assert!(w.collateral_state().admin_paused);
     assert_eq!(
         w.collateral_pending(),
-        queued(World::collateral_args(), T0 + DELAY)
+        queued(World::collateral_args(), T0 + DUE)
     );
     let sent = w.liquidate(position, 0);
     expect_revert(checked(&w, sent), &fail_text(EngineError::Paused));
 
     // Due, with a fresh price, but not applied yet: still paused.
-    w.set_now_ms(T0 + DELAY);
+    w.set_now_ms(T0 + DUE);
     w.set_price(RAY);
     let sent = w.liquidate(position, 0);
     expect_revert(checked(&w, sent), &fail_text(EngineError::Paused));
@@ -238,7 +241,7 @@ fn apply_revalidates_against_the_current_global_cap() {
     };
     set(&mut w, raised.clone()).expect("a raised type cap queues");
     let slot = w.collateral_pending();
-    assert_eq!(slot, queued(raised, T0 + DELAY));
+    assert_eq!(slot, queued(raised, T0 + DUE));
 
     let c = w.config_state();
     let lowered = EngineParamsArgs {
@@ -252,7 +255,7 @@ fn apply_revalidates_against_the_current_global_cap() {
     checked(&w, sent).expect("a lower global cap applies at once");
     assert_eq!(w.config_state().global_cap, 8_000_000);
 
-    w.set_now_ms(T0 + DELAY);
+    w.set_now_ms(T0 + DUE);
     expect_revert(apply(&mut w), &fail_text(EngineError::TypeCapAboveGlobal));
     assert_eq!(w.collateral_pending(), slot);
     assert_eq!(
@@ -268,9 +271,9 @@ fn collateral_pending_only_from_its_config() {
     let mut w = delayed();
     set(&mut w, older_age()).expect("a loosening queues");
     let slot = w.collateral_pending();
-    w.set_now_ms(T0 + DELAY);
+    w.set_now_ms(T0 + DUE);
     let apply_op = CollateralPendingOp::Apply {
-        now_ms: T0 + DELAY,
+        now_ms: T0 + DUE,
         global_cap: u128::MAX,
     };
     for op in [apply_op, CollateralPendingOp::Cancel] {
@@ -292,7 +295,7 @@ fn cancel_collateral_pending() {
     assert_eq!(w.collateral_state().ext.ledger, None);
     expect_revert(cancel(&mut w), &fail_text(RiskError::NoPendingChange));
 
-    w.set_now_ms(T0 + DELAY);
+    w.set_now_ms(T0 + DUE);
     expect_revert(apply(&mut w), &fail_text(RiskError::NoPendingChange));
     assert_eq!(
         w.collateral_state().max_oracle_age_ms,
@@ -307,8 +310,8 @@ fn collateral_apply_claim_ahead_of_the_clock_is_refused() {
     let slot = w.collateral_pending();
     let before = w.collateral_state();
 
-    w.set_now_ms(T0 + DELAY - 1);
-    let sent = w.apply_pending_at(PendingTarget::Collateral, T0 + DELAY);
+    w.set_now_ms(T0 + DUE - 1);
+    let sent = w.apply_pending_at(PendingTarget::Collateral, T0 + DUE);
     expect_revert(checked(&w, sent), &fail_text(RiskError::ClockClaim));
     assert_eq!(w.collateral_pending(), slot);
     assert_eq!(w.collateral_state(), before);
@@ -318,7 +321,7 @@ fn collateral_apply_claim_ahead_of_the_clock_is_refused() {
 fn a_second_collateral_loosening_replaces_the_first() {
     let mut w = delayed();
     set(&mut w, older_age()).expect("the first loosening queues");
-    assert_eq!(w.collateral_pending(), queued(older_age(), T0 + DELAY));
+    assert_eq!(w.collateral_pending(), queued(older_age(), T0 + DUE));
 
     w.set_now_ms(T0 + 5);
     let older_still = CollateralArgs {
@@ -326,7 +329,7 @@ fn a_second_collateral_loosening_replaces_the_first() {
         ..World::collateral_args()
     };
     set(&mut w, older_still.clone()).expect("the second loosening queues");
-    assert_eq!(w.collateral_pending(), queued(older_still, T0 + 5 + DELAY));
+    assert_eq!(w.collateral_pending(), queued(older_still, T0 + 5 + DUE));
 }
 
 #[test]
@@ -372,11 +375,33 @@ fn queued_collateral_claim_is_checked_against_the_clock() {
     assert_eq!(w.collateral_state(), before);
     assert_eq!(w.collateral_pending(), None);
 
-    // Exactly a whole slack behind still queues, with its own claim as the base of the due time.
+    // Exactly a whole slack behind still queues, due no earlier than a change queued at the
+    // clock itself.
     set_at(&mut w, older_age(), T0 - SLACK_MS).expect("a claim a whole slack behind");
+    assert_eq!(w.collateral_pending(), queued(older_age(), T0 + DELAY));
+}
+
+/// A delay no longer than the slack is still a wait of the whole delay: a `SetCollateral` queued
+/// with a claim a whole slack behind the clock is not due in the block that queued it.
+#[test]
+fn a_collateral_delay_within_the_slack_still_waits_the_whole_delay() {
+    const SHORT: u64 = SLACK_MS;
+    let mut w = World::new_delayed(SHORT);
+    invariants::check(&w);
+    let age = World::collateral_args().max_oracle_age_ms;
+    set_at(&mut w, older_age(), T0 - SLACK_MS).expect("a loosening queues");
+    assert_eq!(w.collateral_pending(), queued(older_age(), T0 + SHORT));
+
+    expect_revert(apply(&mut w), &fail_text(RiskError::ChangeNotDue));
+    w.set_now_ms(T0 + SHORT - 1);
+    expect_revert(apply(&mut w), &fail_text(RiskError::ChangeNotDue));
+    assert_eq!(w.collateral_state().max_oracle_age_ms, age);
+
+    w.set_now_ms(T0 + SHORT);
+    apply(&mut w).expect("applies a whole delay after the queueing block");
     assert_eq!(
-        w.collateral_pending(),
-        queued(older_age(), T0 - SLACK_MS + DELAY)
+        w.collateral_state().max_oracle_age_ms,
+        older_age().max_oracle_age_ms
     );
 }
 
@@ -385,7 +410,7 @@ fn a_shortfall_booked_while_a_change_is_queued_leaves_the_slot_alone() {
     let mut w = delayed();
     set(&mut w, older_age()).expect("a loosening queues");
     let slot = w.collateral_pending();
-    assert_eq!(slot, queued(older_age(), T0 + DELAY));
+    assert_eq!(slot, queued(older_age(), T0 + DUE));
     assert_eq!(w.collateral_state().ext.deficit_booked(), 0);
 
     // A real `Release` books a shortfall at the collateral actor while the slot is full.
@@ -397,7 +422,7 @@ fn a_shortfall_booked_while_a_change_is_queued_leaves_the_slot_alone() {
     assert_eq!(w.collateral_pending(), slot, "same change, same due time");
 
     // The change still applies once due, and the deficit survives it.
-    w.set_now_ms(T0 + DELAY);
+    w.set_now_ms(T0 + DUE);
     w.set_price(RAY);
     apply(&mut w).expect("applies once due");
     assert_eq!(
@@ -424,9 +449,9 @@ fn a_mixed_collateral_change_queues_whole() {
     let c = w.collateral_state();
     assert_eq!(c.tip, before.tip);
     assert_eq!(c.max_oracle_age_ms, before.max_oracle_age_ms);
-    assert_eq!(w.collateral_pending(), queued(mixed.clone(), T0 + DELAY));
+    assert_eq!(w.collateral_pending(), queued(mixed.clone(), T0 + DUE));
 
-    w.set_now_ms(T0 + DELAY);
+    w.set_now_ms(T0 + DUE);
     apply(&mut w).expect("applies once due");
     let c = w.collateral_state();
     assert_eq!(c.tip, mixed.tip);

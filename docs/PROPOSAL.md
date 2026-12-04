@@ -72,7 +72,7 @@ line with links, then its deliverables.
 - **Real custody and payouts.** Seized collateral moves through the token program into a per-auction vault; the
   keeper reward and every fill are real token transfers. A 0.4 liquidation under the Tier 2 preset
   with a full TWAP ring is under 10 % of the 10,000,000-cycle gas cap on `main` (after Plan 12, built on a branch,
-  one row at a price of 2,000,000 is 1,004,761 cycles, 4,761 over its 1,000,000 budget, pending a decision)
+  the costliest rows are 1,004,761 to 1,047,670 cycles, at most 10.48 %; the `Liquidate` regression budget is 1,100,000, a gate and not a limit)
   ([`v04/CYCLES.md`](https://github.com/paschal533/lez-auction-engine/blob/main/v04/CYCLES.md); breakdown in
   [`pricing-model.md`](https://github.com/paschal533/lez-auction-engine/blob/main/docs/architecture/pricing-model.md) §4).
 - **Live pricing on every bid.** Each bid re-reads and validates the feed; only the discount moves with time, so
@@ -289,9 +289,10 @@ host freeze on both engines, and in the 0.4 e2e `system` stage.
 **Built on a branch, not yet merged (Plan 12, 2026-12-03):** a per-collateral-type deficit ledger and a token-bucket
 cap on debt-auction minting (E7, ADR-080), and delayed loosening of admin parameters, with instant tightening
 (E8, ADR-081). The ledger has no separate minimum write-off: dust shortfalls cannot start recovery already, so a
-third knob would change nothing observable. Two things are open: one cycle budget is over (`Liquidate` at a price of
-2,000,000 measures 1,004,761 against 1,000,000) and awaits a decision, and the live end-to-end run for Plan 12 is
-still owed.
+third knob would change nothing observable. `Liquidate` at a price of 2,000,000 measures 1,004,761 cycles, and up
+to 1,047,670 with a booked shortfall or a queued change; its regression budget was raised from 1,000,000 to
+1,100,000 on 2026-12-04 (a gate at 11 % of the gas cap, not a limit). The full workspace test and the live
+end-to-end run for Plan 12 are still owed.
 Deliverables: a per-type deficit ledger and a rolling-window mint cap on debt auctions (a separate minimum write-off
 amount was dropped, because dust shortfalls cannot start recovery already, see ADR-080); safety-loosening parameter
 changes wait a delay, tightening is instant; a test of the buffer accumulating surplus while no protocol token is
@@ -399,9 +400,17 @@ figure above that changed.
   deficit ledger and a mint bucket on debt auctions (ADR-080), and tighten-now, loosen-after-a-delay admin
   changes (ADR-081), with refusal codes 6079 to 6081. In `REQUIREMENTS.md`, F4, F8 and R6 gained evidence (the
   bucket, delay and ledger tests) and keep their status; P1 gained a note. Test counts on the branch: 2259 (0.4
-  engine 640). Open: `Liquidate` at a price of 2,000,000 measures 1,004,761 cycles against its 1,000,000
-  budget (4,761 over), so one budget test fails and no budget has been changed (in three other states it measures more, with no budget asserted); the choice between raising the
-  budget and restructuring state is pending. Not yet run for Plan 12: the full workspace test and the live
-  end-to-end run on a standalone sequencer. Three admin-key choices that depart from the first design or are left open (eight parameters
-  that always wait the delay, when a queued change is cleared, and whether to bound the instant drift of the reference price) are recorded as pending in ADR-081 and
-  `f8-parameters.md`.
+  engine 640). On that date `Liquidate` at a price of 2,000,000 measured 1,004,761 cycles against a 1,000,000
+  budget (4,761 over), and more in three other states; the budget and three admin-key choices were decided on
+  2026-12-04 (next entry). Not yet run for Plan 12: the full workspace test and the live end-to-end run on a
+  standalone sequencer.
+- 2026-12-04: four Plan 12 decisions applied on the branch. (1) A queued loosening is due at its claim plus the
+  slack plus the delay, so it waits at least the delay even when the claim lags the clock by the whole slack.
+  (2) Three parameters wait the delay in both directions (`max_oracle_age_ms`, `twap_min_obs`, `band_lo_bps`);
+  the five reference-feed limits are instant when tightened again, because the exempt reference price already
+  gives a key holder that lever. (3) The reference price stays exempt, as an accepted risk: its factor-2 bound
+  is per transaction, with no bound in time; `max_mint_per_auction`, the mint bucket when it is on and
+  `surplus_lot` limit the damage (ADR-081, `THREAT_MODEL.md`). When a queued change is cleared stays as built.
+  (4) The `Liquidate` regression budget is 1,100,000 (11 % of the gas cap; a gate, not a limit) and also covers
+  a booked shortfall and a queued change: 1,009,255, 1,019,576 and 1,047,670 cycles. Test counts on the branch:
+  2262 (0.4 engine 643). Still not run for Plan 12: the full workspace test and the live end-to-end run.

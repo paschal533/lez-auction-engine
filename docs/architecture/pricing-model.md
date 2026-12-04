@@ -343,7 +343,7 @@ more (ADR-070).
 **On LEZ v0.4.1** (Plan 13, re-measured 2026-12-02, `v04/CYCLES.md` "Plan 13 re-measure"): `Liquidate`
 is 30 executions and 948,895 cycles under the legacy preset, 992,134 under the recommended preset with a
 full ring and 998,889 at a price of 2,000,000, 9.99 % of the gas cap. The extra execution is the clock's
-reply (ADR-083, below). After Plan 12 (built on a branch, not merged) the same rows are 954,823, 998,006 and 1,004,761: the last is 4,761 over its 1,000,000 budget, the budget test fails, and the decision to raise the budget or restructure state is pending with the owner (`v04/CYCLES.md`, "Plan 12 re-measure"). The breakdown below keeps the rc1 figures.
+reply (ADR-083, below). After Plan 12 (built on a branch, not merged) the same rows are 954,823, 998,006 and 1,004,761 (10.05 % of the gas cap), and the last rises to 1,047,670 (10.48 %) while a collateral change is queued. The `Liquidate` regression budget was raised from 1,000,000 to 1,100,000 on 2026-12-04; it is a gate at 11 % of the gas cap, not a limit (`v04/CYCLES.md`, "Plan 12: the `Liquidate` budget and the states it gates"). The breakdown below keeps the rc1 figures.
 
 These figures include the whole conversation, not only the engine's counters: real token transfers
 through the token program, custody of the seized collateral in a per-auction vault, the host's own

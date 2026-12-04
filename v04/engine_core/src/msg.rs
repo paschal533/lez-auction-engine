@@ -177,7 +177,8 @@ pub enum EngineMsg {
     ///     config's observe context, and sends nothing; `Observe` follows unseeded. On an
     ///     existing type a change that loosens anything (spec §3.8) is not written but queued in
     ///     the type's slot, due at the claim `now_ms` (checked by the `Observe` that follows) plus
-    ///     the config's `loosen_delay_ms` (both appended last).
+    ///     `ctx.slack_ms` plus the config's `loosen_delay_ms` (`now_ms` and `loosen_delay_ms`
+    ///     appended last).
     Configure {
         collateral_def: AccountId,
         args: CollateralArgs,
@@ -218,7 +219,8 @@ pub enum EngineMsg {
     ///     parameters; a change of `ext.ref_scale` is a locked-field change (R10-5).
     ///     A change that loosens anything (spec §3.8) is not written: it waits `loosen_delay_ms`
     ///     in the config's pending slot, due at the clock-checked claim `now_ms` (appended last)
-    ///     plus the delay, and sends no assertion; only `protocol_token_ref_price` is written now.
+    ///     plus the slack plus the delay, and sends no assertion; only
+    ///     `protocol_token_ref_price` is written now.
     SetEngineParams {
         salt: u64,
         params: Box<EngineParamsArgs>,
@@ -405,7 +407,8 @@ pub enum EngineMsg {
     ///     actor a [`EngineMsg::SlackUpdate`], if any. The system instructions copy the new
     ///     values from the config at their next relay. A wider slack or a finer granularity
     ///     (spec §3.8) waits in the pending slot like a loosening
-    ///     `SetEngineParams`, due at the clock-checked claim `now_ms` (appended last) plus the delay.
+    ///     `SetEngineParams`, due at the clock-checked claim `now_ms` (appended last) plus the
+    ///     slack in force plus the delay.
     SetSlack {
         salt: u64,
         slack_ms: u64,
@@ -426,6 +429,8 @@ pub enum EngineMsg {
     ///     (`WrongAccount("collateral_def")`), writes `ext.system_level`, and sends the collateral
     ///     actor a [`EngineMsg::PauseLevelUpdate`] behind a seeded `Probe { Collateral }`, then
     ///     `Observe { now_ms }` unseeded so the pause clock records the change.
+    ///     Raising the level applies at once. Lowering it under a non-zero `loosen_delay_ms` is
+    ///     queued in the config's slot instead, due at the claim plus `slack_ms` plus the delay.
     SetPauseLevel {
         salt: u64,
         collateral_def: AccountId,

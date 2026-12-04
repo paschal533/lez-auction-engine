@@ -1,8 +1,9 @@
 //! Cycles of the Plan 12 instructions (spec §3.7, §3.8 and §4; ADR-080, ADR-081): a queued
 //! `SetEngineParams` and a queued (lowering) `SetPauseLevel`, `ApplyPending` of each of the three
-//! slot kinds, `CancelPending`, and `TakeDebt` with the mint bucket on. Each row is asserted
-//! against its budget (`--nocapture` prints the table; it is also written to
-//! `target/cycles-v04-plan12.md`, see `v04/CYCLES.md`).
+//! slot kinds, `CancelPending`, and `TakeDebt` with the mint bucket on; and `Liquidate` at a high
+//! price with a booked shortfall or a queued change. Each row is asserted against its budget
+//! (`--nocapture` prints the tables; they are also written to `target/cycles-v04-plan12.md` and
+//! `target/cycles-v04-plan12-liquidate-states.md`, see `v04/CYCLES.md`).
 //!
 //! The queue, apply and cancel rows run in a Tier 2 world (`tier2_collateral_args`,
 //! `RiskArgs::recommended()`) whose engine extension is `EngineExtArgs::recommended_for(5_000)`
@@ -20,10 +21,10 @@ use auction_engine_params::args::{CollateralArgs, EngineParamsArgs};
 use engine_core::{msg::EngineMsg, pending::PendingTarget};
 use harness::{
     World,
-    cycles::{GAS_CAP, Row, measured, proxied, table, write_table},
+    cycles::{LIQUIDATE_BUDGET, Row, measured, proxied, table, write_table},
     system::TAKER,
     tier2::tier2_collateral_args,
-    world::RAY,
+    world::{RAY, SLACK_MS},
 };
 use lee::{AccountId, Actor};
 use risk_core::{EngineExtArgs, RiskArgs, TWAP_CAPACITY};
@@ -33,6 +34,8 @@ use risk_core::{EngineExtArgs, RiskArgs, TWAP_CAPACITY};
 const T0: u64 = 2_000_000_000;
 /// The world's `loosen_delay_ms`, ms.
 const DELAY: u64 = 86_400_000;
+/// How long after its claim a queued change is due, ms: the world's slack plus the delay.
+const DUE: u64 = SLACK_MS + DELAY;
 /// The most one auction may mint, for `EngineExtArgs::recommended_for`.
 const MAX_MINT_PER_AUCTION: u128 = 5_000;
 /// The taker's stablecoin.
@@ -155,7 +158,7 @@ fn pending_rows(rows: &mut Vec<Row>) {
         CANCEL_PENDING_EXECUTIONS,
         proxied(&w, admin, &admin_key, &cancel),
     ));
-    w.set_now_ms(T0 + DELAY);
+    w.set_now_ms(T0 + DUE);
     rows.push(measured(
         "ApplyPending (engine)",
         APPLY_PENDING_ENGINE_EXECUTIONS,
@@ -176,7 +179,7 @@ fn pending_rows(rows: &mut Vec<Row>) {
     ));
     send_admin(&mut w, &lower);
     assert!(w.config_state().ext.pending_change.is_some(), "queued");
-    w.set_now_ms(T0 + DELAY);
+    w.set_now_ms(T0 + DUE);
     w.set_price(RAY / 2);
     rows.push(measured(
         "ApplyPending (pause level)",
@@ -192,7 +195,7 @@ fn pending_rows(rows: &mut Vec<Row>) {
     let set = w.set_collateral_msg_with(older_age(), RiskArgs::recommended());
     send_admin(&mut w, &set);
     assert!(w.collateral_pending().is_some(), "queued");
-    w.set_now_ms(T0 + DELAY);
+    w.set_now_ms(T0 + DUE);
     w.set_price(RAY / 2);
     rows.push(measured(
         "ApplyPending (collateral)",
@@ -266,15 +269,14 @@ fn plan12_rows_fit_their_budgets() {
 }
 
 // ---------------------------------------------------------------------------------------------
-// `Liquidate` in the states the budget gate does not measure (report only).
+// `Liquidate` in the states a live system is in.
 //
 // `cycles_tier2.rs` measures `Liquidate` with the type's ledger `None` and both pending slots
 // empty. A live system is also in these three states, each of which makes a state `Liquidate`
 // decodes and encodes larger: the type has booked a shortfall (the ledger is `Some` for good), an
 // engine loosening is queued at the config, a collateral loosening is queued at the collateral
-// actor. No budget is asserted for them (the regression budget stays 1_000_000 for the measured
-// states); the rows are printed so the figures are on record (`v04/CYCLES.md`, "Plan 12
-// re-measure").
+// actor. Each is asserted against the same `LIQUIDATE_BUDGET` as the rows of `cycles_tier2.rs`
+// (`v04/CYCLES.md`).
 // ---------------------------------------------------------------------------------------------
 
 /// The oracle price (and redemption price) of the high-price scenario of `cycles_tier2.rs`'s
@@ -294,9 +296,6 @@ const SHORTFALL_DEBT: u128 = 10_000;
 const GRACE_MS: u64 = 1_800_000;
 /// The `Liquidate` rows' execution count (`cycles.rs`).
 const LIQUIDATE_EXECUTIONS: u32 = 30;
-/// The figure the budget gate's failing high-price row reported, for the printed deltas.
-const GATE_HIGH_PRICE_FIGURE: u64 = 1_004_761;
-
 /// What the high-price world is in when `Liquidate` is measured.
 #[derive(Clone, Copy)]
 enum State {
@@ -402,12 +401,10 @@ fn liquidate_cycles(w: &World, position: AccountId) -> (u64, Result<(), lee::err
     )
 }
 
-/// REPORT ONLY: `Liquidate` at the high price in the three states the budget gate does not
-/// measure. The only assertion is that each row stays under the chain gas cap; the 1_000_000
-/// regression budget is deliberately not asserted here (the figures and the open decision are in
-/// `v04/CYCLES.md`).
+/// `Liquidate` at the high price, with the delay switched on, fits [`LIQUIDATE_BUDGET`] with
+/// nothing booked or queued and in each of the three states that enlarge what it decodes.
 #[test]
-fn liquidate_in_unmeasured_states_report_only_stays_under_the_gas_cap() {
+fn liquidate_fits_the_budget_with_a_booked_shortfall_or_a_queued_change() {
     let rows: Vec<Row> = [
         (
             "Liquidate (high price, delay on, nothing queued)",
@@ -435,18 +432,11 @@ fn liquidate_in_unmeasured_states_report_only_stays_under_the_gas_cap() {
 
     let markdown = table(&rows);
     println!("{markdown}");
-    for row in &rows {
-        let delta = i128::from(row.cycles) - i128::from(GATE_HIGH_PRICE_FIGURE);
-        println!(
-            "{}: {} cycles, {delta:+} against the gate's high-price figure {GATE_HIGH_PRICE_FIGURE}",
-            row.instruction, row.cycles
-        );
-    }
     write_table("cycles-v04-plan12-liquidate-states.md", &markdown);
     for row in &rows {
         assert!(
-            row.cycles < GAS_CAP,
-            "{}: {} cycles against the gas cap {GAS_CAP}",
+            row.cycles <= LIQUIDATE_BUDGET,
+            "{}: {} cycles against a budget of {LIQUIDATE_BUDGET}",
             row.instruction,
             row.cycles
         );

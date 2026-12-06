@@ -89,7 +89,12 @@ fn set_slack_without_collateral_type_only_updates_config() {
         .expect("the admin initialises");
     assert_eq!(config_state(&w).collateral_def, None);
     let actors = w.proxy_actors(w.admin, &w.set_slack_msg(WIDER_MS, CLOCK_GRANULARITY_MS));
-    assert_eq!(actors, vec![Actor::new(w.admin, w.engine), w.config]);
+    // The clock is declared for a queued (loosening) change's claim (Plan 12); with
+    // `loosen_delay_ms` 0 it is never read.
+    assert_eq!(
+        actors,
+        vec![Actor::new(w.admin, w.engine), w.config, w.chain.clock()]
+    );
     set_slack(&mut w, WIDER_MS).expect("no relay, and the update succeeds");
     assert_eq!(config_state(&w).slack_ms, WIDER_MS);
     assert_eq!(w.chain.raw_state(w.collateral), None);

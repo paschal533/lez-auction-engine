@@ -257,8 +257,8 @@ fn permissionless_system_plans_mark_nothing() {
     let check = plan_check_solvency(&InProcess(&w.chain), &d, T).expect("check plan");
     least(&mut w, "check_solvency", &check, &[], &none);
 
-    let slack =
-        plan_set_slack(&InProcess(&w.chain), &d, w.admin, 30_000, 15_000).expect("set-slack plan");
+    let slack = plan_set_slack(&InProcess(&w.chain), &d, w.admin, 30_000, 15_000, w.now_ms)
+        .expect("set-slack plan");
     let admin_proxy = set([Actor::new(w.admin, w.engine)]);
     least(&mut w, "set_slack", &slack, &[&admin_key], &admin_proxy);
 }

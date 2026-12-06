@@ -13,6 +13,12 @@ use crate::{Key, World};
 pub const GAS_CAP: u64 = 10_000_000;
 /// The base fee per cycle the table prices at.
 pub const BASE_FEE: u64 = 8;
+/// The `Liquidate` budget of the Tier 2 cycle tests: a regression gate at 11 % of [`GAS_CAP`],
+/// not a limit (the chain's limit is the cap, and the SDK sets gas from a simulation). It was
+/// 1_000_000 until the deficit ledger, the mint bucket and the pending slots grew the states
+/// `Liquidate` decodes; the measured rows, including a booked shortfall and a queued change,
+/// are in `v04/CYCLES.md`.
+pub const LIQUIDATE_BUDGET: u64 = 1_100_000;
 
 pub struct Row {
     pub instruction: &'static str,

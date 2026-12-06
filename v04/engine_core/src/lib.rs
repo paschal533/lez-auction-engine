@@ -8,6 +8,7 @@ pub mod actors;
 pub mod assertions;
 pub mod bid;
 pub mod check;
+pub mod classify;
 pub mod ext;
 pub mod feed;
 pub mod gate;
@@ -15,6 +16,7 @@ pub mod liquidation;
 #[cfg(test)]
 mod liquidation_health_tests;
 pub mod msg;
+pub mod pending;
 pub mod scratch;
 pub mod solvency;
 pub mod state;

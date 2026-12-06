@@ -480,6 +480,7 @@ fn forged_bid_ctx_settled_and_release_are_refused() {
         position,
         nonce: 0,
         amount: TARGET,
+        shortfall: 0,
     };
     let bid = w.bid_msg(bidder.account, position, 0, (100_000, 0), T);
     let relay = w.publisher;

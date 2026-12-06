@@ -117,6 +117,7 @@ fn internal_variant_indices_are_fixed() {
             position,
             nonce,
             amount: 3,
+            shortfall: 4,
         },
         EngineMsg::Settled {
             config: id(3),
@@ -155,6 +156,8 @@ fn internal_variant_indices_are_fixed() {
                 clock_granularity_ms: 1,
             },
             risk: Box::new(RiskArgs::legacy()),
+            now_ms: 11,
+            loosen_delay_ms: 12,
         },
         EngineMsg::Probe {
             kind: ProbeKind::Config,
@@ -171,6 +174,7 @@ fn internal_variant_indices_are_fixed() {
             params: Box::new(EngineParamsArgs::defaults_for_tests()),
             ref_oracle: Some(actor(4, 5)),
             ext: Box::new(EngineExtArgs::legacy()),
+            now_ms: 6,
         },
         EngineMsg::ObserveFeed {
             config: id(3),
@@ -323,6 +327,8 @@ fn debt_variant_indices_are_fixed() {
             minted: 5,
             ended: true,
             now_ms,
+            mint_bucket_cap: 6,
+            mint_bucket_period_ms: 7,
         },
         EngineMsg::DebtClosed {
             config,
@@ -451,6 +457,7 @@ fn set_slack_round_trips_at_index_45() {
         salt: 7,
         slack_ms: 30_000,
         clock_granularity_ms: 1,
+        now_ms: 8,
     };
     let bytes = borsh::to_vec(&msg).expect("encodes");
     assert_eq!(bytes.first(), Some(&45));
@@ -593,6 +600,7 @@ fn init_and_set_engine_params_carry_the_ext() {
         params: Box::new(EngineParamsArgs::defaults_for_tests()),
         ref_oracle: None,
         ext: Box::new(ext),
+        now_ms: 2,
     };
     for (msg, index) in [(init, 0), (set, 20)] {
         let bytes = borsh::to_vec(&msg).expect("encodes");
@@ -620,19 +628,172 @@ fn the_clock_granularity_is_the_last_field() {
         ext: Box::new(EngineExtArgs::legacy()),
         clock_granularity_ms: g,
     };
-    let set = EngineMsg::SetSlack {
-        salt: 1,
-        slack_ms: 2,
-        clock_granularity_ms: g,
-    };
     let update = EngineMsg::SlackUpdate {
         slack_ms: 2,
         clock_granularity_ms: g,
     };
-    for (msg, index) in [(init, 0), (set, 45), (update, 46)] {
+    // `SetSlack` carries it last but one, before the appended `now_ms`
+    // (`set_engine_params_and_set_slack_carry_now_ms_last`).
+    for (msg, index) in [(init, 0), (update, 46)] {
         let bytes = borsh::to_vec(&msg).expect("encodes");
         assert_eq!(bytes.first(), Some(&index), "{msg:?}");
         assert!(bytes.ends_with(&g.to_le_bytes()), "{msg:?}");
+        assert_eq!(EngineMsg::try_from_slice(&bytes).expect("decodes"), msg);
+    }
+}
+
+/// `Release` carries the booked shortfall as its last field, so the fields before it keep their
+/// layout.
+#[test]
+fn release_carries_the_shortfall_last() {
+    let shortfall = 0x0102_0304_0506_0708_090a_0b0c_0d0e_0f10_u128;
+    let msg = EngineMsg::Release {
+        position: id(1),
+        nonce: 7,
+        amount: 9,
+        shortfall,
+    };
+    let bytes = borsh::to_vec(&msg).expect("encodes");
+    assert_eq!(bytes.first(), Some(&10));
+    assert!(bytes.ends_with(&shortfall.to_le_bytes()));
+    assert_eq!(EngineMsg::try_from_slice(&bytes).expect("decodes"), msg);
+}
+
+/// `DebtTaken` carries the mint-bucket parameters as its last two fields, so the fields before
+/// them keep their layout.
+#[test]
+fn debt_taken_carries_the_bucket_last() {
+    let cap = 0x0102_0304_0506_0708_090a_0b0c_0d0e_0f10_u128;
+    let period = 0x1112_1314_1516_1718_u64;
+    let msg = EngineMsg::DebtTaken {
+        config: id(1),
+        nonce: 7,
+        filled: 4,
+        minted: 5,
+        ended: true,
+        now_ms: 3,
+        mint_bucket_cap: cap,
+        mint_bucket_period_ms: period,
+    };
+    let bytes = borsh::to_vec(&msg).expect("encodes");
+    assert_eq!(bytes.first(), Some(&40));
+    let mut tail = cap.to_le_bytes().to_vec();
+    tail.extend_from_slice(&period.to_le_bytes());
+    assert!(bytes.ends_with(&tail));
+    assert_eq!(EngineMsg::try_from_slice(&bytes).expect("decodes"), msg);
+}
+
+/// `ApplyPending` (Plan 12, spec §3.8) is appended after `PauseLevelUpdate`: variant 49.
+#[test]
+fn apply_pending_round_trips_at_index_49() {
+    let msg = EngineMsg::ApplyPending {
+        config: id(1),
+        target: PendingTarget::Collateral,
+        now_ms: 0x0102_0304_0506_0708,
+    };
+    let bytes = borsh::to_vec(&msg).expect("encodes");
+    let mut expected = vec![49];
+    expected.extend_from_slice(&[1; 32]);
+    expected.push(1);
+    expected.extend_from_slice(&0x0102_0304_0506_0708_u64.to_le_bytes());
+    assert_eq!(bytes, expected);
+    assert_eq!(EngineMsg::try_from_slice(&bytes).expect("decodes"), msg);
+}
+
+/// `CancelPending` (Plan 12, spec §3.8) is appended after `ApplyPending`: variant 50.
+#[test]
+fn cancel_pending_round_trips_at_index_50() {
+    let msg = EngineMsg::CancelPending {
+        salt: 7,
+        target: PendingTarget::Config,
+    };
+    let bytes = borsh::to_vec(&msg).expect("encodes");
+    assert_eq!(bytes, [50, 7, 0, 0, 0, 0, 0, 0, 0, 0]);
+    assert_eq!(EngineMsg::try_from_slice(&bytes).expect("decodes"), msg);
+}
+
+#[test]
+fn pending_target_indices_are_fixed() {
+    for (target, index) in [(PendingTarget::Config, 0), (PendingTarget::Collateral, 1)] {
+        let bytes = borsh::to_vec(&target).expect("encodes");
+        assert_eq!(bytes, [index]);
+        assert_eq!(
+            borsh::from_slice::<PendingTarget>(&bytes).expect("decodes"),
+            target
+        );
+    }
+}
+
+/// `CollateralPending` (Plan 12) is variant 51; its op `Apply` = 0 and `Cancel` = 1.
+#[test]
+fn collateral_pending_round_trips_at_index_51() {
+    let now_ms = 0x0102_0304_0506_0708_u64;
+    let global_cap = 0x1112_1314_1516_1718_191a_1b1c_1d1e_1f20_u128;
+    let apply = EngineMsg::CollateralPending {
+        op: CollateralPendingOp::Apply { now_ms, global_cap },
+    };
+    let mut expected = vec![51, 0];
+    expected.extend_from_slice(&now_ms.to_le_bytes());
+    expected.extend_from_slice(&global_cap.to_le_bytes());
+    let op = CollateralPendingOp::Cancel;
+    for (msg, bytes) in [
+        (apply, expected),
+        (EngineMsg::CollateralPending { op }, vec![51, 1]),
+    ] {
+        assert_eq!(borsh::to_vec(&msg).expect("encodes"), bytes, "{msg:?}");
+        assert_eq!(EngineMsg::try_from_slice(&bytes).expect("decodes"), msg);
+    }
+}
+
+/// `Configure` carries `now_ms` and `loosen_delay_ms` last, so earlier fields keep their layout.
+#[test]
+fn configure_carries_now_and_delay_last() {
+    let now_ms = 0x0102_0304_0506_0708_u64;
+    let delay = 0x1112_1314_1516_1718_u64;
+    let msg = EngineMsg::Configure {
+        collateral_def: id(3),
+        args: CollateralArgs::defaults_for_tests(),
+        ctx: crate::state::fixtures::coll().ctx,
+        risk: Box::new(RiskArgs::legacy()),
+        now_ms,
+        loosen_delay_ms: delay,
+    };
+    let bytes = borsh::to_vec(&msg).expect("encodes");
+    assert_eq!(bytes.first(), Some(&15));
+    let mut tail = now_ms.to_le_bytes().to_vec();
+    tail.extend_from_slice(&delay.to_le_bytes());
+    assert!(bytes.ends_with(&tail));
+    assert_eq!(EngineMsg::try_from_slice(&bytes).expect("decodes"), msg);
+}
+
+/// `SetEngineParams` and `SetSlack` carry the queueing claim `now_ms` as their last field, so the
+/// fields before it keep their layout (`SetSlack`'s granularity is then last but one).
+#[test]
+fn set_engine_params_and_set_slack_carry_now_ms_last() {
+    let now_ms = 0x0102_0304_0506_0708_u64;
+    let g = 0x1112_1314_1516_1718_u64;
+    let set = EngineMsg::SetEngineParams {
+        salt: 1,
+        params: Box::new(EngineParamsArgs::defaults_for_tests()),
+        ref_oracle: None,
+        ext: Box::new(EngineExtArgs::legacy()),
+        now_ms,
+    };
+    let slack = EngineMsg::SetSlack {
+        salt: 1,
+        slack_ms: 2,
+        clock_granularity_ms: g,
+        now_ms,
+    };
+    let mut slack_tail = g.to_le_bytes().to_vec();
+    slack_tail.extend_from_slice(&now_ms.to_le_bytes());
+    for (msg, index, tail) in [
+        (set, 20, now_ms.to_le_bytes().to_vec()),
+        (slack, 45, slack_tail),
+    ] {
+        let bytes = borsh::to_vec(&msg).expect("encodes");
+        assert_eq!(bytes.first(), Some(&index), "{msg:?}");
+        assert!(bytes.ends_with(&tail), "{msg:?}");
         assert_eq!(EngineMsg::try_from_slice(&bytes).expect("decodes"), msg);
     }
 }

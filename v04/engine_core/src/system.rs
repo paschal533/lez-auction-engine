@@ -9,10 +9,14 @@ use auction_core::{
     system::{close_debt, close_surplus, start_debt, start_surplus, take_debt, take_surplus},
 };
 use auction_engine_params::EngineError;
-use risk_core::{FeedFault, FeedPolicy, effective_ref_price_ext, validate_feed_ext};
+use risk_core::{
+    FeedFault, FeedPolicy, MintBucketArgs, bucket, effective_ref_price_ext, validate_feed_ext,
+};
 
 pub use crate::solvency::check_solvency_op;
 use crate::{
+    check::Refusal,
+    ext::AccountingExt,
     state::AccountingState,
     system_state::{
         DebtAuctionState, RefReading, SurplusAuctionState, SystemCtx, SystemPhase, TAG_DEBT,
@@ -273,24 +277,34 @@ pub fn close_debt_op(
 
 /// The accounting's booking of a debt take (v0.2.4 `take_debt`): `record_debt_take(filled)`,
 /// `minted` added to `total_protocol_minted`; a take that emptied the lot (`ended`) ends the
-/// auction at `now_ms` (ADR-039).
+/// auction at `now_ms` (ADR-039). The mint is spent from the mint bucket `bucket` (spec 3.7):
+/// with `bucket.cap == 0` the bucket is off and the accounting's `ext` is kept.
 ///
 /// # Errors
-/// `Math` if `filled` exceeds the reservation (ADR-024 pairing) or a total overflows.
+/// `Math` if `filled` exceeds the reservation (ADR-024 pairing) or a total overflows;
+/// `EpochMintCapReached` if `minted` exceeds the bucket's refilled level.
 pub fn book_debt_take(
     acc: &AccountingState,
     (filled, minted): (u128, u128),
     ended: bool,
     now_ms: u64,
-) -> Result<AccountingState, EngineError> {
+    bucket: MintBucketArgs,
+) -> Result<AccountingState, Refusal> {
     if filled > acc.debt_on_auction {
-        return Err(EngineError::Math);
+        return Err(EngineError::Math.into());
     }
+    let total_protocol_minted = acc
+        .total_protocol_minted
+        .checked_add(minted)
+        .ok_or(EngineError::Math)?;
+    let (level, bucket_ts_ms) =
+        bucket::take(acc.ext.bucket, acc.ext.bucket_ts_ms, bucket, now_ms, minted)?;
     let booked = AccountingState {
-        total_protocol_minted: acc
-            .total_protocol_minted
-            .checked_add(minted)
-            .ok_or(EngineError::Math)?,
+        total_protocol_minted,
+        ext: AccountingExt {
+            bucket: level,
+            bucket_ts_ms,
+        },
         ..AccountingState::with_core(acc, &acc.core().record_debt_take(filled))
     };
     if !ended {
@@ -331,6 +345,7 @@ mod tests {
         fixtures::{actor, config, id},
     };
     use auction_engine_params::args::DEBT_RELIST_DELAY_MS;
+    use risk_core::RiskError;
 
     const RAY: u128 = 1_000_000_000_000_000_000_000_000_000;
     const NOW: u64 = 10_000_000;
@@ -697,12 +712,61 @@ mod tests {
         );
     }
 
+    const OFF: MintBucketArgs = MintBucketArgs {
+        cap: 0,
+        period_ms: 0,
+    };
+
+    fn bucketed() -> (AccountingState, MintBucketArgs) {
+        let (acc, _, _) = start_debt_op(&indebted(), &debt_ctx(), 0, 2 * RAY, NOW, 0).expect("ok");
+        let args = MintBucketArgs {
+            cap: 4_000,
+            period_ms: 3_600_000,
+        };
+        (acc, args)
+    }
+
+    #[test]
+    fn book_debt_take_spends_the_bucket() {
+        let (acc, args) = bucketed();
+        let next = book_debt_take(&acc, (300, 2_250), false, NOW, args).expect("books");
+        assert_eq!(
+            next.ext,
+            AccountingExt {
+                bucket: 1_750,
+                bucket_ts_ms: NOW
+            }
+        );
+        assert_eq!(next.total_protocol_minted, 2_250);
+    }
+
+    #[test]
+    fn book_debt_take_refuses_beyond_the_bucket() {
+        let (acc, args) = bucketed();
+        assert_eq!(
+            book_debt_take(&acc, (300, 4_001), false, NOW, args),
+            Err(Refusal::from(RiskError::EpochMintCapReached))
+        );
+    }
+
+    #[test]
+    fn book_debt_take_with_the_bucket_off_keeps_the_ext() {
+        let (acc, _) = bucketed();
+        let kept = AccountingExt {
+            bucket: 7,
+            bucket_ts_ms: 9,
+        };
+        let acc = AccountingState { ext: kept, ..acc };
+        let next = book_debt_take(&acc, (300, 4_001), false, NOW, OFF).expect("books");
+        assert_eq!(next.ext, kept);
+    }
+
     /// ADR-024 pairing at the accounting: a take burns and releases exactly the filled amount; the
     /// reservation can only release what it reserved.
     #[test]
     fn debt_bookings_pair_with_the_reservation() {
         let (acc, _, _) = start_debt_op(&indebted(), &debt_ctx(), 0, 2 * RAY, NOW, 0).expect("ok");
-        let part = book_debt_take(&acc, (300, 150), false, NOW).expect("books");
+        let part = book_debt_take(&acc, (300, 150), false, NOW, OFF).expect("books");
         assert_eq!(
             (
                 part.unbacked_debt,
@@ -712,15 +776,15 @@ mod tests {
             (1_700, 200, 300)
         );
         assert_eq!((part.total_protocol_minted, part.debt_live), (150, true));
-        let done = book_debt_take(&part, (200, 130), true, NOW + 5).expect("books");
+        let done = book_debt_take(&part, (200, 130), true, NOW + 5, OFF).expect("books");
         assert_eq!((done.debt_on_auction, done.debt_live), (0, false));
         assert_eq!(
             (done.last_debt_end_ms, done.total_protocol_minted),
             (NOW + 5, 280)
         );
         assert_eq!(
-            book_debt_take(&part, (201, 0), true, NOW),
-            Err(EngineError::Math)
+            book_debt_take(&part, (201, 0), true, NOW, OFF),
+            Err(Refusal::from(EngineError::Math))
         );
         let closed = book_debt_close(&part, 200, NOW + 9).expect("books");
         assert_eq!(

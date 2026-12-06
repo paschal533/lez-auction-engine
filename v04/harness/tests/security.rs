@@ -133,6 +133,7 @@ impl Forged {
                 position,
                 nonce: 0,
                 amount: TARGET,
+                shortfall: 1,
             },
             // Book a shortfall that never happened.
             settled: EngineMsg::Settled {
@@ -193,6 +194,8 @@ impl Forged {
                 args: World::collateral_args(),
                 ctx: collateral.ctx,
                 risk: Box::new(RiskArgs::legacy()),
+                now_ms: T,
+                loosen_delay_ms: 0,
             },
             settle_empty: EngineMsg::SettleEmpty {
                 config: w.config.account_id,
@@ -211,6 +214,7 @@ fn expect_all_refused(
     cases: Vec<(Actor, Actor, Vec<u8>, String)>,
 ) {
     let before = snapshot(w, position);
+    let booked = collateral_state(w).ext.deficit_booked();
     for (from, to, message, needle) in cases {
         let forward = ImpostorMsg::Forward { to, message };
         expect_revert(w.chain.send(from, &[from, to], &[], &forward), &needle);
@@ -219,6 +223,11 @@ fn expect_all_refused(
         snapshot(w, position),
         before,
         "no forged message changed any state"
+    );
+    assert_eq!(
+        collateral_state(w).ext.deficit_booked(),
+        booked,
+        "no forged `Release` booked a shortfall"
     );
     invariants::check(w);
 }

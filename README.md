@@ -149,7 +149,7 @@ The design note for the 0.4 engine, with the full instruction-by-instruction map
 | **CLI** (`cli/`) | `auction-cli`, on the v0.2.4 engine. |
 | **Basecamp app** (`apps/auctions`, `modules/auction_engine`) | A `ui_qml` app and its core module, on the v0.2.4 engine. A scripted run drives the whole demo as 172 UI steps. |
 
-Costs on LEZ v0.4.1: the most expensive measured instruction, `Liquidate`, uses at most 998,889 cycles, under 10 % of the gas cap ([v04/CYCLES.md](v04/CYCLES.md)).
+Costs on LEZ v0.4.1: the most expensive measured instruction, `Liquidate`, uses at most 998,889 cycles, under 10 % of the gas cap ([v04/CYCLES.md](v04/CYCLES.md)). That figure is from before Plan 12 (the deficit ledger, the mint bucket and delayed loosening, built on a branch and not yet merged). After Plan 12, `Liquidate` at a price of 2,000,000 measures 1,004,761 cycles (about 10.05 % of the gas cap). In three further states a live system is in (a booked shortfall, a queued engine change, a queued collateral change) it measures 1,009,255, 1,019,576 and 1,047,670 cycles (at most 10.48 %). The `Liquidate` regression budget was raised from 1,000,000 to 1,100,000 on 2026-12-04 and all of these rows are asserted against it; the budget is a regression gate at 11 % of the gas cap, not a limit (v04/CYCLES.md, "Plan 12: the `Liquidate` budget and the states it gates").
 
 **Not built yet, or waiting on upstream:**
 
@@ -199,18 +199,18 @@ Counted from the source by `scripts/count-tests.py`, one row per area. CI fails 
 <!-- test-counts:begin -->
 | Area | Tests |
 |---|---:|
-| 0.4 engine (v04/) | 549 |
+| 0.4 engine (v04/) | 643 |
 | v0.2.4 programs | 851 |
 | Shared crates | 344 |
 | CLI | 85 |
-| Fuzz + Kani proofs | 7 |
+| Fuzz + Kani proofs | 8 |
 | Basecamp QML | 162 |
 | Core module C++ | 51 |
 | Python tooling | 118 |
-| **Total** | 2167 |
+| **Total** | 2262 |
 <!-- test-counts:end -->
 
-Counts include `#[ignore]`d tests, which named CI jobs run. The seven Kani harnesses (two in `crates/auction_core`, five in `v04/risk_core`) are written but have never been run: no Kani toolchain is installed and no CI job runs them (ADR-015).
+Counts include `#[ignore]`d tests, which named CI jobs run. The eight Kani harnesses (two in `crates/auction_core`, six in `v04/risk_core`) are written but have never been run: no Kani toolchain is installed and no CI job runs them (ADR-015).
 
 ## Evidence
 

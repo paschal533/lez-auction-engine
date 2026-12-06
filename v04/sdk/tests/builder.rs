@@ -389,6 +389,7 @@ fn set_params(w: &World, params: EngineParamsArgs, ref_oracle: Option<Actor>) ->
         params: params.clone(),
         ref_oracle,
         ext: risk_core::EngineExtArgs::legacy(),
+        now_ms: w.now_ms,
     };
     let plan = plan_set_engine_params(&InProcess(&w.chain), w.engine, w.admin, args)
         .expect("set-engine-params plan");
@@ -464,11 +465,14 @@ fn no_token_paths() {
     };
     let set_u = set_params(&w, threshold_u, None);
     assert!(!set_u.actors.contains(&w.accounting));
-    run_exact(
+    // No change here queues, so the clock is declared and never reached (may-touch).
+    let clock = w.chain.clock();
+    run_may(
         &mut w,
         "set_engine_params (threshold)",
         &set_u,
         &[&admin_key],
+        &[clock],
     );
 
     let healthy = plan_check_solvency(&InProcess(&w.chain), &d, T).expect("check plan");
@@ -500,11 +504,14 @@ fn no_token_paths() {
     assert_eq!(w.accounting_state().unbacked_debt, U - 4_000);
 
     let set_low = set_params(&w, World::engine_params(), None);
-    run_exact(
+    // No change here queues, so the clock is declared and never reached (may-touch).
+    let clock = w.chain.clock();
+    run_may(
         &mut w,
         "set_engine_params (threshold back)",
         &set_low,
         &[&admin_key],
+        &[clock],
     );
     w.donate_stable(buffer, 100);
     let freeze = plan_check_solvency(&InProcess(&w.chain), &d, T).expect("check plan");
@@ -570,11 +577,14 @@ fn surplus_paths() {
     };
     let set_lot = set_params(&w, lot, Some(ref_oracle));
     assert!(set_lot.actors.contains(&w.accounting), "a locked field");
-    run_exact(
+    // No change here queues, so the clock is declared and never reached (may-touch).
+    let clock = w.chain.clock();
+    run_may(
         &mut w,
         "set_engine_params (system)",
         &set_lot,
         &[&admin_key],
+        &[clock],
     );
 }
 

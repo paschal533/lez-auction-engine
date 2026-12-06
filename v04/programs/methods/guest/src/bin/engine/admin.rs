@@ -16,6 +16,9 @@
 //! - `SetSlack` at `K` writes a bounded `slack_ms` and `clock_granularity_ms` (ruling R13-2),
 //!   then relays them to its recorded collateral actor as `SlackUpdate`, which accepts it only
 //!   from its config (ADR-064).
+//! - Either one that loosens anything (spec §3.8) is not written but queued in `K`'s pending
+//!   slot (`pending`), which `ApplyPending` later writes with the same follow-ups. A loosening
+//!   `SetCollateral` likewise waits in the collateral actor's own slot (`Configure`).
 
 use auction_engine_params::{
     EngineError,
@@ -28,8 +31,15 @@ use engine_core::{
     },
     assertions,
     check::{clock_in_range, expect_from, fail},
+    classify::{
+        CollateralChange, EngineChange, collateral_change_loosens, engine_change_loosens,
+        slack_change_loosens,
+    },
     ext::{CollateralExt, ConfigExt, validate_engine_ext, validate_risk},
     msg::{EngineMsg, ProbeKind, ProtocolGenesis},
+    pending::{
+        ConfigChange, Decision, PendingCollateralChange, changes_nothing_but_the_ref_price, decide,
+    },
     state::{
         AccountingState, CollateralState, ConfigState, ObserveCtx, SystemParamsRec, TAG_COLL,
         TAG_CONFIG, recs_from_schedule,
@@ -43,6 +53,8 @@ use mock_host_core::HostMsg;
 use oracle_core::OracleMsg;
 use risk_core::{EngineExtArgs, RiskArgs};
 use token_core::TokenMsg;
+
+use crate::pending;
 
 /// The engine program `E`: the receiver's program.
 pub fn engine(input: &ReceiveInput) -> AccountId {
@@ -282,32 +294,93 @@ fn init_accounting(input: &ReceiveInput) -> Response {
 }
 
 /// `SetEngineParams` at the config, forwarded by the admin's proxy, in v0.2.4's order: admin,
-/// `validate`, the reference-oracle slot (as at `Init`), the reference-price step, write. Then
-/// the cap check of the config's recorded collateral type and, if the protocol token, the
-/// reference oracle, the system parameters or `ext.ref_scale` change (R10-5), `AssertSystemIdle`
-/// at the accounting, so a cap error is reported before the lock error, as in v0.2.4.
+/// `validate`, the reference-oracle slot (as at `Init`), the reference-price step. Then, by the
+/// classification of the change against the config's current values (spec §3.8):
+///
+/// - it applies at once (it loosens nothing, or `loosen_delay_ms` is 0): write, clearing the
+///   pending slot unless only the reference price moved, then [`engine_followups`] (no clock
+///   read, so legacy keeps its message sequence);
+/// - it queues: only the reference price is written now; the change waits in the slot, due at
+///   the clock-checked claim `now_ms` plus the config's slack plus the delay
+///   ([`pending::queue_at_config`]), and no assertion is sent.
 pub fn on_set_engine_params(input: &ReceiveInput, message: &EngineMsg) -> Response {
     let EngineMsg::SetEngineParams {
         salt,
         params,
         ref_oracle,
         ext,
+        now_ms,
     } = message
     else {
         panic!("engine: BadMessage")
     };
-    let admin = expect_admin_proxy(input, *salt);
+    let config = admin_config(input, *salt);
+    let next = updated_config(input, &config, params, *ref_oracle, ext);
+    let (old, new) = (
+        config.engine_change(),
+        EngineChange {
+            params: (**params).clone(),
+            ref_oracle: *ref_oracle,
+            ext: **ext,
+        },
+    );
+    let loosens = engine_change_loosens(&old, &new);
+    let delay_ms = config.ext.engine.loosen_delay_ms;
+    match decide(loosens, delay_ms, config.slack_ms, *now_ms) {
+        Decision::Apply => {
+            let kept = changes_nothing_but_the_ref_price(&old, &new);
+            let next = with_slot(next, kept);
+            let response = Response::set_state(next.encode());
+            engine_followups(input, response, &config, &next)
+        }
+        Decision::Queue { eta_ms } => {
+            let priced = ConfigState {
+                protocol_token_ref_price: params.protocol_token_ref_price,
+                ..config
+            };
+            let change = ConfigChange::Engine(Box::new(new));
+            pending::queue_at_config(input, priced, change, *now_ms, eta_ms)
+        }
+    }
+}
+
+/// The config at the receiver, sent by its admin's proxy for `salt` (`WrongAccount("config")`,
+/// `NotAdmin`).
+pub(crate) fn admin_config(input: &ReceiveInput, salt: u64) -> ConfigState {
+    let admin = expect_admin_proxy(input, salt);
     let config = ConfigState::decode(input.pre_state.as_ref())
         .unwrap_or_else(|| fail(EngineError::WrongAccount("config")));
     if config.admin != admin {
         fail(EngineError::NotAdmin);
     }
-    let next = updated_config(input, &config, params, *ref_oracle, ext);
-    let locked_fields_change = next.protocol_token != config.protocol_token
-        || next.protocol_token_oracle != config.protocol_token_oracle
-        || next.system != config.system
-        || next.ext.engine.ref_scale != config.ext.engine.ref_scale;
-    let capped = cap_check(input, Response::set_state(next.encode()), &next);
+    config
+}
+
+/// `next` with its pending slot kept (`kept`) or emptied: a change at the config that applies at
+/// once clears the slot unless it changes nothing the slot guards.
+fn with_slot(next: ConfigState, kept: bool) -> ConfigState {
+    if kept {
+        next
+    } else {
+        pending::with_pending(next, None)
+    }
+}
+
+/// What follows an engine change written over `before` as `after`: the cap check of the config's
+/// recorded collateral type and, if the protocol token, the reference oracle, the system
+/// parameters or `ext.ref_scale` change (R10-5), `AssertSystemIdle` at the accounting, so a cap
+/// error is reported before the lock error, as in v0.2.4.
+pub(crate) fn engine_followups(
+    input: &ReceiveInput,
+    response: Response,
+    before: &ConfigState,
+    after: &ConfigState,
+) -> Response {
+    let locked_fields_change = after.protocol_token != before.protocol_token
+        || after.protocol_token_oracle != before.protocol_token_oracle
+        || after.system != before.system
+        || after.ext.engine.ref_scale != before.ext.engine.ref_scale;
+    let capped = cap_check(input, response, after);
     if locked_fields_change {
         let accounting = accounting_actor(engine(input), input.receiver.account_id);
         capped.send_sync(accounting, &EngineMsg::AssertSystemIdle)
@@ -316,40 +389,68 @@ pub fn on_set_engine_params(input: &ReceiveInput, message: &EngineMsg) -> Respon
     }
 }
 
-/// `SetSlack` at the config, forwarded by the admin's proxy: admin, bounds (`clock_in_range`),
-/// write. Slack is not a locked field, so there is no cap check and no `AssertSystemIdle`
-/// (ADR-064). With a recorded collateral type it also relays `SlackUpdate` to the collateral
-/// actor, which keeps its own copy of the slack and the clock's read step in step.
+/// `SetSlack` at the config, forwarded by the admin's proxy: admin, bounds (`clock_in_range`).
+/// Slack is not a locked field, so there is no cap check and no `AssertSystemIdle` (ADR-064).
+/// A narrower (or unchanged) window applies at once: write, clearing the pending slot unless
+/// nothing changed, then [`slack_followups`]. A wider one (spec §3.8)
+/// queues as `ConfigChange::Slack`, due at the clock-checked claim `now_ms` plus the slack in
+/// force (the current one, which the claim is checked against) plus the delay.
 pub fn on_set_slack(input: &ReceiveInput, message: &EngineMsg) -> Response {
     let EngineMsg::SetSlack {
         salt,
         slack_ms,
         clock_granularity_ms,
+        now_ms,
     } = message
     else {
         panic!("engine: BadMessage")
     };
-    let admin = expect_admin_proxy(input, *salt);
-    let config = ConfigState::decode(input.pre_state.as_ref())
-        .unwrap_or_else(|| fail(EngineError::WrongAccount("config")));
-    if config.admin != admin {
-        fail(EngineError::NotAdmin);
-    }
+    let config = admin_config(input, *salt);
     clock_in_range(*slack_ms, *clock_granularity_ms).unwrap_or_else(|err| fail(err));
-    let next = ConfigState {
-        slack_ms: *slack_ms,
-        clock_granularity_ms: *clock_granularity_ms,
-        ..config
-    };
-    let response = Response::set_state(next.encode());
-    match next.collateral_def {
+    let (old, new) = (
+        (config.slack_ms, config.clock_granularity_ms),
+        (*slack_ms, *clock_granularity_ms),
+    );
+    let loosens = slack_change_loosens(old, new);
+    let delay_ms = config.ext.engine.loosen_delay_ms;
+    match decide(loosens, delay_ms, config.slack_ms, *now_ms) {
+        Decision::Apply => {
+            let next = with_slot(
+                ConfigState {
+                    slack_ms: *slack_ms,
+                    clock_granularity_ms: *clock_granularity_ms,
+                    ..config
+                },
+                old == new,
+            );
+            slack_followups(input, Response::set_state(next.encode()), &next)
+        }
+        Decision::Queue { eta_ms } => {
+            let change = ConfigChange::Slack {
+                slack_ms: *slack_ms,
+                clock_granularity_ms: *clock_granularity_ms,
+            };
+            pending::queue_at_config(input, config, change, *now_ms, eta_ms)
+        }
+    }
+}
+
+/// What follows a slack change written as `after`: with a recorded collateral type, `SlackUpdate`
+/// to the collateral actor, which keeps its own copy of the slack and the clock's read step in
+/// step.
+pub(crate) fn slack_followups(
+    input: &ReceiveInput,
+    response: Response,
+    after: &ConfigState,
+) -> Response {
+    match after.collateral_def {
         Some(def) => to_collateral(
             input,
             response,
             def,
             &EngineMsg::SlackUpdate {
-                slack_ms: *slack_ms,
-                clock_granularity_ms: *clock_granularity_ms,
+                slack_ms: after.slack_ms,
+                clock_granularity_ms: after.clock_granularity_ms,
             },
         ),
         None => response,
@@ -372,8 +473,9 @@ pub fn on_slack_update(input: &ReceiveInput, slack_ms: u64, clock_granularity_ms
 }
 
 /// `config` with the validated `params`, reference oracle and engine `ext` (v0.2.4 checks and
-/// codes; an out-of-bound `ext` is `InvalidConfig`); the system level is kept.
-fn updated_config(
+/// codes; an out-of-bound `ext` is `InvalidConfig`); the system level and the pending slot are
+/// kept (the caller decides the slot).
+pub(crate) fn updated_config(
     input: &ReceiveInput,
     config: &ConfigState,
     params: &EngineParamsArgs,
@@ -405,7 +507,7 @@ fn updated_config(
         system: SystemParamsRec::from_core(&system),
         ext: ConfigExt {
             engine: *ext,
-            ..config.ext
+            ..config.ext.clone()
         },
         ..config.clone()
     }
@@ -498,6 +600,8 @@ pub fn on_set_collateral(
             clock_granularity_ms: config.clock_granularity_ms,
         },
         risk: Box::new(*risk),
+        now_ms,
+        loosen_delay_ms: config.ext.engine.loosen_delay_ms,
     };
     let collateral = collateral_actor(engine(input), k, collateral_def);
     let relay = SyncMessage::new(collateral, &configure)
@@ -517,15 +621,26 @@ pub fn on_set_collateral(
 }
 
 /// `Configure` at `collateral_actor(E, K, def)`, relayed by `K` (which validated `args` against
-/// its global cap) with the COLL seed: creates or replaces the parameters, keeping the
-/// reservation and the pause clock of an existing state. Sends nothing; the config's `Observe`
-/// follows.
+/// its global cap) with the COLL seed: creates the type with the parameters; on an existing type,
+/// by the classification of the change against its current values (spec §3.8):
+///
+/// - it applies at once (it loosens nothing, or the delay is 0): [`configured`], keeping the
+///   reservation and the pause clock, and clearing the type's slot unless the values are exactly
+///   the current ones;
+/// - it queues: every parameter is kept, `ctx` is written, and the change waits in the slot, due
+///   at the claim `now_ms` plus `ctx.slack_ms` plus the delay. `ctx` is the config's own observe
+///   context, and the config's `Observe`, which follows either way, checks the claim against that
+///   same slack.
+///
+/// Sends nothing.
 pub fn on_configure(
     input: &ReceiveInput,
     collateral_def: AccountId,
     args: &CollateralArgs,
     ctx: ObserveCtx,
     risk: &RiskArgs,
+    now_ms: u64,
+    loosen_delay_ms: u64,
 ) -> Response {
     let config = engine_sender(input, EngineError::NotAdmin);
     if input.receiver != collateral_actor(engine(input), config, collateral_def)
@@ -533,18 +648,61 @@ pub fn on_configure(
     {
         fail(EngineError::WrongAccount("coll_config"));
     }
-    let base = if input.pre_state.as_ref().is_empty() {
-        fresh_collateral(config, collateral_def, ctx)
+    let next = if input.pre_state.as_ref().is_empty() {
+        let fresh = fresh_collateral(config, collateral_def, ctx);
+        configured(fresh, args, risk, ctx)
     } else {
-        CollateralState::decode(input.pre_state.as_ref())
+        let base = CollateralState::decode(input.pre_state.as_ref())
             .filter(|state| {
                 state.config == config && state.collateral_definition_id == collateral_def
             })
-            .unwrap_or_else(|| fail(EngineError::WrongAccount("coll_config")))
+            .unwrap_or_else(|| fail(EngineError::WrongAccount("coll_config")));
+        let (old, new) = (
+            base.collateral_change(),
+            CollateralChange {
+                args: args.clone(),
+                risk: *risk,
+            },
+        );
+        let loosens = collateral_change_loosens(&old, &new);
+        match decide(loosens, loosen_delay_ms, ctx.slack_ms, now_ms) {
+            Decision::Apply => {
+                let written = configured(base, args, risk, ctx);
+                if old == new {
+                    written
+                } else {
+                    let ext = written.ext.with_pending_change(None);
+                    CollateralState { ext, ..written }
+                }
+            }
+            Decision::Queue { eta_ms } => {
+                let pending = PendingCollateralChange {
+                    change: Box::new(new),
+                    eta_ms,
+                };
+                let ext = base.ext.with_pending_change(Some(pending));
+                CollateralState { ctx, ext, ..base }
+            }
+        }
     };
-    // Already checked against the global cap at the config; this only parses.
+    if next.pending.is_some() {
+        fail(EngineError::WrongAccount("pending"));
+    }
+    Response::set_state(next.encode())
+}
+
+/// `base` with the parameters `args` and `risk` and the observe context `ctx` written (the one
+/// mapping of a `SetCollateral` onto the state, used by `Configure` and by an applied pending
+/// change); the reservation, the pause clock, the pause level, the ring and the ledger are kept.
+/// `args` must already have been checked against the global cap; this only parses.
+pub fn configured(
+    base: CollateralState,
+    args: &CollateralArgs,
+    risk: &RiskArgs,
+    ctx: ObserveCtx,
+) -> CollateralState {
     let (params, feed) = args.validate(u128::MAX).unwrap_or_else(|err| fail(err));
-    let next = CollateralState {
+    CollateralState {
         oracle_scale: args.oracle_scale,
         max_oracle_age_ms: feed.max_age_ms,
         max_conf_bps: feed.max_conf_bps,
@@ -566,11 +724,7 @@ pub fn on_configure(
             ..base.ext.clone()
         },
         ..base
-    };
-    if next.pending.is_some() {
-        fail(EngineError::WrongAccount("pending"));
     }
-    Response::set_state(next.encode())
 }
 
 fn fresh_collateral(

@@ -93,32 +93,44 @@ pub fn root(input: &ReceiveInput, config: AccountId, op: SystemOp, now_ms: u64) 
     end_at_config(input, response, &c)
 }
 
-/// A root at the config `config` (every system root, ruling R-9d): the receiver must be that
-/// config (`WrongAccount("config")`). With a claim `now_ms` (ruling R13-4) the response writes
-/// the config with `pending_clock = Some(now_ms)` and sends `ReadTimestamp` to the config's
-/// clock; without one it keeps the state and sends nothing. Returns the config as written. The
-/// caller sends nothing that writes the config and ends with [`end_at_config`].
+/// A root at the config `config` (every system root, ruling R-9d): [`config_at`], then with a
+/// claim `now_ms` (ruling R13-4) [`claim_clock`] on the config as it is; without one it keeps
+/// the state and sends nothing. Returns the config as written. The caller sends nothing that
+/// writes the config and ends with [`end_at_config`].
 pub fn config_root(
     input: &ReceiveInput,
     config: AccountId,
     now_ms: Option<u64>,
 ) -> (ConfigState, Response) {
+    let c = config_at(input, config);
+    match now_ms {
+        Some(now_ms) => claim_clock(c, now_ms),
+        None => (c, Response::keep_state()),
+    }
+}
+
+/// The config at a root naming `config`: the receiver must be that config and hold a config
+/// state (`WrongAccount("config")`).
+pub fn config_at(input: &ReceiveInput, config: AccountId) -> ConfigState {
     if input.receiver != Actor::new(config, engine(input)) {
         fail(EngineError::WrongAccount("config"));
     }
-    let c = ConfigState::decode(input.pre_state.as_ref())
-        .unwrap_or_else(|| fail(EngineError::WrongAccount("config")));
-    let Some(now_ms) = now_ms else {
-        return (c, Response::keep_state());
-    };
+    ConfigState::decode(input.pre_state.as_ref())
+        .unwrap_or_else(|| fail(EngineError::WrongAccount("config")))
+}
+
+/// Writes `written` (the config as its caller changed it) with the claim `now_ms` in
+/// `pending_clock`, and sends `ReadTimestamp` to its clock (ruling R13-4). Returns the config as
+/// written; the caller sends nothing that writes the config and ends with [`end_at_config`].
+pub fn claim_clock(written: ConfigState, now_ms: u64) -> (ConfigState, Response) {
     // A committed config never holds a claim (`read::proceed` refuses it); one root per
     // transaction, so a held claim is never overwritten.
-    if c.pending_clock.is_some() {
+    if written.pending_clock.is_some() {
         fail(EngineError::WrongAccount("pending"));
     }
     let pending = ConfigState {
         pending_clock: Some(now_ms),
-        ..c
+        ..written
     };
     let read = ClockMsg::ReadTimestamp {
         granularity: pending.clock_granularity_ms,

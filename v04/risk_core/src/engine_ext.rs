@@ -2,7 +2,10 @@
 //! R10-1, R10-2; ADR-082). They were constants before; the engine has no defaults for them. The
 //! named presets live in [`crate::presets`], behind the `presets` feature.
 
+use auction_core::system::MAX_MINT_HARD_CAP;
+
 use crate::args::{RiskArgsError, refuse};
+use crate::bucket::MintBucketArgs;
 
 /// Widest reference-feed confidence, bps (the engine's `MAX_CONF_BPS`).
 pub const REF_CONF_MAX_BPS: u16 = 1_000;
@@ -16,6 +19,14 @@ pub const RELIST_DELAY_MAX_MS: u64 = 604_800_000;
 pub const SANITY_LO_MIN_BPS: u32 = 1_000;
 /// Highest value of the sanity window's upper edge, bps.
 pub const SANITY_HI_MAX_BPS: u32 = 100_000;
+
+/// Shortest mint-bucket period, ms (1 h).
+pub const MINT_BUCKET_PERIOD_MIN_MS: u64 = 3_600_000;
+/// Longest mint-bucket period, ms (7 days; the engine's `MAX_SYSTEM_TTL_MS`).
+pub const MINT_BUCKET_PERIOD_MAX_MS: u64 = 604_800_000;
+/// Longest delay before a loosening change applies, ms (7 days; the engine's
+/// `MAX_SYSTEM_TTL_MS`).
+pub const LOOSEN_DELAY_MAX_MS: u64 = 604_800_000;
 
 /// The sanity window's lower edge may not pass 100 %, its upper edge may not fall below it.
 const SANITY_PAR_BPS: u32 = 10_000;
@@ -35,6 +46,12 @@ pub struct EngineExtArgs {
     pub ref_sanity_lo_bps: u32,
     pub ref_sanity_hi_bps: u32,
     pub ref_scale: u8,
+    /// The mint bucket's capacity (spec 3.7), protocol-token units; 0 = no cap.
+    pub mint_bucket_cap: u128,
+    /// The time a drained mint bucket takes to refill, ms; 0 only while the cap is 0.
+    pub mint_bucket_period_ms: u64,
+    /// How long a loosening change waits before it applies, ms; 0 = at once.
+    pub loosen_delay_ms: u64,
 }
 
 impl EngineExtArgs {
@@ -58,7 +75,28 @@ impl EngineExtArgs {
         if self.ref_scale > REF_SCALE_MAX {
             return refuse("ref_scale");
         }
+        if self.mint_bucket_cap > MAX_MINT_HARD_CAP {
+            return refuse("mint_bucket_cap");
+        }
+        if self.mint_bucket_cap > 0
+            && !(MINT_BUCKET_PERIOD_MIN_MS..=MINT_BUCKET_PERIOD_MAX_MS)
+                .contains(&self.mint_bucket_period_ms)
+        {
+            return refuse("mint_bucket_period_ms");
+        }
+        if self.loosen_delay_ms > LOOSEN_DELAY_MAX_MS {
+            return refuse("loosen_delay_ms");
+        }
         Ok(())
+    }
+
+    /// The bucket's two parameters as the pure rule takes them.
+    #[must_use]
+    pub const fn mint_bucket(&self) -> MintBucketArgs {
+        MintBucketArgs {
+            cap: self.mint_bucket_cap,
+            period_ms: self.mint_bucket_period_ms,
+        }
     }
 }
 
@@ -74,7 +112,13 @@ mod tests {
     fn engine_ext_presets_validate() {
         assert_eq!(EngineExtArgs::legacy().validate(), Ok(()));
         assert_eq!(EngineExtArgs::recommended().validate(), Ok(()));
-        assert_eq!(EngineExtArgs::legacy(), EngineExtArgs::recommended());
+        assert_eq!(EngineExtArgs::recommended_for(5_000).validate(), Ok(()));
+        assert_eq!(
+            EngineExtArgs::recommended_for(5_000).mint_bucket_cap,
+            20_000
+        );
+        assert_eq!(EngineExtArgs::recommended().loosen_delay_ms, 86_400_000);
+        assert_eq!(EngineExtArgs::legacy().loosen_delay_ms, 0);
     }
 
     #[test]
@@ -137,6 +181,47 @@ mod tests {
                 "ref_scale {v}"
             );
         }
+        for v in [0, MAX_MINT_HARD_CAP] {
+            assert_eq!(
+                field(EngineExtArgs {
+                    mint_bucket_cap: v,
+                    mint_bucket_period_ms: if v == 0 { 0 } else { 3_600_000 },
+                    ..b
+                }),
+                Ok(()),
+                "mint_bucket_cap {v}"
+            );
+        }
+        for v in [3_600_000, 604_800_000] {
+            assert_eq!(
+                field(EngineExtArgs {
+                    mint_bucket_cap: 1,
+                    mint_bucket_period_ms: v,
+                    ..b
+                }),
+                Ok(()),
+                "mint_bucket_period_ms {v}"
+            );
+        }
+        assert_eq!(
+            field(EngineExtArgs {
+                mint_bucket_cap: 0,
+                mint_bucket_period_ms: 0,
+                ..b
+            }),
+            Ok(()),
+            "a period of 0 with the bucket off"
+        );
+        for v in [0, 604_800_000] {
+            assert_eq!(
+                field(EngineExtArgs {
+                    loosen_delay_ms: v,
+                    ..b
+                }),
+                Ok(()),
+                "loosen_delay_ms {v}"
+            );
+        }
     }
 
     #[test]
@@ -187,6 +272,31 @@ mod tests {
             );
         }
         assert_eq!(field(EngineExtArgs { ref_scale: 2, ..b }), Err("ref_scale"));
+        assert_eq!(
+            field(EngineExtArgs {
+                mint_bucket_cap: MAX_MINT_HARD_CAP + 1,
+                ..b
+            }),
+            Err("mint_bucket_cap")
+        );
+        for v in [3_599_999, 604_800_001] {
+            assert_eq!(
+                field(EngineExtArgs {
+                    mint_bucket_cap: 1,
+                    mint_bucket_period_ms: v,
+                    ..b
+                }),
+                Err("mint_bucket_period_ms"),
+                "{v}"
+            );
+        }
+        assert_eq!(
+            field(EngineExtArgs {
+                loosen_delay_ms: 604_800_001,
+                ..b
+            }),
+            Err("loosen_delay_ms")
+        );
         // Declaration order: with several bad fields, the first one is named.
         assert_eq!(
             field(EngineExtArgs {

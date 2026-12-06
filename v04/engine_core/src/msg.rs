@@ -9,6 +9,7 @@ use lee_core::account::{AccountId, Actor};
 use risk_core::{EngineExtArgs, RiskArgs};
 
 use crate::{
+    pending::{CollateralPendingOp, PendingTarget},
     state::{CollateralState, ObserveCtx},
     system_state::{SystemCtx, SystemOp},
 };
@@ -128,10 +129,13 @@ pub enum EngineMsg {
         amount: u128,
     },
     /// 10. Auction to collateral actor and config: release `amount` of cap at chain end.
+    ///     `shortfall` is the debt this auction's chain end booked as unbacked; the collateral
+    ///     actor adds it to its per-type ledger, the config ignores it.
     Release {
         position: AccountId,
         nonce: u64,
         amount: u128,
+        shortfall: u128,
     },
     /// 11. Auction to accounting `accounting_actor(E, config)`: the auction `(config, position,
     ///     nonce)` settled with these cumulative totals and this chain end (v0.2.4
@@ -170,13 +174,19 @@ pub enum EngineMsg {
     /// 14. Sentinel of the Read block: the replies are in, consume them.
     Proceed,
     /// 15. Config to collateral actor (COLL seed): writes the validated `SetCollateral` with the
-    ///     config's observe context, and sends nothing; `Observe` follows unseeded.
+    ///     config's observe context, and sends nothing; `Observe` follows unseeded. On an
+    ///     existing type a change that loosens anything (spec §3.8) is not written but queued in
+    ///     the type's slot, due at the claim `now_ms` (checked by the `Observe` that follows) plus
+    ///     `ctx.slack_ms` plus the config's `loosen_delay_ms` (`now_ms` and `loosen_delay_ms`
+    ///     appended last).
     Configure {
         collateral_def: AccountId,
         args: CollateralArgs,
         ctx: ObserveCtx,
         /// The validated `SetCollateral` risk parameters (Plan 9 ruling R9-4).
         risk: Box<RiskArgs>,
+        now_ms: u64,
+        loosen_delay_ms: u64,
     },
     /// 16. A seeded probe (ruling R-8b, kept by R13-7): its handler only asserts the receiver
     ///     holds a `kind` state and sends nothing, so an absent PDA fails with the engine's own
@@ -207,11 +217,16 @@ pub enum EngineMsg {
     ///     `AssertSystemIdle`. The actors fixed at `Init` are not settable; `slack_ms` is, by
     ///     [`EngineMsg::SetSlack`]. `ext` replaces the engine's reference-oracle and relist
     ///     parameters; a change of `ext.ref_scale` is a locked-field change (R10-5).
+    ///     A change that loosens anything (spec §3.8) is not written: it waits `loosen_delay_ms`
+    ///     in the config's pending slot, due at the clock-checked claim `now_ms` (appended last)
+    ///     plus the slack plus the delay, and sends no assertion; only
+    ///     `protocol_token_ref_price` is written now.
     SetEngineParams {
         salt: u64,
         params: Box<EngineParamsArgs>,
         ref_oracle: Option<Actor>,
         ext: Box<EngineExtArgs>,
+        now_ms: u64,
     },
     /// 21. Root at `collateral_actor(E, config, collateral_def)`, permissionless (row 3; v0.2.4
     ///     `observe_feed`): observes the feed at the clock claim `now_ms` and records the pause
@@ -357,6 +372,10 @@ pub enum EngineMsg {
         minted: u128,
         ended: bool,
         now_ms: u64,
+        /// The mint bucket's capacity from the config's engine parameters (spec 3.7); 0 = off.
+        mint_bucket_cap: u128,
+        /// The mint bucket's refill period, ms.
+        mint_bucket_period_ms: u64,
     },
     /// 41. Debt auction to its accounting: closed, `lot_left` released.
     DebtClosed {
@@ -386,11 +405,15 @@ pub enum EngineMsg {
     ///     [`clock_in_range`](crate::check::clock_in_range), writes `slack_ms` and
     ///     `clock_granularity_ms` (ruling R13-2, appended last) and sends the recorded collateral
     ///     actor a [`EngineMsg::SlackUpdate`], if any. The system instructions copy the new
-    ///     values from the config at their next relay.
+    ///     values from the config at their next relay. A wider slack or a finer granularity
+    ///     (spec §3.8) waits in the pending slot like a loosening
+    ///     `SetEngineParams`, due at the clock-checked claim `now_ms` (appended last) plus the
+    ///     slack in force plus the delay.
     SetSlack {
         salt: u64,
         slack_ms: u64,
         clock_granularity_ms: u64,
+        now_ms: u64,
     },
     /// 46. Config to its recorded collateral actor, behind a seeded `Probe { Collateral }`, from
     ///     `SetSlack` (ADR-064): the collateral actor accepts it only from its own config, writes
@@ -406,6 +429,8 @@ pub enum EngineMsg {
     ///     (`WrongAccount("collateral_def")`), writes `ext.system_level`, and sends the collateral
     ///     actor a [`EngineMsg::PauseLevelUpdate`] behind a seeded `Probe { Collateral }`, then
     ///     `Observe { now_ms }` unseeded so the pause clock records the change.
+    ///     Raising the level applies at once. Lowering it under a non-zero `loosen_delay_ms` is
+    ///     queued in the config's slot instead, due at the claim plus `slack_ms` plus the delay.
     SetPauseLevel {
         salt: u64,
         collateral_def: AccountId,
@@ -415,6 +440,29 @@ pub enum EngineMsg {
     /// 48. Config to its recorded collateral actor, from `SetPauseLevel`: the collateral actor
     ///     accepts it only from its own config, writes `ext.pause_level` and sends nothing.
     PauseLevelUpdate { level: u8 },
+    /// 49. Root at the config `K = (config, E)`, permissionless (spec §3.8): applies the change
+    ///     waiting in `target`'s slot once due at the claim `now_ms` (`ChangeNotDue`;
+    ///     `NoPendingChange` when empty). The claim is checked against the clock (ADR-083): for
+    ///     an engine or slack change `K` reads the clock itself; a pause-level change and the
+    ///     collateral slot end with the `Observe { now_ms }` whose clock read checks it, so `K`
+    ///     reads none there. `K` re-validates the change against the config as it is now,
+    ///     keeping its current reference price; an engine change then runs `SetEngineParams`'s
+    ///     assertions, a slack change its `SlackUpdate`.
+    ApplyPending {
+        config: AccountId,
+        target: PendingTarget,
+        now_ms: u64,
+    },
+    /// 50. Root at the admin's proxy: a seeded `Probe { Config }`, then this message unseeded to
+    ///     the config, which checks the admin and empties `target`'s slot (`NoPendingChange` when
+    ///     it is empty).
+    CancelPending { salt: u64, target: PendingTarget },
+    /// 51. Config to its recorded collateral actor, behind a seeded `Probe { Collateral }`, from
+    ///     `ApplyPending` / `CancelPending` with the collateral target: the collateral actor
+    ///     accepts it only from its own config and applies (due at `now_ms`, re-validated against
+    ///     `global_cap`) or empties its slot (`NoPendingChange` when empty). Sends nothing; an
+    ///     apply is followed by the config's `Observe { now_ms }`, which checks the claim.
+    CollateralPending { op: CollateralPendingOp },
 }
 
 /// The protocol token's genesis at `Init`: `supply` credited to `to`'s holding.

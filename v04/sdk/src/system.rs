@@ -72,6 +72,8 @@ pub struct SetEngineParamsArgs {
     pub ref_oracle: Option<Actor>,
     /// The engine's reference-oracle and relist parameters (Plan 10, R10-1).
     pub ext: EngineExtArgs,
+    /// The clock claim, ms; checked against the clock only if the change queues (Plan 12).
+    pub now_ms: u64,
 }
 
 /// A take from a surplus or debt auction.
@@ -87,7 +89,8 @@ pub struct TakeArgs {
     pub now_ms: u64,
 }
 
-/// `SetEngineParams` at the admin's proxy, signed by the admin: proxy and config; the config's
+/// `SetEngineParams` at the admin's proxy, signed by the admin: proxy, config and the clock (a
+/// change that queues claims time; an unreached actor costs nothing); the config's
 /// recorded collateral actor (`AssertCapAtMost`) if it has one; the accounting
 /// (`AssertSystemIdle`) if the protocol token, the reference oracle, the system parameters or
 /// `ext.ref_scale` change (R10-5), as the engine decides it from the config's state in `source`.
@@ -103,7 +106,7 @@ pub fn plan_set_engine_params(
     let config = config_actor(engine, admin, args.salt);
     let state = config_state(source, config)?;
     let proxy = Actor::new(admin, engine);
-    let mut actors = vec![proxy, config];
+    let mut actors = vec![proxy, config, state.clock];
     actors.extend(
         state
             .collateral_def
@@ -128,12 +131,13 @@ pub fn plan_set_engine_params(
         params: Box::new(args.params),
         ref_oracle: args.ref_oracle,
         ext: Box::new(args.ext),
+        now_ms: args.now_ms,
     };
     Plan::new(proxy, actors, Marks::Proxy(proxy), Vec::new(), &msg)
 }
 
-/// `SetSlack` at the admin's proxy, signed by the admin: the proxy and the config, and the
-/// config's recorded collateral actor (`SlackUpdate`) if it has one, as read from `source`. The
+/// `SetSlack` at the admin's proxy, signed by the admin: the proxy, the config and the clock (a
+/// change that queues claims time), and the config's recorded collateral actor (`SlackUpdate`) if it has one, as read from `source`. The
 /// new `clock_granularity_ms` must lie in `1..=slack_ms + 1` (ruling R13-2; see
 /// [`crate::recommended_clock_granularity`]).
 ///
@@ -145,10 +149,11 @@ pub fn plan_set_slack(
     admin: AccountId,
     slack_ms: u64,
     clock_granularity_ms: u64,
+    now_ms: u64,
 ) -> Result<Plan, SdkError> {
     let proxy = Actor::new(admin, d.engine);
     let state = config_state(source, d.config)?;
-    let mut actors = vec![proxy, d.config];
+    let mut actors = vec![proxy, d.config, d.clock];
     actors.extend(
         state
             .collateral_def
@@ -158,6 +163,7 @@ pub fn plan_set_slack(
         salt: d.salt,
         slack_ms,
         clock_granularity_ms,
+        now_ms,
     };
     Plan::new(proxy, actors, Marks::Proxy(proxy), Vec::new(), &msg)
 }
@@ -566,7 +572,10 @@ impl SystemReading {
 }
 
 /// The config state at `config`.
-fn config_state(source: &impl StateSource, config: Actor) -> Result<ConfigState, SdkError> {
+pub(crate) fn config_state(
+    source: &impl StateSource,
+    config: Actor,
+) -> Result<ConfigState, SdkError> {
     source
         .actor_state(config)
         .and_then(|bytes| ConfigState::decode(&bytes))

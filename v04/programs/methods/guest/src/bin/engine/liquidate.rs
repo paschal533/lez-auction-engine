@@ -163,7 +163,7 @@ pub enum Reservation {
 pub fn on_reservation(
     input: &ReceiveInput,
     (position, nonce): (AccountId, u64),
-    amount: u128,
+    (amount, shortfall): (u128, u128),
     way: Reservation,
 ) -> Response {
     let e = engine(input);
@@ -180,9 +180,24 @@ pub fn on_reservation(
         if coll.pending.is_some() {
             fail(EngineError::WrongAccount("pending"));
         }
-        let next = CollateralState {
-            type_reserved: apply(coll.type_reserved),
-            ..coll
+        let type_reserved = apply(coll.type_reserved);
+        // Only a `Release` with a nonzero shortfall books one (`Reserve` passes 0); every other
+        // case moves `coll` as is, so the ext (with its TWAP ring) is never cloned.
+        let next = if matches!(way, Reservation::Release) && shortfall != 0 {
+            let ext = coll
+                .ext
+                .with_shortfall(shortfall)
+                .unwrap_or_else(|e| fail(e));
+            CollateralState {
+                type_reserved,
+                ext,
+                ..coll
+            }
+        } else {
+            CollateralState {
+                type_reserved,
+                ..coll
+            }
         };
         return Response::set_state(next.encode());
     }

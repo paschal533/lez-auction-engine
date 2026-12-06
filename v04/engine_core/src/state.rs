@@ -19,7 +19,7 @@ pub use crate::scratch::{
     AuctionScratch, BidRequestRec, ObserveThen, OracleReadingRec, PendingObserve, QuoteCtx,
 };
 use crate::{
-    ext::{CollateralExt, ConfigExt},
+    ext::{AccountingExt, CollateralExt, ConfigExt},
     msg::ProtocolGenesis,
     system_state::SystemPending,
 };
@@ -66,6 +66,20 @@ pub fn recs_from_schedule(s: &Schedule) -> Vec<SchedulePointRec> {
         .map(|p| SchedulePointRec {
             elapsed_ms: p.elapsed_ms,
             discount_bps: p.discount_bps,
+        })
+        .collect()
+}
+
+/// The schedule as the args' interleaved `(elapsed_ms, discount_bps)` words; a time past `u32`
+/// saturates (unreachable for a schedule that came from words).
+#[must_use]
+pub fn words_from_recs(recs: &[SchedulePointRec]) -> Vec<u32> {
+    recs.iter()
+        .flat_map(|r| {
+            [
+                u32::try_from(r.elapsed_ms).unwrap_or(u32::MAX),
+                u32::from(r.discount_bps),
+            ]
         })
         .collect()
 }
@@ -315,6 +329,8 @@ pub struct AccountingState {
     /// System Read-block scratch (row 9 on): set by `System`, cleared by `Proceed`, so `None` in
     /// every committed state.
     pub pending: Option<SystemPending>,
+    /// The mint bucket (spec 3.7); the default until a bucketed debt take.
+    pub ext: AccountingExt,
 }
 tagged_state!(AccountingState, TAG_ACCOUNTING);
 
@@ -346,6 +362,7 @@ impl AccountingState {
             total_surplus_returned: 0,
             last_debt_end_ms: 0,
             pending: None,
+            ext: AccountingExt::default(),
         }
     }
 
@@ -570,6 +587,23 @@ pub(crate) mod fixtures {
             ext: ConfigExt::new(risk_core::EngineExtArgs::legacy()),
             clock_granularity_ms: 1,
             pending_clock: None,
+        }
+    }
+
+    /// [`config`] whose pending slot holds its own engine values with a raised cap, due at 77.
+    pub fn config_with_pending() -> ConfigState {
+        let base = config();
+        let mut change = base.engine_change();
+        change.params.global_cap = 11;
+        ConfigState {
+            ext: ConfigExt {
+                pending_change: Some(crate::pending::PendingConfigChange {
+                    change: crate::pending::ConfigChange::Engine(Box::new(change)),
+                    eta_ms: 77,
+                }),
+                ..base.ext.clone()
+            },
+            ..base
         }
     }
 

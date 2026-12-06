@@ -60,6 +60,12 @@ pub fn pause_level_update(input: &ReceiveInput) -> Result<CollateralState, Engin
     collateral_of_sender(input)
 }
 
+/// `CollateralPending` at a collateral actor, from exactly its config: the decoded state whose
+/// slot to apply or empty.
+pub fn collateral_pending(input: &ReceiveInput) -> Result<CollateralState, EngineError> {
+    collateral_of_sender(input)
+}
+
 /// `AssertCapAtMost { global_cap }` at a collateral actor, from exactly its config.
 pub fn cap_at_most(input: &ReceiveInput, global_cap: u128) -> Result<(), EngineError> {
     let coll = collateral_of_sender(input)?;
@@ -246,6 +252,36 @@ mod tests {
         );
         assert_eq!(
             cap_at_most(&delivery(c, Some(k), Vec::new()), 5),
+            Err(EngineError::WrongAccount("coll_config"))
+        );
+    }
+
+    /// `CollateralPending` at `K`'s collateral actor: only from `K` itself; not a root delivery,
+    /// not the admin's proxy, not another config, not an impostor program at `K`'s account.
+    #[test]
+    fn collateral_pending_accepts_only_its_config() {
+        let (admin, k, k2) = actors();
+        let (c, state) = collateral_at(k);
+        let impostor = Actor::new(k.account_id, id(77));
+        for from in [None, Some(admin), Some(k2), Some(impostor)] {
+            assert_eq!(
+                collateral_pending(&delivery(c, from, state.clone())),
+                Err(EngineError::NotAdmin),
+                "{from:?}"
+            );
+        }
+        // `K2` sending to its own collateral actor of the same definition holding `K`'s state.
+        let (c2, _) = collateral_at(k2);
+        assert_eq!(
+            collateral_pending(&delivery(c2, Some(k2), state.clone())),
+            Err(EngineError::NotAdmin)
+        );
+        assert_eq!(
+            collateral_pending(&delivery(c, Some(k), state.clone())),
+            Ok(CollateralState::decode(&state).expect("a collateral state"))
+        );
+        assert_eq!(
+            collateral_pending(&delivery(c, Some(k), Vec::new())),
             Err(EngineError::WrongAccount("coll_config"))
         );
     }

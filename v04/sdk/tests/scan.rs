@@ -531,6 +531,7 @@ fn collect_ignores_set_slack_and_init_root_calls() {
             salt: 0,
             slack_ms: 30_000,
             clock_granularity_ms: 1,
+            now_ms: 0,
         }),
         tx(&init),
     ]);

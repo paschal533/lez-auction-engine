@@ -7,8 +7,8 @@ use auction_engine_params::{
     args::{DEBT_RELIST_DELAY_MS, MAX_SYSTEM_TTL_MS},
 };
 use risk_core::{
-    EngineExtArgs, LEGACY_SANITY_HI_BPS, LEGACY_SANITY_LO_BPS, REF_CONF_MAX_BPS,
-    RELIST_DELAY_MAX_MS,
+    EngineExtArgs, LEGACY_SANITY_HI_BPS, LEGACY_SANITY_LO_BPS, LOOSEN_DELAY_MAX_MS,
+    MINT_BUCKET_PERIOD_MAX_MS, REF_CONF_MAX_BPS, RELIST_DELAY_MAX_MS,
 };
 
 use crate::{
@@ -132,4 +132,10 @@ fn legacy_preset_equals_the_v024_constants() {
     assert_eq!(l.ref_scale, 0);
     assert_eq!(RELIST_DELAY_MAX_MS, MAX_SYSTEM_TTL_MS);
     assert_eq!(REF_CONF_MAX_BPS, MAX_CONF_BPS);
+}
+
+#[test]
+fn plan12_bounds_equal_the_shared_constants() {
+    assert_eq!(LOOSEN_DELAY_MAX_MS, MAX_SYSTEM_TTL_MS);
+    assert_eq!(MINT_BUCKET_PERIOD_MAX_MS, MAX_SYSTEM_TTL_MS);
 }

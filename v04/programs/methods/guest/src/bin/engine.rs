@@ -2,9 +2,9 @@
 //! message is for follows from the message, its sender and the receiver's address, never from a
 //! caller-supplied account list.
 //!
-//! - `proxy`: root `Init` / `SetEngineParams` / `SetCollateral` / `Liquidate` / `ClaimLeftover` at
-//!   the signer's own engine actor `(signer, E)`, forwarded only if the signer signed (Proxy
-//!   block).
+//! - `proxy`: root `Init` / `SetEngineParams` / `SetSlack` / `SetCollateral` / `SetPauseLevel` /
+//!   `CancelPending` / `Liquidate` / `ClaimLeftover` / `SettleEmpty` at the signer's own engine
+//!   actor `(signer, E)`, forwarded only if the signer signed (Proxy block).
 //! - `admin`: the config, accounting and collateral handlers of `Init` / `SetEngineParams` /
 //!   `SetCollateral` (with the protocol definition, `AssertCapAtMost` and `AssertSystemIdle`),
 //!   each accepting only the one actor that may send it (Relay block, whole-actor checks).
@@ -29,6 +29,9 @@
 //! - `pause`: the config's `SetPauseLevel` and the collateral actor's `PauseLevelUpdate`
 //!   (ADR-073); the gates themselves are `engine_core::gate`.
 //! - `grants`: the payer's token-actor grant lent on the `Bid` and take paths (ADR-084).
+//! - `pending`: the pending slots (spec §3.8): queueing a loosening admin change at the config,
+//!   root `ApplyPending`, the admin's `CancelPending`, and the collateral actor's
+//!   `CollateralPending`.
 //!
 //! Errors are panics with the v0.2.4 text (`engine_core::check::fail`).
 
@@ -51,6 +54,8 @@ mod liquidate;
 mod observe;
 #[path = "engine/pause.rs"]
 mod pause;
+#[path = "engine/pending.rs"]
+mod pending;
 #[path = "engine/proxy.rs"]
 mod proxy;
 #[path = "engine/read.rs"]
@@ -97,7 +102,17 @@ fn handle_message(input: &ReceiveInput) -> Response {
             ref args,
             ctx,
             ref risk,
-        } => admin::on_configure(input, collateral_def, args, ctx, risk),
+            now_ms,
+            loosen_delay_ms,
+        } => admin::on_configure(
+            input,
+            collateral_def,
+            args,
+            ctx,
+            risk,
+            now_ms,
+            loosen_delay_ms,
+        ),
         EngineMsg::InitReads => admin::on_init_reads(input),
         EngineMsg::Observe { now_ms } => observe::on_observe(input, now_ms),
         EngineMsg::Probe { kind } => proxy::probe(input, kind),
@@ -146,17 +161,18 @@ fn handle_message(input: &ReceiveInput) -> Response {
         } => liquidate::on_reservation(
             input,
             (position, nonce),
-            amount,
+            (amount, 0),
             liquidate::Reservation::Reserve,
         ),
         EngineMsg::Release {
             position,
             nonce,
             amount,
+            shortfall,
         } => liquidate::on_reservation(
             input,
             (position, nonce),
-            amount,
+            (amount, shortfall),
             liquidate::Reservation::Release,
         ),
         EngineMsg::Open {
@@ -381,5 +397,14 @@ fn handle_message(input: &ReceiveInput) -> Response {
             system::on_check_solvency(input, config, now_ms)
         }
         EngineMsg::Freeze => system::on_freeze(input),
+        EngineMsg::ApplyPending {
+            config,
+            target,
+            now_ms,
+        } => pending::on_apply_pending(input, config, target, now_ms),
+        EngineMsg::CancelPending { salt, target } => {
+            pending::on_cancel_pending(input, salt, target)
+        }
+        EngineMsg::CollateralPending { op } => pending::on_collateral_pending(input, op),
     }
 }

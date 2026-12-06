@@ -629,6 +629,7 @@ mod tests {
             ext: ConfigExt {
                 system_level,
                 engine: risk_core::EngineExtArgs::legacy(),
+                pending_change: None,
             },
             ..base.clone()
         };

@@ -144,6 +144,9 @@ As built (Plan 10): `EngineExtArgs` is in `risk_core::engine_ext` and its `legac
 `recommended()` in `risk_core::presets` (ruling R10-1); `Init` and `SetEngineParams` carry
 `ext: Box<EngineExtArgs>` as their last field. `SetEngineParams` has **no `now_ms`** in Plan 10
 (ruling R10-3): it belongs to E8 (Plan 12), so the message list above is ahead of the code there.
+
+As built (Plan 12): `SetEngineParams` and `SetSlack` now carry `now_ms`, the clock claim; a loosening waits
+`loosen_delay_ms` in the pending slot (§3.8).
 `RiskArgs::recommended()` still takes no argument; the oracle's bounds enter through the SDK's
 `recommended_risk(OracleBounds)` (§3.3).
 
@@ -361,6 +364,7 @@ admin, writes `system_level`, sends `Probe { Collateral }` + `PauseLevelUpdate` 
 type, which writes `pause_level`, then `Observe { now_ms }` so the pause clock records the change
 (as `SetCollateral` does, `admin.rs:488-525`). Raising is instant; lowering is a loosening and goes
 through E8 once Plan 12 lands (until then, instant).
+As built (Plan 12): lowering the pause level now waits `loosen_delay_ms` in the pending slot; raising stays instant.
 
 #### 3.2.2 Operation x pause-level matrix
 
@@ -863,6 +867,37 @@ Tests: `mint_bucket_refills_linearly`, `mint_bucket_caps_at_cap`, Kani
 `v04/harness/tests/debt.rs:245`, keeps passing). Cycles: ~2 `mul_div` on `TakeDebt` (~6,000) and a
 `u128` on `Release`.
 
+**As built (Plan 12, ADR-080).**
+
+- **Where.** The ledger is not a bare `deficit_booked` field of `CollateralExt`: it is one appended
+  `ledger: Option<TypeLedger { deficit_booked, pending_change }>`, `None` until the first shortfall or
+  queued change and normalised back to `None` when empty. `for_quote` sets it to `None`, so the
+  `LiqCtx`/`Open` copy and an untouched collateral actor carry one extra byte. This keeps `Liquidate`
+  near its budget (see the cycles note below). `AccountingState.ext: AccountingExt { bucket,
+  bucket_ts_ms }` and the three `EngineExtArgs` fields `mint_bucket_cap`, `mint_bucket_period_ms` and
+  `loosen_delay_ms` are appended last; the migration note stays "recreate local state; tags unchanged".
+- **Refusal code.** `EpochMintCapReached` is 79 (wire 6079), not 78: 78 is `ClockClaim` (ADR-083).
+- **`bucket_ts = max(bucket_ts, now)`**, not `= now`. Two takes within one slack window can claim times out of
+  order, and resetting the timestamp backwards would credit the same refill twice.
+- **The refill takes no `mul_div`.** When `elapsed >= period` the refill is `cap`; otherwise `elapsed < period <=
+  604_800_000 < 2^30` and `cap < 2^90`, so `cap * elapsed` fits a `u128` and is divided natively. The "~2
+  `mul_div` (~6,000)" estimate above was too high. The two measured `TakeDebt` rows differ by 84 cycles
+  (377,827 with the bucket on, 377,743 without), but they come from different scenarios, so the bucket's own
+  cost is not isolated; what is established is that the refill uses a native division and no `mul_div`.
+- **The parameters travel on `DebtTaken`** (`mint_bucket_cap`, `mint_bucket_period_ms`, appended), because the
+  accounting does not store its config; `Release.shortfall` is appended as specified.
+- **A fresh bucket (level 0, timestamp 0) is full once the chain time is at least one period**, which is always
+  at real epoch-millisecond times; at small test timestamps it starts partly empty.
+- **No events.** v04 emits no `ProgramEvent`, so `DeficitBooked` and `DebtCovered` are not emitted; state is the
+  record (§7 permits this).
+- **Presets.** `EngineExtArgs::recommended()` (no argument) keeps the E9 values, with `mint_bucket_cap` 0,
+  `mint_bucket_period_ms` 86_400_000 and `loosen_delay_ms` 86_400_000; `recommended_for(max_mint_per_auction)`
+  sets the cap to `4 * max_mint_per_auction`.
+- **Tests as built.** Those listed above, in `v04/harness/tests/mint_bucket.rs` and
+  `v04/harness/tests/deficit_ledger.rs`; the invariants `Σ per-type deficit == total_shortfall_booked` (E7) and
+  `booked == settled + auctioned + unbacked` are in `v04/harness/src/invariants.rs`. The Kani harness
+  `bucket_minting_within_any_period_at_most_twice_cap` is written and has not been run (ADR-015).
+
 ### 3.8 E8 — Tighten now, loosen after a delay (F8, security)
 
 `EngineExtArgs.loosen_delay_ms` (legacy 0 = everything instant; recommended 86_400_000; bound
@@ -881,7 +916,8 @@ struct, so adding a field without classifying it fails to compile.
 
 Mechanism: a change that only tightens applies as today. Any other change is stored whole as
 `pending: Option<PendingChange { target: Engine | Collateral, args, eta_ms }>` (one slot in
-`ConfigExt`, one in `CollateralExt`) with `eta = now + loosen_delay_ms`, an event
+`ConfigExt`, one in `CollateralExt`) with `eta = now + slack_ms + loosen_delay_ms` (the claim `now` may lag
+the clock by up to the slack, so the wait is at least the delay; as built, ADR-081), an event
 `ParamChangeQueued`, and no effect. A new change to the same target replaces the pending one (a
 tightening-only change also clears it; the admin re-queues if still wanted). `ApplyPending` (49) is
 root at `K`, permissionless, asserts the clock, refuses before `eta` (`ChangeNotDue`, 6079) or with
@@ -896,6 +932,58 @@ Tests: `classification_covers_every_field` (compile-time), `tightening_applies_a
 `ref_price_step_is_exempt`, `apply_respects_the_system_auction_lock`, `legacy_delay_zero_is_instant`.
 Cycles: admin rows only (field compares, ~10,000-20,000); new row `ApplyPending` ~6-12 executions
 depending on target.
+
+**As built (Plan 12, ADR-081).**
+
+- **Message numbers.** `ApplyPending` (49) and `CancelPending` (50) each gain `target: PendingTarget::{Config,
+  Collateral}`, because two slots exist and `ApplyPending { config, now_ms }` cannot name one. One internal
+  variant is added: `CollateralPending { op }` (51), from the config to its collateral actor (the collateral
+  slot lives there, and re-validation needs the config's `global_cap`). The refusal codes are 80
+  (`ChangeNotDue`) and 81 (`NoPendingChange`), not 79 and 80 (see §3.10). `CancelPending` with nothing pending
+  refuses `NoPendingChange`.
+- **Slots.** The config's one slot holds any config-routed change, `ConfigChange::{Engine, Slack, PauseLevel}`;
+  a newly queued change replaces whatever the slot held, whatever its kind. The collateral actor's slot holds
+  one `SetCollateral`, inside `CollateralExt.ledger` (`TypeLedger.pending_change`).
+- **Classification.** `v04/engine_core/src/classify.rs` (the direction rules are in `v04/risk_core/src/loosen.rs`);
+  it only reads the frozen `EngineParamsArgs` and `CollateralArgs`. `SetSlack` is classified and gains `now_ms`:
+  a wider slack loosens. `clock_granularity_ms`, which the table does not list, loosens when lowered (a coarser
+  reading accepts fewer claims). Per field, see `docs/architecture/f8-parameters.md`.
+- **Delayed both ways, where the table gives a direction (owner decision, 2026-12-04).** `max_oracle_age_ms`,
+  `twap_min_obs` and `band_lo_bps` are classified "always delayed": any change, in either direction, waits. A
+  shorter `max_oracle_age_ms` or a larger `twap_min_obs` can drop the bid's TWAP anchor while the feed is valid;
+  a higher `band_lo_bps` raises the payout floor, so neither direction is safely a tightening. Cost: no instant
+  tightening lever on these three; the pause level stays the instant brake. The five reference-feed limits
+  (`ref_oracle_max_age_ms`, `ref_conf_bps`, `ref_clamp_bps`, `ref_sanity_lo_bps`, `ref_sanity_hi_bps`) follow
+  the table. The first build delayed them both ways as well, because each can pin the reference price to the
+  admin price; the exempt reference price already gives a key holder that lever, so the extra delay bought
+  nothing and cost five instant tightening levers.
+- **Slot clearing (owner decision, 2026-12-04: as built).** A message that applies at once clears the slot of
+  its actor, except that a no-op or one that changes only `protocol_token_ref_price` keeps a queued change; any
+  real tightening clears it. For the pause level, the slot is cleared only when the level actually changes.
+- **The reference-price exemption is an accepted risk (owner decision, 2026-12-04).** The ADR-031 step bounds
+  one transaction and gives no bound in time: N transactions move the price by up to 2^N. What limits the
+  damage is `max_mint_per_auction`, the mint bucket when it is on (the recommended preset leaves it off) and
+  `surplus_lot` (ADR-081).
+- **The reference price stays exempt inside a queued mixed change:** it is written at once (after the ADR-031
+  step check), and at apply the config's then-current price is kept. A queued `SetEngineParams` skips
+  `AssertCapAtMost` and `AssertSystemIdle` (it has no effect yet); `ApplyPending` runs both.
+- **The clock.** A queue, and an apply of an engine or slack change, claim the time and end at the config's
+  `Proceed` (checked at the clock's reply, 6078). An apply of a pause-level change or of the collateral slot
+  ends with the `Observe { now_ms }` that `SetPauseLevel` and `SetCollateral` send; that block checks the claim.
+  A change that applies at once reads no clock, so legacy message sequences are unchanged.
+- **The wait is at least `loosen_delay_ms`** (owner decision, 2026-12-04). A queued change is due at its claim plus `slack_ms` plus the delay, with the
+  slack in force when it is queued. A claim may lag the clock by up to `slack_ms` and never lead it, so claim
+  plus slack is never before the queueing block's clock, and a delay at or below the slack cannot be queued and
+  applied in one block.
+- **A shortfall booked while a collateral change is queued carries the queued change forward.**
+- **No grants** (none of the new messages debits a token, ADR-084) and **no events** (`ParamChangeQueued` is
+  not emitted).
+- **Cycles.** `ApplyPending` is not under 3 % of the cap for the pause-level and collateral targets, which run
+  the Observe block; see §4 and `v04/CYCLES.md`.
+- **Tests as built.** `classification_covers_every_field` (`v04/engine_core/src/classify_tests.rs`); the rest
+  in `v04/harness/tests/delayed_loosening.rs` and `delayed_collateral.rs`, plus the pause-level cases
+  (`lowering_the_pause_level_is_delayed`, `raising_the_pause_level_clears_a_pending_lower`).
+  The tier2 e2e has a delay step (`delay ok:`); it has not been run for Plan 12.
 
 ### 3.9 E9 — The five F8 gaps (F8)
 
@@ -963,6 +1051,12 @@ marks these rows "(0.4 only)".
 
 As built: Plan 9 defines 70, 71, 73, 74, 75 and 77; Plan 10 adds `GracePeriod` (72) and
 `PriceFeedPinned` (76); 78-80 wait for Plan 12.
+As built (Plan 12): the codes are 79-81, because 78 is `ClockClaim`; see the note below.
+
+As built (Plan 12): the table above is one off from 78 on. `ClockClaim` (ADR-083, Plan 13) is 78, so
+`EpochMintCapReached` is 79 (6079), `ChangeNotDue` 80 (6080) and `NoPendingChange` 81 (6081). `NoPendingChange`
+is also raised by `CancelPending` and `CollateralPending` with an empty slot. The meanings are in
+`scripts/gen-refusal-codes.py` and the generated `docs/architecture/refusal-codes.md`.
 
 ## 4. Cycle budget summary
 
@@ -975,7 +1069,7 @@ As built: Plan 9 defines 70, 71, 73, 74, 75 and 77; Plan 10 adds `GracePeriod` (
 | `SetCollateral` | 11 / 325,765 | 11 / ~350,000 | — |
 | `TakeDebt` | 11 / 271,617 | 11 / ~280,000 | — |
 | `SetPauseLevel` | — | 12 / 360,206 (measured, Plan 9) | <= 400,000 (4 % of cap; recorded deviation, below) |
-| `ApplyPending` | — | ~6-12 | < 3 % of cap |
+| `ApplyPending` | — | ~6-12 | < 3 % of cap (measured per target in `v04/CYCLES.md`, "Plan 12 re-measure"; the pause-level and collateral targets are above 3 %) |
 
 All rows stay under 10 % of the 10,000,000-cycle cap. Every added loop is bounded by 8. Estimates
 are replaced by measurements at the end of each plan.
@@ -984,6 +1078,16 @@ As-built note (after the Plan 9 final review): the Plan 9 assertions hold at the
 for `Liquidate` and a partial `Bid`, at a price of 2,000,000 (§3.1.9). `Bid (final)` is measured
 at 0.5 only. The largest measured E1 row (888,662, at the high price) leaves 111,338 under
 the 1,000,000 assertion for E4 and E5 (estimated at ~10,000 and ~8,000, §3.4-§3.5).
+
+As-built note (Plan 12, 2026-12-03): after Plan 12, `Liquidate` at a price of 2,000,000 measures 1,004,761
+cycles against its 1,000,000 assertion (4,761 over; about 10.05 % of the cap), so the statement above that
+every row stays under 10 % of the cap does not hold for that row. With a booked shortfall or a queued change
+the same row measures 1,009,255 to 1,047,670 (at most 10.48 %). Decided on 2026-12-04: the `Liquidate`
+assertion is raised to 1,100,000, a regression gate at 11 % of the cap and not a limit, and it now also covers
+those three states (`v04/CYCLES.md`). The other three Tier 2 `Liquidate` rows (Tier 2, chunk, grace configured) measure 997,915 to 998,754 against
+the same assertion; the slice row (legacy preset) measures 954,823 and has no assertion of its own. The new
+rows (`ApplyPending`: 210,792 engine, 347,076 pause level, 377,058 collateral) and the full table are in
+`v04/CYCLES.md`.
 
 Recorded deviation (Plan 9 ruling R9-10): this row first read "`SetPauseLevel` ~12 / ~330,000,
 < 3 % of cap"; the two figures contradict (3 % is 300,000). `SetPauseLevel` measured 360,206 cycles
@@ -1080,7 +1184,7 @@ Trade-offs, Evidence, Status) by the plan that builds it.
 | Plan 9 | `REQUIREMENTS.md` R2 (TWAP, confidence edge, anchor, deviation tests; drop "confidence always 0" once a test publishes nonzero confidence) and R5 (matrix and D4 tests) → "PoC" if all pass, R4 note; `refusal-codes.md` regenerated (6070, 6071, 6073-6075, 6077); `f8-parameters.md` new `RiskArgs` table with bounds and both presets; `pricing-model.md` §2 "Decided rule (D4), planned" → as built, with the floor formula and test names, and the TWAP in §1; ADR-067 Status → built; `v04/CYCLES.md` re-measured with the new rows; `docs/v04-port-design.md` §3 state layout; proposal: R2/R5 rows, M1/M2 "delivered early" with evidence links |
 | Plan 10 | REQUIREMENTS F8 → "PoC" (five gaps closed), R2 note (pinned, grace); `refusal-codes.md` (6072, 6076); `f8-parameters.md` gap rows → init parameters, "F8 gaps" section emptied; `pricing-model.md` §2 grace and pinned; proposal F8 row |
 | Plan 11 | REQUIREMENTS F1 (chunks), F2 (health cap; the missing v04 schedule-change test), R3/P2 notes; `f8-parameters.md` E4/E5 fields; `pricing-model.md` §1 health cap and the stairstep recommendation; `docs/architecture/hooks.md` and the dependency table: host interface v3 and the price convention; proposal F1/F2 and the host dependency row |
-| Plan 12 | REQUIREMENTS F4 (bucket, per-type ledger), F8 (delayed loosening), R6 (ledger invariant); `refusal-codes.md` (6078-6080); `f8-parameters.md` classification table and `loosen_delay_ms`; `security-checklist.md` admin-key section; proposal M3 |
+| Plan 12 | REQUIREMENTS F4 (bucket, per-type ledger), F8 (delayed loosening), R6 (ledger invariant); `refusal-codes.md` (as built: 6079-6081, because 6078 is `ClockClaim`); `f8-parameters.md` classification table and `loosen_delay_ms`; `security-checklist.md` admin-key section; proposal M3 |
 
 Every plan also: runs the frozen-guest check (§2), re-measures the touched `CYCLES.md` rows, and
 updates README test counts through the existing generator.

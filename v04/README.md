@@ -153,12 +153,12 @@ stays under 3 % of the cap.
 - Every instruction fits under the 10M gas cap (`Liquidate`, the largest: 948,895 cycles, 9.5 %, under the
   legacy preset, and 998,889, 9.99 %, at a price of 2,000,000 under the Tier 2 preset, on LEZ v0.4.1 after
   Plan 13; CYCLES.md), and simulate-then-send predicts what the sequencer charges (ADR-061).
-  Plan 12 status (built on a branch, not merged): `Liquidate` at a price of 2,000,000 measures 1,004,761
+  Plan 12 (merged on 2026-12-06): `Liquidate` at a price of 2,000,000 measures 1,004,761
   cycles (10.05 %), and up to 1,047,670 (10.48 %) while a shortfall is booked or a change is queued. The
   `Liquidate` budget was raised from 1,000,000 to 1,100,000 on 2026-12-04 and now also gates those states.
   The budget is a regression gate at 11 % of the gas cap, not a limit (CYCLES.md, "Plan 12: the `Liquidate`
-  budget and the states it gates"). The full workspace test and the live end-to-end run have not been run
-  for Plan 12.
+  budget and the states it gates"). The full workspace test and the live end-to-end run passed for Plan 12
+  on 2026-12-06.
 
 ## What Plan 6 proves
 

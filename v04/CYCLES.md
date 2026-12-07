@@ -642,8 +642,8 @@ cost is not isolated; what is established is that the refill uses a native divis
 
 ### Not measured
 
-The e2e (`scripts/e2e.sh all`, with its new `delay ok:` line) is the owner's and has not been run for
-this section; no live figure is given.
+The e2e (`scripts/e2e.sh all`, with its new `delay ok:` line) was not run for this section; the live
+figures are in the next section.
 
 ## Plan 12: the `Liquidate` budget and the states it gates (2026-12-04)
 
@@ -720,5 +720,7 @@ Ring fill: a partial bid costs 488,099 cycles with 1 sample and 507,582 with 8, 
 
 - `cycles.rs` (the slice and system rows under the legacy preset) was not re-run for this section; its
   rows have no `Liquidate` budget. The queued `SetCollateral` row is still not measured on its own.
-- The full workspace test and the e2e (`scripts/e2e.sh all`) have not been run for Plan 12; no live
-  figure is given.
+- The full workspace test and the e2e (`scripts/e2e.sh all`) passed for Plan 12 on 2026-12-06. In that
+  live run, on a standalone sequencer, the two chunked `Liquidate` transactions of the tier2 stage used
+  999,949 and 1,000,115 cycles. The three states with a booked shortfall or a queued change were not
+  measured live.

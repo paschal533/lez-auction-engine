@@ -71,7 +71,7 @@ line with links, then its deliverables.
 
 - **Real custody and payouts.** Seized collateral moves through the token program into a per-auction vault; the
   keeper reward and every fill are real token transfers. A 0.4 liquidation under the Tier 2 preset
-  with a full TWAP ring is under 10 % of the 10,000,000-cycle gas cap on `main` (after Plan 12, built on a branch,
+  with a full TWAP ring is under 10 % of the 10,000,000-cycle gas cap on `main` (after Plan 12, merged on 2026-12-06,
   the costliest rows are 1,004,761 to 1,047,670 cycles, at most 10.48 %; the `Liquidate` regression budget is 1,100,000, a gate and not a limit)
   ([`v04/CYCLES.md`](https://github.com/paschal533/lez-auction-engine/blob/main/v04/CYCLES.md); breakdown in
   [`pricing-model.md`](https://github.com/paschal533/lez-auction-engine/blob/main/docs/architecture/pricing-model.md) §4).
@@ -286,17 +286,17 @@ Payout: $3,000
 Duration: 1 week
 **Built before the grant:** `settle_debt`, the debt and surplus auctions, the burn and `check_solvency` with the
 host freeze on both engines, and in the 0.4 e2e `system` stage.
-**Built on a branch, not yet merged (Plan 12, 2026-12-03):** a per-collateral-type deficit ledger and a token-bucket
+**Built and merged (Plan 12, PR #16, 2026-12-06):** a per-collateral-type deficit ledger and a token-bucket
 cap on debt-auction minting (E7, ADR-080), and delayed loosening of admin parameters, with instant tightening
 (E8, ADR-081). The ledger has no separate minimum write-off: dust shortfalls cannot start recovery already, so a
 third knob would change nothing observable. `Liquidate` at a price of 2,000,000 measures 1,004,761 cycles, and up
 to 1,047,670 with a booked shortfall or a queued change; its regression budget was raised from 1,000,000 to
 1,100,000 on 2026-12-04 (a gate at 11 % of the gas cap, not a limit). The full workspace test and the live
-end-to-end run for Plan 12 are still owed.
+end-to-end run for Plan 12 passed on 2026-12-06.
 Deliverables: a per-type deficit ledger and a rolling-window mint cap on debt auctions (a separate minimum write-off
 amount was dropped, because dust shortfalls cannot start recovery already, see ADR-080); safety-loosening parameter
 changes wait a delay, tightening is instant; a test of the buffer accumulating surplus while no protocol token is
-configured (F5). The first two are built as above, on the branch; the third remains.
+configured (F5). The first two are built as above; the third remains.
 
 Milestone 4 — Private accounts and liquidator bot
 Payout: $6,000
@@ -414,3 +414,10 @@ figure above that changed.
   (4) The `Liquidate` regression budget is 1,100,000 (11 % of the gas cap; a gate, not a limit) and also covers
   a booked shortfall and a queued change: 1,009,255, 1,019,576 and 1,047,670 cycles. Test counts on the branch:
   2262 (0.4 engine 643). Still not run for Plan 12: the full workspace test and the live end-to-end run.
+- 2026-12-06: Plan 12 merged to `main` (PR #16, `e6afa92`). The per-type deficit ledger, the mint bucket and
+  delayed loosening are now visible on `main`. Before the merge the full workspace test passed (66 suites, 653
+  tests) and so did the live end-to-end run on a standalone LEZ v0.4.1 sequencer: a queued lowering of the pause
+  level was refused before it was due (6080) and applied 16 blocks after it was queued, and the two chunked
+  `Liquidate` transactions used 999,949 and 1,000,115 cycles, inside the 1,100,000 budget. Hosted runs on the
+  merge are green: `v04` 47661170952, `v04-e2e` 47661170950. Test counts unchanged (2262, 0.4 engine 643). No
+  status moved in `REQUIREMENTS.md`. Still open: private bids cannot yet satisfy the time-claim rule (ADR-083).

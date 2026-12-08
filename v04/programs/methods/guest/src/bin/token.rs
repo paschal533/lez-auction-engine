@@ -68,6 +68,9 @@ fn credit(input: &ReceiveInput, to: AccountId, definition: AccountId, amount: u1
 /// [`credit`] sent to the named `holding` instead of the derived one. It carries exactly the seed
 /// of `(to, definition)`, so `receive_credit` admits it only at `to`'s public holding or at a
 /// private holding bound to that seed.
+///
+/// It must never attach a grant: `receive_credit` admits any authorised receiver, which is safe
+/// only because the one authorisation a credit carries is this seed's (ADR-086).
 fn credit_at(holding: Actor, to: AccountId, definition: AccountId, amount: u128) -> SyncMessage {
     let msg = TokenMsg::Credit {
         owner: to,
@@ -254,17 +257,24 @@ fn debit(input: &ReceiveInput, definition: AccountId, action: DebitAction) -> Re
             Actor::new(definition, token(input)),
             &TokenMsg::SupplyDown { amount },
         ),
-        DebitAction::TransferTo { to, holding, .. } => state.send(credit_at(
-            Actor::new(holding, token(input)),
-            to,
-            definition,
-            amount,
-        )),
+        DebitAction::TransferTo { to, holding, .. } => {
+            // The proxy refuses `to` equal to its own account, but a holding may record an alias
+            // of it (`P.blinded(k)`) the proxy cannot recognise; `owner` is the recorded one.
+            assert_ne!(to, owner, "token: SelfTransfer");
+            state.send(credit_at(
+                Actor::new(holding, token(input)),
+                to,
+                definition,
+                amount,
+            ))
+        }
     }
 }
 
-/// At the holding the credit names, or at a receiver the delivery authorises (checked first, so a
-/// credit aimed anywhere else reports `WrongHolding`), from the token program.
+/// At the holding the credit names, or at a receiver the delivery authorises, from the token
+/// program. The receiver is checked first: a credit at any other receiver reports `WrongHolding`
+/// whoever sent it, and one at an authorised receiver from outside the token program (a root
+/// message whose signer authorises its receiver, say) reports `ForeignCredit`.
 ///
 /// The authorised receiver is what admits a private holding, whose address cannot be re-derived
 /// here. Only the token program gets past `ForeignCredit`, and it sends `Credit` only from

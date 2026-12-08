@@ -5,319 +5,34 @@
 //! Run with `RISC0_DEV_MODE=1`: the privacy circuit and the guests execute and settlement really
 //! runs, but every proof is a dev-mode receipt.
 //!
-//! Shape (`docs/spikes/S11.md`): a holder's key set gives a regular private account `P`, the
-//! owner, which authorises a debit inside the proof, and the token program's private PDA `H` bound
-//! to `holding_seed(owner, definition)`, the holding. A shield is signed by a public payer; a
-//! deshield is rooted at `(P, T)` and has no public signer.
+//! Shape (`docs/spikes/S11.md`): a holder's key set gives a regular private account `P`, the owner,
+//! which authorises a debit inside the proof, and the token program's private PDA `H` bound to
+//! `holding_seed(owner, definition)`, the holding. A shield is signed by a public payer; a deshield
+//! is rooted at `(P, T)` and has no public signer.
 
-use std::collections::BTreeSet;
+use harness::private_tokens::{
+    PrivateTokens, SUPPLY, holding_post, owner_post, private_keys, spender, text,
+};
+use lee::{Account, Actor, SenderPresentation, test_utils::TestPrivateKeys};
+use token_core::holding_seed;
 
-use harness::{
-    Chain, Key,
-    private::{decrypt_all, pda_witness, proving_input, regular_witness, root},
-};
-use lee::{
-    Account, AccountId, Actor, Authority, PrivacyPreservingTransaction, ProvingInput,
-    PublicExecutionContext, SenderPresentation, Simulation,
-    error::LeeError,
-    execute_and_prove_with_stats,
-    test_utils::{TestPrivateKeys, no_seal},
-};
-use lee_core::{
-    AuthorizationSecretKey, MembershipProof, PrivacyPreservingCircuitOutput, PrivateAccountKind,
-};
-use token_core::{Definition, Holding, TokenMsg, holding_actor, holding_seed, private_holding};
-
-const SUPPLY: u128 = 1_000;
 /// What public A shields first, and what a second shield adds.
 const SHIELDED: u128 = 400;
 const TOP_UP: u128 = 100;
 /// What a deshield moves.
 const DESHIELDED: u128 = 150;
+/// What a deshield from a reshielded holding moves.
+const RESPENT: u128 = 100;
 const DAY_MS: u64 = 86_400_000;
 
-/// How a deshield presents the private holding to the public side.
-const HOLDING_SENDER: [u8; 32] = [0xB1; 32];
 /// The reshield's owner and holding aliases.
 const OWNER_ALIAS: [u8; 32] = [0x0A; 32];
 const HOLDING_ALIAS: [u8; 32] = [0x0B; 32];
 
-fn private_keys(tag: u8) -> TestPrivateKeys {
-    TestPrivateKeys {
-        ask: AuthorizationSecretKey([tag; 32]),
-        d: [tag.wrapping_add(1); 32],
-        z: [tag.wrapping_add(2); 32],
-    }
-}
-
-struct Proven {
-    output: PrivacyPreservingCircuitOutput,
-    tx: PrivacyPreservingTransaction,
-}
-
-/// Executes and proves `input` (dev mode), then wraps it as a transaction signed by `signers`.
-fn prove(
-    chain: &Chain,
-    input: ProvingInput,
-    simulation: &Simulation,
-    present: impl FnMut(Actor) -> SenderPresentation,
-    signers: &[&Key],
-) -> Result<Proven, LeeError> {
-    let (output, proof, _) = execute_and_prove_with_stats(
-        input,
-        simulation,
-        chain.catalog(),
-        present,
-        |_, _| false,
-        no_seal,
-    )?;
-    let tx = chain.private_tx(output.clone(), proof, signers, &[])?;
-    Ok(Proven { output, tx })
-}
-
-/// The decrypted post-state of `keys`' private holding in `output`, and its `Holding`.
-fn holding_post(
-    output: &PrivacyPreservingCircuitOutput,
-    token: AccountId,
-    keys: &TestPrivateKeys,
-) -> (Account, Holding) {
-    let account = decrypt_all(output, keys)
-        .into_iter()
-        .find_map(|(kind, account, _)| {
-            matches!(kind, PrivateAccountKind::Pda { .. }).then_some(account)
-        })
-        .expect("the proof carries the holding's note");
-    let state = account
-        .data
-        .actor_states
-        .get(&token)
-        .expect("the holding has a token state");
-    let holding = Holding::decode(state.as_ref()).expect("a holding");
-    (account, holding)
-}
-
-/// The decrypted post-state of `keys`' regular private account in `output`.
-fn owner_post(output: &PrivacyPreservingCircuitOutput, keys: &TestPrivateKeys) -> Account {
-    decrypt_all(output, keys)
-        .into_iter()
-        .find_map(|(kind, account, _)| (kind == PrivateAccountKind::Regular).then_some(account))
-        .expect("the proof carries the owner's note")
-}
-
-/// The text of a refusal, display and debug, for matching a guest's panic.
-fn text(err: &LeeError) -> String {
-    format!("{err} {err:?}")
-}
-
-struct World {
-    chain: Chain,
-    token: AccountId,
-    definition: AccountId,
-    a_key: Key,
-    a: AccountId,
-}
-
-impl World {
-    /// The token program and a definition issuing `SUPPLY` to public A.
-    fn new() -> Self {
-        let mut chain = Chain::new(&[("token", methods::TOKEN_ELF)]);
-        let token = chain.program("token");
-        let (a_key, a) = chain.key("a");
-        let (d_key, definition) = chain.key("definition");
-        chain.fund(a, 1);
-        let msg = TokenMsg::NewDefinition {
-            minter: None,
-            initial_to: Some(a),
-            initial_supply: SUPPLY,
-        };
-        let def_actor = Actor::new(definition, token);
-        chain
-            .send(
-                def_actor,
-                &[def_actor, holding_actor(token, a, definition)],
-                &[&d_key],
-                &msg,
-            )
-            .expect("the definition is created");
-        Self {
-            chain,
-            token,
-            definition,
-            a_key,
-            a,
-        }
-    }
-
-    /// `owner`'s public holding.
-    fn holding(&self, owner: AccountId) -> Actor {
-        holding_actor(self.token, owner, self.definition)
-    }
-
-    /// The balance of `owner`'s public holding, `None` while it has no state.
-    fn balance(&self, owner: AccountId) -> Option<u128> {
-        self.chain
-            .state::<Holding>(self.holding(owner))
-            .map(|holding| holding.balance)
-    }
-
-    fn supply(&self) -> u128 {
-        self.chain
-            .state::<Definition>(Actor::new(self.definition, self.token))
-            .expect("the definition exists")
-            .supply
-    }
-
-    /// The private holding of `keys` whose recorded owner is `owner`.
-    fn private_holding(&self, owner: AccountId, keys: &TestPrivateKeys) -> AccountId {
-        private_holding(self.token, owner, self.definition, &keys.npk(), &keys.vpk())
-    }
-
-    /// `account` at `account_id` with its membership proof, for a witness's pre-state.
-    fn pre(
-        &self,
-        account_id: AccountId,
-        account: Option<&Account>,
-    ) -> Option<(Account, MembershipProof)> {
-        account.map(|account| {
-            let proof = self
-                .chain
-                .membership(account_id, account)
-                .expect("the account's commitment is in state");
-            (account.clone(), proof)
-        })
-    }
-
-    /// A public `Transfer` of `amount` from A to `to`.
-    fn transfer(&mut self, to: AccountId, amount: u128) {
-        let a_actor = Actor::new(self.a, self.token);
-        let msg = TokenMsg::Transfer {
-            definition: self.definition,
-            to,
-            amount,
-        };
-        let actors = [a_actor, self.holding(self.a), self.holding(to)];
-        let a_key = self.a_key.clone();
-        self.chain
-            .send(a_actor, &actors, &[&a_key], &msg)
-            .expect("the public transfer applies");
-    }
-
-    /// Public `payer` moves `amount` from its public holding into the private holding of `keys`
-    /// recorded to `owner`, naming it `named` (the holding itself, or an alias one of `openings`
-    /// opens). `h_account` is the holding's current state, `None` if it has none. Proves and
-    /// settles; returns the proof.
-    #[expect(
-        clippy::too_many_arguments,
-        reason = "the shield's target, named at each call"
-    )]
-    fn shield(
-        &mut self,
-        payer: &Key,
-        keys: &TestPrivateKeys,
-        owner: AccountId,
-        named: AccountId,
-        openings: &[[u8; 32]],
-        h_account: Option<&Account>,
-        amount: u128,
-    ) -> Proven {
-        let h = self.private_holding(owner, keys);
-        let mut witness = pda_witness(
-            keys,
-            (self.token, holding_seed(owner, self.definition)),
-            self.pre(h, h_account),
-        );
-        witness.address_openings = openings.iter().copied().collect();
-        let payer_actor = Actor::new(payer.account(), self.token);
-        let payer_holding = self.holding(payer.account());
-        let msg = TokenMsg::TransferHeld {
-            definition: self.definition,
-            from_holding: payer_holding.account_id,
-            to: owner,
-            to_holding: named,
-            amount,
-        };
-        let input = ProvingInput {
-            public_context: PublicExecutionContext::new(
-                [
-                    (payer_actor, Authority::Signer),
-                    (payer_holding, Authority::None),
-                ],
-                [payer.account()],
-            ),
-            private_witnesses: vec![witness],
-            ..proving_input(root(payer_actor, &msg))
-        };
-        let simulation = Simulation {
-            public_actor_states: self.chain.actor_states(&[payer_actor, payer_holding]),
-            admitted_accounts: None,
-        };
-        let proven = prove(
-            &self.chain,
-            input,
-            &simulation,
-            |_| SenderPresentation::Canonical,
-            &[payer],
-        )
-        .expect("the shield proves");
-        self.chain
-            .apply_private(&proven.tx)
-            .expect("the shield settles");
-        proven
-    }
-
-    /// Proves, without settling, a deshield of `amount` from the private holding of `keys`
-    /// recorded to their own regular account `P` (holding state `h_account`) to `to`'s public
-    /// holding. `p_account` is `P`'s current state, `None` if it has none. Nobody signs.
-    fn prove_deshield(
-        &self,
-        keys: &TestPrivateKeys,
-        h_account: &Account,
-        p_account: Option<&Account>,
-        to: AccountId,
-        amount: u128,
-    ) -> Result<Proven, LeeError> {
-        let p = keys.account_id();
-        let h = self.private_holding(p, keys);
-        let to_holding = self.holding(to);
-        let msg = TokenMsg::TransferHeld {
-            definition: self.definition,
-            from_holding: h,
-            to,
-            to_holding: to_holding.account_id,
-            amount,
-        };
-        let input = ProvingInput {
-            public_context: PublicExecutionContext::new([(to_holding, Authority::None)], []),
-            private_witnesses: vec![
-                regular_witness(keys, [self.token], self.pre(p, p_account)),
-                pda_witness(
-                    keys,
-                    (self.token, holding_seed(p, self.definition)),
-                    self.pre(h, Some(h_account)),
-                ),
-            ],
-            ..proving_input(root(Actor::new(p, self.token), &msg))
-        };
-        // The recipient holding is admitted by its seed alone.
-        let simulation = Simulation {
-            public_actor_states: self.chain.actor_states(&[to_holding]),
-            admitted_accounts: Some(BTreeSet::new()),
-        };
-        let present = move |actor: Actor| {
-            if actor.account_id == h {
-                SenderPresentation::Blinded(HOLDING_SENDER)
-            } else {
-                SenderPresentation::Canonical
-            }
-        };
-        prove(&self.chain, input, &simulation, present, &[])
-    }
-}
-
 /// A world where public A has shielded `SHIELDED` into the private holding of `keys` recorded to
 /// their regular account. Returns the holding's state.
-fn shielded_world(keys: &TestPrivateKeys) -> (World, Account) {
-    let mut w = World::new();
+fn shielded_world(keys: &TestPrivateKeys) -> (PrivateTokens, Account) {
+    let mut w = PrivateTokens::deploy();
     let p = keys.account_id();
     let h = w.private_holding(p, keys);
     let a_key = w.a_key.clone();
@@ -331,10 +46,11 @@ fn shielded_world(keys: &TestPrivateKeys) -> (World, Account) {
 fn shield_moves_a_public_balance_to_a_private_holding() {
     let keys = private_keys(11);
     let p = keys.account_id();
-    let mut w = World::new();
+    let mut w = PrivateTokens::deploy();
     let h = w.private_holding(p, &keys);
     // The helper names the address the circuit gives the holding's witness.
-    let witness = pda_witness(&keys, (w.token, holding_seed(p, w.definition)), None);
+    let witness =
+        harness::private::pda_witness(&keys, (w.token, holding_seed(p, w.definition)), None);
     assert_eq!(witness.account_id(), h);
 
     let a_key = w.a_key.clone();
@@ -439,6 +155,57 @@ fn reshield_from_a_public_account_to_a_private_holding() {
     assert_eq!(w.supply(), SUPPLY);
 }
 
+/// A holding recorded to an owner alias `P.blinded(k)`, the reshield's target, is spent by its
+/// owner: the deshield is rooted at `(P, T)` and presents it to the holding as `Blinded(k)`, so the
+/// holding sees its recorded owner.
+#[test]
+fn a_reshielded_alias_holding_can_be_spent() {
+    let keys = private_keys(19);
+    let p = keys.account_id();
+    let (mut w, h_account) = shielded_world(&keys);
+    let (f_key, f) = w.chain.key("one-time");
+    let deshield = w
+        .prove_deshield(&keys, &h_account, None, f, DESHIELDED)
+        .expect("the deshield proves");
+    w.chain
+        .apply_private(&deshield.tx)
+        .expect("the deshield settles");
+    let p_account = owner_post(&deshield.output, &keys);
+
+    let owner = p.blinded(&OWNER_ALIAS);
+    let h_alias = w.private_holding(owner, &keys);
+    let reshield = w.shield(
+        &f_key,
+        &keys,
+        owner,
+        h_alias.blinded(&HOLDING_ALIAS),
+        &[HOLDING_ALIAS],
+        None,
+        DESHIELDED,
+    );
+    let (alias_account, _) = holding_post(&reshield.output, w.token, &keys);
+
+    let (_, g) = w.chain.key("payee");
+    let call = w.deshield_call(&keys, owner, &alias_account, Some(&p_account), g, RESPENT);
+    let present = spender(
+        Actor::new(p, w.token),
+        SenderPresentation::Blinded(OWNER_ALIAS),
+        h_alias,
+    );
+    let spend = w
+        .settle(call, present)
+        .expect("the alias holding's owner spends it");
+    let (_, holding) = holding_post(&spend.output, w.token, &keys);
+    assert_eq!(
+        (holding.owner, holding.balance),
+        (owner, DESHIELDED - RESPENT)
+    );
+    assert_eq!(w.balance(g), Some(RESPENT));
+    assert_eq!(w.balance(f), Some(0));
+    assert_eq!(w.balance(w.a), Some(SUPPLY - SHIELDED));
+    assert_eq!(w.supply(), SUPPLY);
+}
+
 #[test]
 fn a_replayed_deshield_is_refused() {
     let keys = private_keys(15);
@@ -450,6 +217,8 @@ fn a_replayed_deshield_is_refused() {
     w.chain
         .apply_private(&deshield.tx)
         .expect("the deshield settles");
+    let (settled, holding) = holding_post(&deshield.output, w.token, &keys);
+    assert_eq!(holding.balance, SHIELDED - DESHIELDED);
 
     let replay = w
         .chain
@@ -457,6 +226,10 @@ fn a_replayed_deshield_is_refused() {
         .expect_err("a replay is refused");
     assert!(text(&replay).contains("already seen"), "{replay:?}");
     assert_eq!(w.balance(fresh), Some(DESHIELDED));
+    // The private balance is still the one the first deshield left: its holding state is the
+    // live one.
+    let h = w.private_holding(keys.account_id(), &keys);
+    assert!(w.chain.membership(h, &settled).is_some());
     assert_eq!(w.balance(w.a), Some(SUPPLY - SHIELDED));
     assert_eq!(w.supply(), SUPPLY);
 }
@@ -545,11 +318,14 @@ fn an_old_proof_settles_after_time_and_state_move() {
         .expect("the deshield proves");
     let proved_at = w.chain.block();
 
-    w.transfer(b, 10);
-    w.transfer(b, 5);
-    w.chain.set_now_ms(2 * DAY_MS);
-    w.transfer(recipient, EARLIER);
     let a_key = w.a_key.clone();
+    for (to, amount) in [(b, 10), (b, 5)] {
+        w.transfer(&a_key, to, amount)
+            .expect("the public transfer applies");
+    }
+    w.chain.set_now_ms(2 * DAY_MS);
+    w.transfer(&a_key, recipient, EARLIER)
+        .expect("the public transfer applies");
     for (tag, amount) in [(61, 20), (62, 30)] {
         let other = private_keys(tag);
         let owner = other.account_id();

@@ -2429,6 +2429,7 @@ dependencies = [
  "mock_host_core",
  "oracle_core",
  "programs",
+ "proptest",
  "risk_core",
  "sha2 0.10.9",
  "token_core",

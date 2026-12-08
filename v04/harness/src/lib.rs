@@ -32,6 +32,7 @@ pub mod levels;
 pub mod levels_fixtures;
 pub mod pending;
 pub mod private;
+pub mod private_tokens;
 pub mod system;
 pub mod tier2;
 pub mod token_probe;

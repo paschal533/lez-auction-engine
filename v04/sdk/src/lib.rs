@@ -28,7 +28,7 @@ pub use live::{Sent, Snapshot, confirm, max_fee, send, send_signed, simulate};
 pub use pending::{mint_bucket_room, plan_apply_pending, plan_cancel_pending};
 pub use risk_core::EngineExtArgs;
 pub use risk_core::args::RiskArgs;
-pub use risk_core::presets::{PRIVATE_BID_PROVE_MS, stairstep, stairstep_private};
+pub use risk_core::presets::{stairstep, stairstep_private};
 pub use simulate::{MAX_GAS_EXEC, StateSource, fit_gas, simulate_with};
 pub use system::{
     SetEngineParamsArgs, TakeArgs, buffer_evidence, plan_check_solvency, plan_close_debt,

@@ -124,18 +124,16 @@ impl Marks {
     }
 }
 
-/// The clock granularity the SDK recommends for `slack_ms` (ruling R13-2): half the slack,
-/// floored at 1 ms. It lies in the engine's `1..=slack_ms + 1`.
+/// The clock granularity the SDK recommends for any `slack_ms`: 1 ms. It lies in the engine's
+/// `1..=slack_ms + 1` for every slack.
 ///
 /// A claim `c` is accepted while the engine's reading `r` satisfies `r - c <= slack_ms - g + 1`
-/// (ADR-083): at this granularity at most one rounding boundary may be crossed (in the
-/// worst case an inclusion lag of `g + 1` ms is refused), where `g = 1` would tolerate the full
-/// slack. The coarse step trades a public transaction's lag tolerance for how long a private
-/// transaction that reads the clock stays valid.
+/// (ADR-083). No private transaction reads the clock (a private bid is a deshield, an ordinary
+/// public bid and a reshield, ADR-087), so nothing needs a coarse step to stay valid while it is
+/// proved; a fine step (`g = 1`) tolerates the whole slack.
 #[must_use]
-pub const fn recommended_clock_granularity(slack_ms: u64) -> u64 {
-    let half = slack_ms / 2;
-    if half == 0 { 1 } else { half }
+pub const fn recommended_clock_granularity(_slack_ms: u64) -> u64 {
+    1
 }
 
 /// The time claim for the clock reading `reading_ms`: the reading rounded down to

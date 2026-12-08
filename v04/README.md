@@ -191,7 +191,7 @@ stays under 3 % of the cap.
   position is liquidated in room-fitted chunks under increasing nonces; `LiquidatePosition` carries `max_debt`
   and `min_remainder` (`max_debt = u128::MAX` is v2). The mock host's price convention is corrected to
   collateral per coin, and the harness's host ratio is now 200 % (`MIN_CR_RAY = 2 * RAY`).
-- **A stairstep schedule preset for private bidding** (ADR-079): `risk_core::presets::stairstep_private()`.
+- **A stairstep schedule preset** (ADR-079): `risk_core::presets::stairstep_private()`, a price that holds still between a deshield and the bid.
 - **Migration.** Local 0.4 state does not decode after Plan 11: `RiskArgs` and the messages and states listed
   in `docs/v04-port-design.md` §3 gained appended fields. In particular an observation in flight
   (`PendingObserve`) from before the change does not decode. Recreate local state; tags are unchanged.

@@ -13,16 +13,12 @@ use auction_core::{
 use crate::args::RiskArgs;
 use crate::engine_ext::EngineExtArgs;
 
-/// Proving time of a non-final bid's three executions, ms (`docs/design-log.md:811`; re-measured
-/// in M4).
-pub const PRIVATE_BID_PROVE_MS: u64 = 938_200;
-
 /// The most levels a stairstep has: `2 * levels - 1` points must fit the schedule's eight.
 const MAX_LEVELS: u8 = 4;
 
 /// `levels` flat steps of `step_ms`, joined by 1 ms risers; point `k` is
-/// `start_bps + k * rise_bps` (ADR-079). A bid priced inside a step keeps its quote while it is
-/// proved; the quote only moves at a riser.
+/// `start_bps + k * rise_bps` (ADR-079). A bid priced inside a step keeps its quote; the quote
+/// only moves at a riser.
 ///
 /// # Errors
 /// `levels == 0` is [`ConfigError::EmptySchedule`], `levels > 4` is
@@ -69,8 +65,9 @@ pub fn stairstep(
     Schedule::new(&points)
 }
 
-/// The private-bidding schedule: 2 % rising 2.5 points every 30 min over four steps, so a step
-/// outlasts a non-final bid's proving time plus the clock slack (ADR-079).
+/// A price that holds still between a deshield and the bid: 2 % rising 2.5 points every 30 min
+/// over four steps (ADR-079). The quote only moves at a riser, so the steps of a private bid
+/// (ADR-087) see one price unless a riser falls between them.
 #[must_use]
 pub fn stairstep_private() -> Schedule {
     stairstep(200, 250, 4, 1_800_000).expect("the private stairstep is a valid schedule")

@@ -92,21 +92,18 @@ at most that debt, each shrunk to the room the debt caps still have (`chunk_limi
 liquidated again under the next nonce. Each chunk is capped by its own reported amounts, which have
 the position's ratio up to rounding.
 
-**Stairstep for private bidding (ADR-079).** A bidder that proves its bid privately needs the
-quote to stay put while it proves. The recommended schedule for such deployments is
-`stairstep_private()` = `stairstep(200, 250, 4, 1_800_000)`: a 200 bps start, a 250 bps rise, 4
-levels, 1_800_000 ms steps and 1 ms risers (2 % to 9.5 %). A step must exceed 1.5 times the
-measured proving time of a non-final bid, `PRIVATE_BID_PROVE_MS` = 938_200, plus the clock slack:
-1_800_000 > 938_200 · 3/2 + 300_000 = 1_707_300. The price of the stairs is lumpy discounts: sales
-cluster just after each riser. With the health cap on, its upper steps are flattened for a barely
-unsafe owner. Tests: `stairstep_is_a_valid_schedule`, `stairstep_quote_constant_within_a_step`
-(`v04/risk_core/src/presets.rs`), `stairstep_step_exceeds_measured_private_proving_time`,
-`stairstep_auction_quote_survives_a_proving_window` (`v04/harness/tests/stairstep.rs`).
-On LEZ v0.4.1 the step is not the only condition (ADR-083): a private transaction that reads the clock
-stays valid only while the clock's rounded reading is unchanged, so `clock_granularity_ms` must also be at
-least the proving time. The engine bounds it by `slack_ms + 1` and `slack_ms` by 300_000, below the
-measured 938_200, so at the measured proving time no admissible granularity covers a private bid's proof.
-This is open (owner decision D13-1 in ADR-083).
+**Stairstep schedule (ADR-079).** A price that holds still between a deshield and the bid. A private
+bid is three transactions (a deshield to a one-time public account, an ordinary public bid, a reshield;
+ADR-087), so a bidder who waits between the steps sees one quote unless a riser falls between them. The
+preset is `stairstep_private()` = `stairstep(200, 250, 4, 1_800_000)`: a 200 bps start, a 250 bps rise, 4
+levels, 1_800_000 ms steps and 1 ms risers (2 % to 9.5 %). It is not tied to a proving time: no proof reads
+the clock, so the step length is a choice about how long a price stays, not a bound. The price of the stairs
+is lumpy discounts: sales cluster just after each riser. With the health cap on, its upper steps are
+flattened for a barely unsafe owner. Tests: `stairstep_is_a_valid_schedule`,
+`stairstep_quote_constant_within_a_step` (`v04/risk_core/src/presets.rs`),
+`stairstep_quote_holds_within_a_step` (`v04/harness/tests/stairstep.rs`).
+Deployments whose bidders bid privately keep a fine clock granularity (`recommended_clock_granularity`
+returns 1): D13-1 is decided in ADR-083 and ADR-087.
 
 **Why there is no `redo`, `cusp` or `tail`.** Maker's Clipper sets a starting price
 `top = feed x buf` at `kick` and lets it decay along an Abacus curve. The decay knows nothing

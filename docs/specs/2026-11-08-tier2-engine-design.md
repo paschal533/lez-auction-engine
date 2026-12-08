@@ -788,23 +788,23 @@ stairstep(start_bps, rise_bps, levels <= 4, step_ms) =
   with s_k = start_bps + k * rise_bps, at most 7 points (MAX_POINTS = 8)
 ```
 
-Within a step the discount, and so a bid's quote at a fixed `M`, is constant: a private bidder
-whose proof takes longer than a ramp would move the quote gets the same discount wherever its
-`now_ms` lands in the step. Measured proxy for private proving: a non-final bid's three executions
-proved in 938.2 s (po2 19, `docs/design-log.md:811`); the private path (ADR-034) proves the same
-executions. Preset `stairstep_private()` = `stairstep(200, 250, 4, 1_800_000)` (2 % → 9.5 %, 30-min
+Within a step the discount, and so a bid's quote at a fixed `M`, is constant: a bidder gets the
+same discount wherever its `now_ms` lands in the step. (Amended 2026-12-07, ADR-087: the step was
+first sized against a proving time, 938.2 s for a non-final bid's three executions, po2 19,
+`docs/design-log.md:811`, measured on the v0.2.4 engine as a stand-in. A private bid is now three
+transactions and no proof reads the clock, so the preset is a price that holds still between a
+deshield and the bid, not tied to a proving time.) Preset `stairstep_private()` = `stairstep(200, 250, 4, 1_800_000)` (2 % → 9.5 %, 30-min
 steps). The preset lives in `risk_core::presets` and the SDK; nothing on chain changes.
 
 Tests: `stairstep_is_a_valid_schedule`, `stairstep_quote_constant_within_a_step`,
-`stairstep_step_exceeds_measured_private_proving_time` (asserts
-`step_ms > 1.5 * PRIVATE_BID_PROVE_MS + MAX_SLACK_MS` = 1,407,300 + 300,000; the constant cites
-design-log:811 and is re-measured in M4); harness `stairstep_auction_quote_survives_a_proving_window`.
-Documented in `pricing-model.md` as the recommended schedule for privacy-heavy deployments.
+harness `stairstep_quote_holds_within_a_step` (the earlier inequality test against a proving time
+and its constant are removed). Documented in `pricing-model.md` as a schedule option for
+deployments whose bidders bid privately.
 Cycles: none.
 
 **As built (Plan 11, ADR-079).**
 
-- **Where.** `risk_core::presets::{stairstep, stairstep_private, PRIVATE_BID_PROVE_MS}`,
+- **Where.** `risk_core::presets::{stairstep, stairstep_private}`,
   re-exported by the SDK. Nothing on chain changes. `stairstep` refuses `levels = 0`
   (`EmptySchedule`), more than 4 levels (`TooManyPoints`), a discount past `u16`
   (`DiscountAboveMax`) and a step too short for its riser or a time past `u64`
@@ -813,12 +813,11 @@ Cycles: none.
   rise, 4 levels, 1_800_000 ms steps, 1 ms risers; points `(0, 200)`, `(1_799_999, 200)`,
   `(1_800_000, 450)`, `(3_599_999, 450)`, `(3_600_000, 700)`, `(5_399_999, 700)`,
   `(5_400_000, 950)`.
-- **The margin.** `PRIVATE_BID_PROVE_MS` = 938_200 (design-log:811). `938_200 · 3 / 2 + 300_000 =
-  1_707_300 < 1_800_000`, a margin of 92_700 ms; the assertion is
-  `stairstep_step_exceeds_measured_private_proving_time`, in `v04/harness/tests/stairstep.rs`
-  (not in `risk_core`) because `MAX_SLACK_MS` is in `engine_core`. The constant is re-measured in M4.
+- **The step length.** As built, it was tested against `PRIVATE_BID_PROVE_MS` = 938_200
+  (design-log:811; `938_200 · 3 / 2 + 300_000 = 1_707_300 < 1_800_000`). Removed 2026-12-07
+  (ADR-087): the constant and that test are gone, and the step is not tied to a proving time.
 - **The health cap interacts.** With the recommended floor (500 bps) a barely unsafe owner's
-  stairstep is flattened to 200, 450, 500, 500 (ADR-077); `stairstep_auction_quote_survives_a_proving_window`
+  stairstep is flattened to 200, 450, 500, 500 (ADR-077); `stairstep_quote_holds_within_a_step`
   runs with the cap on but not binding (cap 950), so its assertions use the 200 and 450 steps only.
 - **Tests.** `stairstep_is_a_valid_schedule`, `stairstep_quote_constant_within_a_step`,
   `the_riser_has_no_interior_millisecond`, `stairstep_refuses_bad_shapes` (`risk_core`); the two

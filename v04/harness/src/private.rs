@@ -7,7 +7,8 @@
 //! receipt: nothing here makes or verifies a real proof.
 //!
 //! The harness also charges a declared public fee the way the sequencer's first two settlement
-//! phases do ([`Chain::send_charged`]); see `docs/spikes/S11.md` for what that leaves out.
+//! phases do ([`Chain::send_charged`]), and a privacy-preserving transaction's declared fee by the
+//! first ([`Chain::apply_private_charged`]); see `docs/spikes/S11.md` for what that leaves out.
 
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 
@@ -300,24 +301,8 @@ impl Chain {
         let witness = public_transaction::WitnessSet::sign(&message, &self.zone(), &signing);
         let tx = PublicTransaction::new(message, witness);
 
-        let payer = Actor::native_balance(fee.payer);
-        let inbox = Actor::native_balance(fee_inbox());
-        let transfer = borsh::to_vec(&native_token::Message::Transfer {
-            to: inbox.account_id,
-            amount: reserve,
-        })
-        .expect("a native transfer encodes");
-        let reserved = ValidatedStateDiff::from_fee_settlement_invocation(
-            payer,
-            &transfer,
-            [(payer, Authority::Signer), (inbox, Authority::None)],
-            &HashSet::from([fee.payer]),
-            &self.state,
-            self.block,
-            self.now_ms,
-        )
-        .and_then(|diff| self.state.apply_state_diff(diff));
-        let charged = reserved.and_then(|_| {
+        let reserved = self.reserve_fee(fee.payer, reserve);
+        let charged = reserved.and_then(|()| {
             let (charge, action) = ValidatedStateDiff::from_public_transaction_metered(
                 &tx,
                 &self.state,
@@ -331,5 +316,66 @@ impl Chain {
         });
         self.block = self.block.checked_add(1).expect("block id overflow");
         charged
+    }
+
+    /// Settles, in the next block, a privacy-preserving transaction whose fee a public signer
+    /// declares (`tx.message().fee`), charged as [`Chain::send_charged`] charges a public one:
+    /// `reserve` moves from the payer's native balance into the [`fee_inbox`] first, then the
+    /// transaction settles as [`Chain::apply_private`] settles it, unmetered. As there, the third
+    /// phase (base fee, tip, refund of the unspent reserve) is not run.
+    ///
+    /// # Errors
+    /// `LeeError::InvalidInput` if the transaction declares no fee or its payer does not sign,
+    /// which applies nothing and leaves the block where it is; the reserve's refusal (the payer
+    /// cannot afford it); or settlement's refusal, after the reserve was taken.
+    ///
+    /// # Panics
+    /// If the reserve message does not encode or the block id overflows.
+    pub fn apply_private_charged(
+        &mut self,
+        tx: &PrivacyPreservingTransaction,
+        reserve: Balance,
+    ) -> Result<(), LeeError> {
+        let message = tx.message();
+        let Some(fee) = message.fee else {
+            return Err(LeeError::InvalidInput(
+                "the transaction declares no fee".to_owned(),
+            ));
+        };
+        if !message.nonces.contains_key(&fee.payer) {
+            return Err(LeeError::InvalidInput(format!(
+                "the fee payer {} does not sign",
+                fee.payer
+            )));
+        }
+        let settled = self.reserve_fee(fee.payer, reserve).and_then(|()| {
+            self.state
+                .transition_from_privacy_preserving_transaction(tx, self.block, self.now_ms)
+        });
+        self.block = self.block.checked_add(1).expect("block id overflow");
+        settled
+    }
+
+    /// The sequencer's first settlement phase: `reserve` from `payer`'s native balance into the
+    /// [`fee_inbox`] by a fee-settlement invocation (no signature, no nonce).
+    fn reserve_fee(&mut self, payer: AccountId, reserve: Balance) -> Result<(), LeeError> {
+        let from = Actor::native_balance(payer);
+        let inbox = Actor::native_balance(fee_inbox());
+        let transfer = borsh::to_vec(&native_token::Message::Transfer {
+            to: inbox.account_id,
+            amount: reserve,
+        })
+        .expect("a native transfer encodes");
+        let diff = ValidatedStateDiff::from_fee_settlement_invocation(
+            from,
+            &transfer,
+            [(from, Authority::Signer), (inbox, Authority::None)],
+            &HashSet::from([payer]),
+            &self.state,
+            self.block,
+            self.now_ms,
+        )?;
+        self.state.apply_state_diff(diff)?;
+        Ok(())
     }
 }

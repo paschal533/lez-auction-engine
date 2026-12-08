@@ -6,7 +6,7 @@
 //! - `ReadState` from an actor: replies `StateReply` with the state, like the token.
 //! - `Transfer` / `Sweep` / `Burn` from an actor: appends the delivery's grants to the state, a
 //!   borsh `Vec<Vec<Actor>>`, one entry per debit.
-//! - Anything else (`NewDefinition`, `MintTo`, ...): keeps the state.
+//! - Anything else (`NewDefinition`, `MintTo`, `TransferHeld`, ...): keeps the state.
 
 use borsh::BorshDeserialize;
 use lee_core::{
@@ -38,7 +38,8 @@ fn handle_message(input: &ReceiveInput) -> Response {
             | TokenMsg::MintTo { .. }
             | TokenMsg::Credit { .. }
             | TokenMsg::SupplyDown { .. }
-            | TokenMsg::Debit { .. },
+            | TokenMsg::Debit { .. }
+            | TokenMsg::TransferHeld { .. },
         )
         | Err(_) => Response::keep_state(),
     }

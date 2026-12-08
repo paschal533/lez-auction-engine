@@ -7,6 +7,8 @@
 //! token's `HOLDING` seed (ADR-062), so the only admission evidence is the buffer holding's `Pda`
 //! for a system op that reads it while it is absent (`StartDebt` here).
 
+use std::collections::BTreeSet;
+
 use auction_engine_params::args::{DEBT_RELIST_DELAY_MS, EngineParamsArgs};
 use engine_core::msg::EngineMsg;
 use harness::Key;
@@ -14,10 +16,19 @@ use harness::{
     World,
     bidding::Bidder,
     cycles::{Row, measured, proxied, table, write_table},
+    private::proving_input,
+    private_tokens::{Call, PrivateTokens, SUPPLY, holding_post, private_keys, spender},
+    signer_marks,
     system::{TAKER, TAKER_GENESIS},
     world::RAY,
 };
-use lee::{AccountId, Actor, PublicAccountEvidence};
+use lee::{
+    AccountId, Actor, PrivacyPreservingTransaction, ProvingInput, PublicAccountEvidence,
+    PublicExecutionContext, SenderPresentation, Simulation, execute_and_prove_with_stats,
+    test_utils::no_seal,
+};
+use lee_core::PrivacyPreservingCircuitOutput;
+use token_core::TokenMsg;
 
 const COLLATERAL: u128 = 500_000;
 const DEBT: u128 = 600_000;
@@ -426,4 +437,169 @@ fn every_system_instruction_fits_the_gas_cap() {
     let markdown = table(&rows);
     println!("{markdown}");
     write_table("cycles-v04-system.md", &markdown);
+}
+
+// ---------------------------------------------------------------------------------------------
+// The token's public `Transfer`, and the privacy circuit's cost of a shield and of a deshield
+// (private holdings of the token, ADR-086). The token program alone is deployed: the rows do not
+// touch the engine.
+// ---------------------------------------------------------------------------------------------
+
+/// What each row moves.
+const TRANSFER_AMOUNT: u128 = 100;
+/// What the shield puts into the private holding, and what the deshield takes out.
+const SHIELDED: u128 = 400;
+const DESHIELDED: u128 = 150;
+
+/// Executions of a public `Transfer`, counted as a debit is everywhere above: the owner's token
+/// actor, its holding, then the credit at the recipient's holding.
+const TRANSFER_EXECUTIONS: u32 = 3;
+
+/// Budgets of the two `Transfer` rows: the measured figure plus 40_000, rounded up to the next
+/// 10_000 (the R9-10 / Plan 13 margin rule of `cycles_plan12.rs`).
+const TRANSFER_FRESH_BUDGET: u64 = 100_000;
+const TRANSFER_EXISTING_BUDGET: u64 = 100_000;
+
+/// Cycles of a public `Transfer` of [`TRANSFER_AMOUNT`] from `from` to `to`'s holding.
+fn transfer_cycles(
+    w: &PrivateTokens,
+    from: &Key,
+    to: AccountId,
+) -> (u64, Result<(), lee::error::LeeError>) {
+    let from_actor = Actor::new(from.account(), w.token);
+    let msg = TokenMsg::Transfer {
+        definition: w.definition,
+        to,
+        amount: TRANSFER_AMOUNT,
+    };
+    let actors = [from_actor, w.holding(from.account()), w.holding(to)];
+    w.chain.cycles(from_actor, &actors, &[from], &msg)
+}
+
+#[test]
+fn token_transfer_fits_its_budget() {
+    let mut w = PrivateTokens::deploy();
+    let (_, recipient) = w.chain.key("recipient");
+    let a_key = w.a_key.clone();
+    let mut rows = vec![measured(
+        "Transfer (fresh recipient)",
+        TRANSFER_EXECUTIONS,
+        transfer_cycles(&w, &a_key, recipient),
+    )];
+    w.transfer(&a_key, recipient, TRANSFER_AMOUNT)
+        .expect("the first transfer creates the recipient's holding");
+    assert_eq!(w.balance(recipient), Some(TRANSFER_AMOUNT));
+    rows.push(measured(
+        "Transfer (existing recipient)",
+        TRANSFER_EXECUTIONS,
+        transfer_cycles(&w, &a_key, recipient),
+    ));
+    let markdown = table(&rows);
+    println!("{markdown}");
+    write_table("cycles-v04-token.md", &markdown);
+
+    for (row, budget) in rows
+        .iter()
+        .zip([TRANSFER_FRESH_BUDGET, TRANSFER_EXISTING_BUDGET])
+    {
+        assert!(
+            row.cycles <= budget,
+            "{}: {} cycles against a budget of {budget}",
+            row.instruction,
+            row.cycles
+        );
+    }
+}
+
+/// Proves `call` as `PrivateTokens::prove` does, but first meters the public part and prints the
+/// executor statistics of the circuit run, labelled `label`. Returns the output and the
+/// transaction.
+fn metered_proof(
+    w: &PrivateTokens,
+    label: &str,
+    call: Call<'_>,
+    mut present: impl FnMut() -> Box<dyn FnMut(Actor) -> SenderPresentation>,
+) -> (PrivacyPreservingCircuitOutput, PrivacyPreservingTransaction) {
+    let Call {
+        root,
+        public,
+        signers,
+        witnesses,
+        admitted,
+    } = call;
+    let authorized: BTreeSet<AccountId> = signers.iter().map(|key| key.account()).collect();
+    let input = ProvingInput {
+        public_context: PublicExecutionContext::new(signer_marks(&public, &signers), authorized),
+        private_witnesses: witnesses,
+        ..proving_input(root)
+    };
+    let simulation = Simulation {
+        public_actor_states: w.chain.actor_states(&public),
+        admitted_accounts: admitted,
+    };
+    let public_cycles = lee::simulate_privacy_preserving_transaction(
+        &input,
+        &simulation,
+        w.chain.catalog(),
+        present(),
+        |_, _| false,
+    )
+    .unwrap_or_else(|err| panic!("{label}: the public part does not simulate: {err:?}"));
+    println!("public part ({label}): cycles={public_cycles}");
+    let (output, proof, stats) = execute_and_prove_with_stats(
+        input,
+        &simulation,
+        w.chain.catalog(),
+        present(),
+        |_, _| false,
+        no_seal,
+    )
+    .unwrap_or_else(|err| panic!("{label}: does not prove: {err:?}"));
+    println!(
+        "executor statistics ({label}): segments={} total_cycles={} user_cycles={}",
+        stats.segments, stats.total_cycles, stats.user_cycles
+    );
+    let tx = w
+        .chain
+        .private_tx(output.clone(), proof, &signers, &[])
+        .expect("the proof is signed");
+    (output, tx)
+}
+
+/// Report-only: the public part and the circuit statistics of a token shield and a token deshield.
+/// Nothing is asserted but that both prove and settle (they are executor statistics of dev-mode
+/// runs, not proving times).
+#[test]
+fn private_token_rows_are_reported() {
+    let keys = private_keys(21);
+    let p = keys.account_id();
+    let mut w = PrivateTokens::deploy();
+    let h = w.private_holding(p, &keys);
+    let a_key = w.a_key.clone();
+    let (_, to) = w.chain.key("deshield recipient");
+
+    let shield = w.shield_call(&a_key, &keys, p, h, &[], None, SHIELDED);
+    let (output, tx) = metered_proof(&w, "shield, first", shield, || {
+        Box::new(|_| SenderPresentation::Canonical)
+    });
+    w.chain.apply_private(&tx).expect("the shield settles");
+    let (h_account, holding) = holding_post(&output, w.token, &keys);
+    assert_eq!(holding.balance, SHIELDED);
+
+    let deshield = w.deshield_call(&keys, p, &h_account, None, to, DESHIELDED);
+    let (token, holding_id) = (w.token, w.private_holding(p, &keys));
+    let (output, tx) = metered_proof(&w, "deshield, to a fresh recipient", deshield, || {
+        Box::new(spender(
+            Actor::new(p, token),
+            SenderPresentation::Canonical,
+            holding_id,
+        ))
+    });
+    w.chain.apply_private(&tx).expect("the deshield settles");
+    assert_eq!(
+        holding_post(&output, w.token, &keys).1.balance,
+        SHIELDED - DESHIELDED
+    );
+    assert_eq!(w.balance(to), Some(DESHIELDED));
+    assert_eq!(w.supply(), SUPPLY);
 }

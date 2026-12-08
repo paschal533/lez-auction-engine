@@ -8,6 +8,7 @@ pub mod builder;
 pub mod decode;
 pub mod live;
 pub mod pending;
+pub mod private;
 pub mod scan;
 #[cfg(feature = "session")]
 pub mod session;
@@ -56,6 +57,26 @@ pub enum SdkError {
     ScanFork { at: u64 },
     /// The node did not return a block the scan needs (its id).
     MissingBlock(u64),
+    /// A reshield must go to a private target (PRIV2).
+    ReshieldTargetPublic,
+    /// This one-time account was already used for a flow; it is never used again.
+    OneTimeReused(lee::AccountId),
+    /// A spend of the same private account is still to settle; a second one waits for it. The
+    /// account is not carried, so neither the message nor `Debug` names it.
+    PrivateSpendPending,
+    /// The one-time account may still hold something: its key is kept.
+    OneTimeNotEmpty {
+        account: lee::AccountId,
+        held: private::Held,
+    },
+    /// A plan would move nothing (named); the token refuses a zero transfer.
+    ZeroAmount(&'static str),
+    /// A private bid flow was told something its step does not expect.
+    UnexpectedEvent(String),
+    /// Random bytes for a private bid were used before (named): an alias or seed would repeat.
+    EntropyReused(&'static str),
+    /// A private bid was planned on another deployment than the one it started on.
+    DeploymentMismatch,
 }
 
 impl fmt::Display for SdkError {
@@ -73,6 +94,28 @@ impl fmt::Display for SdkError {
                 "the chain diverged from the scan cursor at block {at}, deeper than the reorg depth; rescan from block 1"
             ),
             Self::MissingBlock(id) => write!(f, "the node did not return block {id}"),
+            Self::ReshieldTargetPublic => write!(f, "a reshield must go to a private target"),
+            Self::OneTimeReused(account) => {
+                write!(f, "the one-time account {account} was already used")
+            }
+            Self::PrivateSpendPending => {
+                write!(f, "a spend of the same private account is still to settle")
+            }
+            Self::OneTimeNotEmpty { account, held } => write!(
+                f,
+                "the one-time account {account} may still hold something ({held:?}); keep its key"
+            ),
+            Self::ZeroAmount(what) => write!(f, "{what} would move nothing"),
+            Self::UnexpectedEvent(what) => write!(f, "unexpected in the private bid flow: {what}"),
+            Self::EntropyReused(what) => {
+                write!(
+                    f,
+                    "the random bytes for {what} were used before; draw fresh ones"
+                )
+            }
+            Self::DeploymentMismatch => {
+                write!(f, "the private bid started on another deployment")
+            }
         }
     }
 }

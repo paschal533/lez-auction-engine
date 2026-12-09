@@ -1153,7 +1153,7 @@ exercises the flow, not TWAP manipulation resistance.
 | ADR-076 | v04-only refusal codes 6070-6080 in `risk_core::RiskError`, wrapped with `EngineError` in `Refusal`; same failure text format. |
 | ADR-077 | The health-aware discount cap is computed once at `Seized` and written into the auction's schedule snapshot, with a floor for liveness; no per-bid cost. |
 | ADR-078 | Chunked liquidation through host interface v3 (`max_debt`, `min_remainder` on `LiquidatePosition`), room-fitted at the config; the mock host's price convention is corrected to collateral per coin. |
-| ADR-079 | Stairstep schedules are an SDK preset built from 1 ms risers inside the shared linear schedule; step length is tested against the measured proving time. |
+| ADR-079 | Stairstep schedules are an SDK preset built from 1 ms risers inside the shared linear schedule; step length was first tested against a measured proving time (amended 2026-12-07, ADR-087: no longer tied to a proving time, the test removed). |
 | ADR-080 | A per-type deficit ledger and a token-bucket mint cap on debt takes; no separate minimum write-off, because `debt_lot` and the freeze threshold already ignore dust. |
 | ADR-081 | Tightening applies at once; any other change waits `loosen_delay_ms` in one pending slot per actor, applied permissionlessly; the classification is an exhaustive `match`. |
 | ADR-082 | F8 closure: the five fixed values become init parameters; the engine holds no defaults; `legacy` and `recommended` presets live in the SDK and harness. |

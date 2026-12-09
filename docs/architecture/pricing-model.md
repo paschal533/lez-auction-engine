@@ -93,7 +93,7 @@ liquidated again under the next nonce. Each chunk is capped by its own reported 
 the position's ratio up to rounding.
 
 **Stairstep schedule (ADR-079).** A price that holds still between a deshield and the bid. A private
-bid is three transactions (a deshield to a one-time public account, an ordinary public bid, a reshield;
+bid is three steps (deshields to a one-time public account, an ordinary public bid, reshields;
 ADR-087), so a bidder who waits between the steps sees one quote unless a riser falls between them. The
 preset is `stairstep_private()` = `stairstep(200, 250, 4, 1_800_000)`: a 200 bps start, a 250 bps rise, 4
 levels, 1_800_000 ms steps and 1 ms risers (2 % to 9.5 %). It is not tied to a proving time: no proof reads

@@ -845,7 +845,9 @@ holding, rooted at the holder's regular private account (two private accounts), 
 | Token deshield, to a fresh recipient | 2 | 16,051 | 2 | 2,097,152 | 1,612,779 to 1,612,780 |
 
 - **Public part** is `lee::simulate_privacy_preserving_transaction`: the cycles the transaction's public
-  transitions meter, which is what the fee is priced on. It is the same metering as the public rows above.
+  transitions meter in-process, by the same metering as the public rows above. These are executor statistics:
+  they are not proving times, and they are not the fee a sequencer charges a privacy transaction (not measured,
+  below).
 - **Segments, total cycles and user cycles** are the executor statistics of the privacy circuit's run
   (`execute_and_prove_with_stats`) under `RISC0_DEV_MODE=1`. They are **not proving times**: no real proof was
   generated. The two figures given for user cycles are the two runs (the cycles run before and after the budgets

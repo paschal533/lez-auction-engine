@@ -2187,7 +2187,7 @@ Accepted (Plan 11, Tasks 1, 2, 3, 4 and 8)
 ## ADR-079: The Stairstep Schedule Is a Preset Built From 1 ms Risers
 
 **Context**
-A bidder on the private path (ADR-034) proves its bid off chain before sending it, and the quote the proof commits to depends on the claimed time. On the shared piecewise-linear schedule the discount moves with every millisecond, so a proof that takes longer than a ramp can be priced differently from what the bidder proved. Spec §3.6 (E6, U6) wants the quote to stay constant while a proof runs. The shared schedule (`auction_core::schedule`) cannot change (ADR-069).
+A bidder on the private path (ADR-034) proves its bid off chain before sending it, and the quote the proof commits to depends on the claimed time. On the shared piecewise-linear schedule the discount moves with every millisecond, so a proof that takes longer than a ramp can be priced differently from what the bidder proved. Spec §3.6 (E6, U6) wants the quote to stay constant while a proof runs. The shared schedule (`auction_core::schedule`) cannot change (ADR-069). Amended 2026-12-07: a private bid is now three steps around a one-time account (deshields, an ordinary public bid, reshields) and the bid itself is an ordinary public transaction, so no proof waits on the quote (ADR-087); the context and options here describe why the preset was first built.
 
 **Options**
 - (A) Leave the schedule linear and tell private bidders to retry.
@@ -2198,7 +2198,7 @@ A bidder on the private path (ADR-034) proves its bid off chain before sending i
 (C) (spec §3.6; `risk_core::presets::{stairstep, stairstep_private}`, re-exported by the SDK). Nothing on chain changes.
 - `stairstep(start_bps, rise_bps, levels, step_ms)` gives `levels` flat steps, `s_k = start_bps + k · rise_bps`, joined by risers: points `(k · step, s_k)` and `((k + 1) · step − 1, s_k)`, so a step is flat to its last millisecond and the discount rises over 1 ms. At most 4 levels (7 points of the schedule's 8). `levels = 0` is `EmptySchedule`, more than 4 is `TooManyPoints`, a discount past `u16` is `DiscountAboveMax`, a step too short for its riser (or a time past `u64`) is `TimeNotIncreasing`; anything else is `Schedule::new`'s verdict.
 - **The preset** `stairstep_private()` is `stairstep(200, 250, 4, 1_800_000)`: a 200 bps start, a 250 bps rise, 4 levels, 1_800_000 ms (30 min) steps and 1 ms risers: points `(0, 200)`, `(1_799_999, 200)`, `(1_800_000, 450)`, `(3_599_999, 450)`, `(3_600_000, 700)`, `(5_399_999, 700)`, `(5_400_000, 950)`. Within a step a quote at a fixed market price is constant.
-- **The step length is not tied to a proving time (amended 2026-12-07, ADR-087).** As first written, `PRIVATE_BID_PROVE_MS = 938_200` (a non-final bid's three executions, po2 19, `docs/design-log.md:811`, measured on the v0.2.4 engine as a stand-in) fixed the step: it had to exceed that time with half again as much, plus the clock slack (`1_800_000 > 938_200 · 3/2 + 300_000 = 1_707_300`). A private bid is now three transactions and no proof reads the clock (ADR-087), so the constant, its re-export and the inequality test are removed. The preset keeps its values; what it is for now is a price that holds still between a deshield and the bid.
+- **The step length is not tied to a proving time (amended 2026-12-07, ADR-087).** As first written, `PRIVATE_BID_PROVE_MS = 938_200` (a non-final bid's three executions, po2 19, `docs/design-log.md:811`, measured on the v0.2.4 engine as a stand-in) fixed the step: it had to exceed that time with half again as much, plus the clock slack (`1_800_000 > 938_200 · 3/2 + 300_000 = 1_707_300`). A private bid is now three steps around a one-time account (deshields, an ordinary public bid, reshields) and no proof reads the clock (ADR-087), so the constant, its re-export and the inequality test are removed. The preset keeps its values; what it is for now is a price that holds still between a deshield and the bid.
 - **Recommendation.** `docs/architecture/pricing-model.md` offers it for deployments whose bidders bid privately. The health cap (ADR-077) can flatten its upper steps for a barely unsafe owner (a cap of 500 bps leaves 200, 450, 500, 500).
 
 **Trade-offs**
@@ -2211,7 +2211,7 @@ A bidder on the private path (ADR-034) proves its bid off chain before sending i
 - No cycle cost: nothing on chain changes.
 
 **Status**
-Accepted (Plan 11, Task 7). Amended by ADR-083 (Plan 13), which noted that on LEZ v0.4.1 a private bid's proof would need `clock_granularity_ms` at least the proving time. Amended again 2026-12-07 by ADR-087: D13-1 is decided, a private bid is three transactions and no proof reads the clock, so the preset is no longer tied to a proving time. The 938,200 ms figure was a proving time measured on the v0.2.4 engine as a stand-in; nothing now depends on it.
+Accepted (Plan 11, Task 7). Amended by ADR-083 (Plan 13), which noted that on LEZ v0.4.1 a private bid's proof would need `clock_granularity_ms` at least the proving time. Amended again 2026-12-07 by ADR-087: D13-1 is decided, a private bid is three steps around a one-time account (deshields, an ordinary public bid, reshields) and no proof reads the clock, so the preset is no longer tied to a proving time. The 938,200 ms figure was a proving time measured on the v0.2.4 engine as a stand-in; nothing now depends on it.
 
 ---
 
@@ -2242,7 +2242,7 @@ LEZ v0.4.1 removed the clock's `AssertTimestamp` (PR #988). Its clock now answer
 - The clock actor is trusted. The instance admin chooses it at `Init`, which checks only that it is non-zero, not that it is the system clock; it is trusted like the price feed and the host. The engine refuses a clock that stays silent and a reply from any other actor, but a configured program that answers with a false timestamp would be believed. A deployer must set it to the system clock, and a reviewer of an instance should check that it is.
 
 **Decided (D13-1), 2026-12-07**
-The question was whether `slack_ms / 2` is the right recommended granularity for deployments whose bidders prove privately, or whether such deployments should keep a fine granularity and raise `slack_ms`. With `slack_ms <= MAX_SLACK_MS` (300,000) the largest admissible granularity is 300,001 ms, below the proving time used as a stand-in (938,200 ms, measured on the v0.2.4 engine), so no admissible setting kept a private bid's clock reading unchanged while it proved. Decided: a private bid is three transactions (a deshield to a one-time public account, an ordinary public bid, a reshield), so no proof reads the clock. Deployments keep a fine granularity, `recommended_clock_granularity` returns 1 for every slack, `MAX_SLACK_MS` and the engine are unchanged, and the stairstep preset is no longer tied to a proving time (ADR-079). The flow, its options and its evidence are in ADR-087.
+The question was whether `slack_ms / 2` is the right recommended granularity for deployments whose bidders prove privately, or whether such deployments should keep a fine granularity and raise `slack_ms`. With `slack_ms <= MAX_SLACK_MS` (300,000) the largest admissible granularity is 300,001 ms, below the proving time used as a stand-in (938,200 ms, measured on the v0.2.4 engine), so no admissible setting kept a private bid's clock reading unchanged while it proved. Decided: a private bid is three steps (deshields to a one-time public account, an ordinary public bid, reshields), so no proof reads the clock. Deployments keep a fine granularity, `recommended_clock_granularity` returns 1 for every slack, `MAX_SLACK_MS` and the engine are unchanged, and the stairstep preset is no longer tied to a proving time (ADR-079). The flow, its options and its evidence are in ADR-087.
 
 **Evidence**
 - Spike S10 (`docs/spikes/S10.md`), answers 1 and 2 and step 4.
@@ -2428,6 +2428,7 @@ A theft or an inflation would come through one of these two. This ADR states wha
 - A payer can shield to `owner = victim` under the payer's own keys. The victim holds the authorisation and the payer the holding's key, so neither can spend it alone: the payer's own money is stuck.
 - A third party cannot pay a private holding (S11, R14-4); the engine's payouts to private recipients would need option (B).
 - A top-up to the same owner alias repeats the alias and links the two shields (S11, Q-A); the SDK shields each time to a fresh alias.
+- The holding-side `SelfTransfer` refuses any `TransferTo` whose `to` is the owner the holding records, so it also refuses a transfer between two holdings recorded to the same owner id, as the public proxy refuses a transfer to its own account. The flow never needs one: each reshield records a fresh owner alias.
 - Refusal texts: a root `Credit` whose signer authorises its receiver now reports `token: ForeignCredit` where it reported `token: WrongHolding`; a `TransferHeld` from a holding to its own recorded owner reports `token: SelfTransfer` from the holding.
 - The debit check adds a decode of the holding on the recorded-owner path and the holding-side `SelfTransfer` comparison on `TransferTo`; their cycles are measured with the rest of the token change.
 
@@ -2442,7 +2443,7 @@ Accepted (Plan 14)
 
 ---
 
-## ADR-087: A Private Bid Is Three Transactions Around a One-Time Public Account (Closes D13-1)
+## ADR-087: A Private Bid Is Three Steps Around a One-Time Public Account (Closes D13-1)
 
 **Context**
 D13-1 (ADR-083) asked how a private bidder can bid at all on LEZ v0.4.1. A private transaction that reads the clock is valid only while the rounded value it read is unchanged (S10, step 4), and the engine's time claim needs that read. Proving takes far longer than the engine's bounds let the reading stand still: `slack_ms <= MAX_SLACK_MS` (300,000) allows a granularity of at most 300,001 ms, and the proving time used as a stand-in was 938,200 ms (measured on the v0.2.4 engine). So one private transaction cannot reach the engine's `Bid`. The owner approved the design on 2026-12-07 (`docs/specs/2026-12-07-private-bid-design.md`).
@@ -2450,14 +2451,14 @@ D13-1 (ADR-083) asked how a private bidder can bid at all on LEZ v0.4.1. A priva
 **Options** (spec §4)
 - (A) Record that private bidding is not supported at today's proving time. Rejected by the owner.
 - (B) Raise the slack cap so the clock reading can stand still for a proof. One engine change, but it loosens feed age, the loosening delay and every time claim of such a deployment, and a proof that starts near a rounding boundary still fails. Rejected.
-- (C1) One private transaction with a new two-phase bid (a private commitment, then a public settlement). It needs a new engine message, new auction state and a rule for a commitment that is never settled. Not needed: C2 gives the same unlinkability with no engine logic.
+- (C1) One private transaction with a new two-phase bid (a private commitment, then a public settlement). It needs a new engine message, new auction state and a rule for a commitment that is never settled. Not needed: C2 hides the same things (which private owner funded the bid, and who holds the collateral afterwards) with no engine logic.
 - (C2) Three steps around a one-time public account. Chosen.
 
 **Decision**
 (C2). The engine's logic does not change; the work is in the token (ADR-086) and the SDK.
 - **The flow.** (1) Deshield from the bidder's private holding to the public holding of a one-time account `F`: the stablecoin for the bid, and native token for fees. (2) An ordinary public `Bid`, signed and paid by `F`, with a fresh time claim. (3) Reshield everything `F` holds (collateral won, stablecoin not spent, native balance left) to private holdings. No proof reads the clock, so the slack and the clock granularity need no special setting: `recommended_clock_granularity` returns 1 for every slack, `MAX_SLACK_MS` is unchanged, and the stairstep preset is no longer tied to a proving time (ADR-079 amended). If the bid is refused, the reshield still runs and returns the funds.
 - **The reshield target (S11, R14-1).** Each reshield goes to the bidder's own key set under a fresh owner alias and a fresh holding alias; a shield can name its target by blinded aliases (confirmed by a dev-mode test). The flow returns a receipt per reshielded holding. The receipt is what spending that holding later needs. The saved flow state, the plans and the receipts all link the one-time account to the bidder, so they are secrets.
-- **Fees (S11, R14-2).** Deshield is two transactions (fee money in the native token, and the stablecoin), in either order, sequenced because both spend the bidder's private account, each paying its fee inside the proof. One transaction carrying both settles in the in-process state machine but, from the LEZ source, a sequencer's classifier would refuse it; not run.
+- **Fees (S11, R14-2).** Deshield is two transactions (fee money in the native token, and the stablecoin), in either order, sequenced because both spend the bidder's private account, each paying its fee inside the proof. One transaction carrying both settles in the in-process state machine only by spending its fee transfer on the one-time account, which, from the LEZ source, a sequencer's classifier would refuse; not run. A second one-transaction route, an over-reserved in-proof fee refunded to the one-time account, is known from the source only and has not been tried.
 - **Limits of the token (S11, R14-3, R14-4).** A one-account deshield is refused by the token. A third party cannot pay a private holding with the current token (from source).
 
 **Trade-offs**
@@ -2471,7 +2472,8 @@ All with dev-mode proofs, in-process (`RISC0_DEV_MODE=1`): the circuit and the g
 - Harness suites `private_probe`, `private_holdings`, `private_holdings_guards` (ADR-086).
 - SDK suites `private_plans` and `private_bid`: the whole flow against a liquidated position (filled; refused with the funds returned; resumed from saved bytes; a fresh time claim after the clock moved past the slack; the one-time account paying its own fees).
 - `docs/spikes/S11.md`; LEZ v0.4.1 source as cited there.
-- Not yet shown: a real proof and its proving time; a live sequencer (fee pricing, tips, refunds, the classifier, and whether the one-time account ends empty once refunds exist); the driver that proves and sends from the SDK (the live stage builds it).
+- Built, not yet run: the driver that proves and sends from the SDK (`sdk::session::private`), the `private` example and the `private` stage of `v04/scripts/e2e.sh`, which runs in risc0 dev mode by default (`E2E_PROOFS=dev`; `E2E_PROOFS=real` makes real proofs).
+- Not yet shown: a real proof and its proving time; a live sequencer (fee pricing, tips, refunds, the classifier, whether the one-time account ends empty once refunds exist, and the wallet rescan finding the reshielded notes).
 
 **Status**
 Accepted 2026-12-07 (Plan 14). Closes D13-1. Amends ADR-079 and ADR-083.

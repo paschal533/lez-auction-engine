@@ -249,7 +249,9 @@ impl Prover {
     /// # Errors
     /// [`SdkError::WouldRevert`] if it would fail or does not prove; [`SdkError::Reverted`] if it
     /// was included and reverted (only a fee fallback's note is taken in, see the module doc);
-    /// [`SdkError::Rpc`] if the sequencer fails or refuses it before it is sent;
+    /// [`SdkError::Rpc`] if the sequencer fails or refuses it before it is sent, or the send call
+    /// itself fails (the sequencer may or may not have the transaction then; the notes are
+    /// untouched);
     /// [`SdkError::Unconfirmed`], with its hash, if it was sent and whether it is in a block is not
     /// known (it may still land: confirm it, do not send it again); [`SdkError::MissingState`] for
     /// a note the key set cannot read, or a revert whose fee fallback cannot be taken in.

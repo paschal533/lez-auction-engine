@@ -36,8 +36,9 @@
 //! file in the wallet's home directory (`LEE_WALLET_HOME_DIR`) under a random name. The file is
 //! created only if no file is at that path; on Unix it is created readable and writable by this
 //! user only (mode 0600), elsewhere it takes the permissions the directory gives new files. Any
-//! failure after the first save names that file. On success the example deletes the file and
-//! drops the receipts: the reshielded holdings it leaves cannot be spent again, since without a
+//! failure before `F` is released names that file; the checks that follow run after it is
+//! deleted. On success the example deletes the file and drops the receipts: the reshielded
+//! holdings it leaves cannot be spent again, since without a
 //! receipt, or a saved state holding the aliases, nothing can spend them. A real caller must
 //! store both as secrets, for as long as the reshielded holdings exist. Nothing secret is
 //! printed: `F`'s public id, transaction hashes, amounts and fee figures only. Amounts are public

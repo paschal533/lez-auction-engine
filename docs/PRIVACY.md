@@ -68,7 +68,8 @@ Not visible: which private owner funded `F`, and who holds the collateral afterw
 the private holders who could have funded that amount. With few private holders of the stablecoin, an
 observer can infer which of them funded `F` by elimination, from the public shield and deshield amounts.
 
-So the bidder is not named on chain, but the bid is not private, and an observer who can match amounts and
+So the bid's transactions do not name the bidder (the shields that funded its private holdings do, unless
+aliased), but the bid is not private, and an observer who can match amounts and
 times may link the deshield, the bid and the reshield to one another. What that does not reveal is the
 private owner behind them.
 
@@ -89,7 +90,8 @@ the slack has passed, the bid is refused for its clock claim (6078, `ClockClaim`
   key. The saved state also holds `F`'s key, which a resumed flow signs with.
 - **A receipt is needed to spend a reshielded holding.** The flow returns one per reshielded holding (the
   owner alias, the holding and the amount). The owner alias is drawn at random and exists only in the
-  receipt and the saved state; a rescan of the wallet finds the note but not the alias. Without the receipt,
+  receipt and the saved state; a rescan of the wallet finds the note but not the alias (from the
+  SDK's plans and the LEZ source; not run). Without the receipt,
   or a saved state holding the aliases, the holding cannot be spent: the funds are stuck. Keep the receipt
   with the key set. The live example deletes its state file and drops its receipts when it succeeds.
 - **A one-time account is used once.** Reusing `F` for a second bid links the two bids. The SDK refuses to

@@ -18,8 +18,8 @@ account is absent (`StartDebt` below).
 - **Gas cap:** 10,000,000 cycles per transaction (`max_gas_exec`, spike S8; on v0.4.1 `MAX_GAS_EXEC =
   2 * TARGET_GAS_EXEC` in `lez/programs/fee/core/src/market.rs`). The test asserts every row succeeds
   and stays below it. On v0.4.1 the most expensive row is `Liquidate` at a price of 2,000,000, 998,889
-  (9.99 %, Plan 13 re-measure); after Plan 12 it is 1,004,761 (10.05 %), and 1,047,670 (10.48 %) while a
-  collateral change is queued (the last section). On rc1 the most expensive measured instruction, `Liquidate` under the
+  (9.99 %, Plan 13 re-measure); after Plan 12, measured again after the token's private holdings, it is
+  1,005,517 (10.06 %), and 1,048,426 (10.48 %) while a collateral change is queued (the last section). On rc1 the most expensive measured instruction, `Liquidate` under the
   Tier 2 preset with a full ring, uses under 10% of it, at the price 0.5 (926,673) and at a price
   of 2,000,000 (933,428; Plan 11 re-measure, the rc1 column of the Plan 13 table; Plan 10's figures
   were 909,608 and 913,706, Plan 9's 884,567 and 888,662, see "Price and cost" in the Tier 2 section).

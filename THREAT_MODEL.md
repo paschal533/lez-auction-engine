@@ -109,7 +109,7 @@ Residuals:
   receipt; a receipt rebuilt this way is valid only if that reshield did land, so the bidder confirms its note is on
   chain. The bidder keeps every saved state until its receipts are confirmed. Without the receipt or such a
   state the holding cannot be spent: the owner alias is random and exists only there (a rescan of the wallet
-  finds the note, not the alias), so the funds are stuck. The rule also misfires when a bid reported as not
+  finds the note, not the alias; from the SDK's plans and the LEZ source, not run), so the funds are stuck. The rule also misfires when a bid reported as not
   landed lands later and spends all of `F`'s stablecoin: the next read records a receipt for a stablecoin
   reshield that never landed, and the outcome stays refused (read from the state machine's code; no test runs
   it).

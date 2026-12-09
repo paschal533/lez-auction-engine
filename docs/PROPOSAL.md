@@ -73,7 +73,7 @@ line with links, then its deliverables.
 - **Real custody and payouts.** Seized collateral moves through the token program into a per-auction vault; the
   keeper reward and every fill are real token transfers. A 0.4 liquidation under the Tier 2 preset
   with a full TWAP ring is under 10 % of the 10,000,000-cycle gas cap on `main` (after Plan 12, built on a branch,
-  the costliest rows are 1,004,761 to 1,047,670 cycles, at most 10.48 %; the `Liquidate` regression budget is 1,100,000, a gate and not a limit)
+  the costliest rows are 1,005,517 to 1,048,426 cycles, at most 10.48 %; the `Liquidate` regression budget is 1,100,000, a gate and not a limit)
   ([`v04/CYCLES.md`](https://github.com/paschal533/lez-auction-engine/blob/main/v04/CYCLES.md); breakdown in
   [`pricing-model.md`](https://github.com/paschal533/lez-auction-engine/blob/main/docs/architecture/pricing-model.md) §4).
 - **Live pricing on every bid.** Each bid re-reads and validates the feed; only the discount moves with time, so
@@ -310,8 +310,8 @@ host freeze on both engines, and in the 0.4 e2e `system` stage.
 **Built on a branch, not yet merged (Plan 12, 2026-12-03):** a per-collateral-type deficit ledger and a token-bucket
 cap on debt-auction minting (E7, ADR-080), and delayed loosening of admin parameters, with instant tightening
 (E8, ADR-081). The ledger has no separate minimum write-off: dust shortfalls cannot start recovery already, so a
-third knob would change nothing observable. `Liquidate` at a price of 2,000,000 measures 1,004,761 cycles, and up
-to 1,047,670 with a booked shortfall or a queued change; its regression budget was raised from 1,000,000 to
+third knob would change nothing observable. `Liquidate` at a price of 2,000,000 measures 1,005,517 cycles, and up
+to 1,048,426 with a booked shortfall or a queued change (measured again after the token's private holdings); its regression budget was raised from 1,000,000 to
 1,100,000 on 2026-12-04 (a gate at 11 % of the gas cap, not a limit). The full workspace test and the live
 end-to-end run for Plan 12 are still owed.
 Deliverables: a per-type deficit ledger and a rolling-window mint cap on debt auctions (a separate minimum write-off

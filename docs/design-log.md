@@ -2465,7 +2465,7 @@ D13-1 (ADR-083) asked how a private bidder can bid at all on LEZ v0.4.1. A priva
 - Amounts and timing are public: an observer can match a deshield to a bid by amount and time. Not visible: which private owner funded the one-time account, and who holds the collateral afterwards.
 - Three steps and five to six transactions instead of one.
 - The saved flow state must survive a crash and be kept secret.
-- A known limit: if a reshield is reported as not landed but lands later, its receipt is recorded only if the one-time account's balance of that asset then reads zero, so dust sent to the account at that moment can lose the receipt. Funds are not lost; spending needs the receipt.
+- A known limit: if a reshield is reported as not landed but lands later, its receipt is recorded only if the one-time account's balance of that asset then reads zero, so dust sent to the account at that moment can lose the receipt. Without the receipt, or a saved state holding the aliases, the holding cannot be spent: the funds are stuck.
 
 **Evidence**
 All with dev-mode proofs, in-process (`RISC0_DEV_MODE=1`): the circuit and the guests execute and settlement runs, no real proof is made or verified.

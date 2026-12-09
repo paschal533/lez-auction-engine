@@ -29,7 +29,9 @@ Built on a branch and not yet merged. How far each part is shown:
 - **Built, not yet run:** the live `private` stage (`v04/scripts/e2e.sh private`, example `private`): real
   proofs and their proving time, fee pricing, tips and refunds on a sequencer, the sequencer's fee
   classifier, and the wallet rescan finding the reshielded notes. No proving time has been measured for this
-  flow.
+  flow. Resume is shown for the state machine (SDK tests) and, in-process, for the bid; the live driver does
+  not resume: its prover keeps the notes in memory only and it refuses the confirmation a resumed flow asks
+  for, so a stopped live run cannot be continued. Its state file is a backup of `F`'s key and the receipts.
 
 ### The flow
 
@@ -57,10 +59,14 @@ Public:
 - **Every time**: when each transaction lands. An observer can match a deshield to a bid by amount and time.
 - **`F` itself**: that `F` bid, what it paid and won, and that it reshielded. `F`'s bid is an ordinary public
   bid, and the engine's state is public.
-- A shield names its target only by the aliases above, and a deshield shows its sender only as a blinded
-  alias of the holding (ADR-086).
+- **The shields that fund a private holding**, with their amounts. A shield that names its target by aliases,
+  as the reshields do, shows only those aliases; a shield without aliases names the private account and the
+  holding it funds. The live example and the in-process test bench shield the bidder's funds without aliases.
+  A deshield shows its sender only as a blinded alias of the holding (ADR-086).
 
-Not visible: which private owner funded `F`, and who holds the collateral afterwards.
+Not visible: which private owner funded `F`, and who holds the collateral afterwards. This holds only among
+the private holders who could have funded that amount. With few private holders of the stablecoin, an
+observer can infer which of them funded `F` by elimination, from the public shield and deshield amounts.
 
 So the bidder is not named on chain, but the bid is not private, and an observer who can match amounts and
 times may link the deshield, the bid and the reshield to one another. What that does not reveal is the
@@ -82,8 +88,10 @@ the slack has passed, the bid is refused for its clock claim (6078, `ClockClaim`
 - **The saved flow state, the plans and the receipts link `F` to the bidder.** Keep them as secrets, like a
   key. The saved state also holds `F`'s key, which a resumed flow signs with.
 - **A receipt is needed to spend a reshielded holding.** The flow returns one per reshielded holding (the
-  owner alias, the holding and the amount). Losing it does not lose the funds on chain, but spending them
-  needs it: keep it with the key set.
+  owner alias, the holding and the amount). The owner alias is drawn at random and exists only in the
+  receipt and the saved state; a rescan of the wallet finds the note but not the alias. Without the receipt,
+  or a saved state holding the aliases, the holding cannot be spent: the funds are stuck. Keep the receipt
+  with the key set. The live example deletes its state file and drops its receipts when it succeeds.
 - **A one-time account is used once.** Reusing `F` for a second bid links the two bids. The SDK refuses to
   plan a one-time account twice (`a_one_time_account_is_never_planned_twice`), but it can check only against
   the saved flows the caller passes it.
@@ -101,9 +109,20 @@ the slack has passed, the bid is refused for its clock claim (6078, `ClockClaim`
   aliases are still in the state saved before that read: its `round` holds the reshield as sent, and
   `sdk::private::receipt(state.token, &state.target, &reshield)` rebuilds the receipt from it. Such a receipt
   is valid only if that reshield did land: confirm that its note is on chain before relying on it. So keep
-  every saved state of a flow until its receipts are confirmed. Without the receipt, or a saved state holding those
-  aliases, the SDK cannot spend the holding, though the funds stay on chain. Do not send to a one-time
-  account.
+  every saved state of a flow until its receipts are confirmed. Without the receipt, or a saved state holding
+  those aliases, the holding cannot be spent: the funds are stuck. Do not send to a one-time account. The same
+  rule misfires the other way when a bid reported as not landed lands later and spends all of `F`'s
+  stablecoin: the next read finds no stablecoin, so the flow records a receipt for a stablecoin reshield that
+  never landed, and the outcome stays refused although the bid filled (read from the state machine's code; no
+  test runs it).
+- **Anyone can keep a flow from completing by sending to `F`** (read from the state machine's code; no test
+  runs it). After the native reshield `F` holds no native
+  money. One unit of stablecoin sent to `F` then makes the next read non-empty: the flow draws a token
+  reshield that `F` cannot pay for, never reaches complete, and `release` refuses. One unit of native money
+  instead costs the bidder another in-proof fee to reshield it. Nothing is lost beyond fees. The caller stops
+  the flow and keeps the receipts already in the saved state; the live example stops at a reshield that does
+  not land, and after four reshield rounds in any case. A result that completes with a residue below the cost
+  of moving it is future work.
 - **Fees paid inside a proof keep their surplus as a tip.** The plans set no refund target, so whatever the
   in-proof fee pays above what the block charges is not returned (from the LEZ source, not run). Price the fee
   tightly: the live driver (built, not yet run) measures the plan and prices it at the next block's ceiling

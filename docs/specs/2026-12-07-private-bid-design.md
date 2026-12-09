@@ -2,6 +2,12 @@
 
 Date: 2026-12-07. Status: approved by the owner on 2026-12-07. Scope: `v04/` only.
 
+**As built.** This is the design as approved; what was built is recorded in `docs/spikes/S11.md` and ADR-087
+(`docs/design-log.md`). It differs from this text in two ways: the flow is three steps and five to six
+transactions (two deshields, the bid, and two or three reshields), not three transactions; and the privacy claim
+is worded as in ADR-087 (an observer does not see which private owner funded the one-time account, nor who holds
+the collateral afterwards; amounts and timing are public), not as "the same unlinkability".
+
 ## 1. Intent
 
 A bidder who holds stablecoin privately can bid in a collateral auction and end with the collateral held privately,

@@ -449,6 +449,6 @@ figure above that changed.
   returns 1, and the stairstep preset is no longer tied to a proving time. In `REQUIREMENTS.md`, PRIV1, PRIV2,
   PRIV3, PA1 and PA3 moved from M4 to PoC (partial); U6 and PA2 gained evidence and keep their status (PA2 is two
   transactions, ruling R14-2); PA4 points at the fuller `docs/PRIVACY.md`. All of it is shown in-process with
-  dev-mode proofs (no real proof made). Test counts on the branch: 2337 (0.4 engine 718). On the branch the e2e
+  dev-mode proofs (no real proof made). Test counts on the branch: 2344 (0.4 engine 725). On the branch the e2e
   starts its sequencer in risc0 dev mode by default (`E2E_PROOFS=dev`). Still owed: the full workspace test, the
   live end-to-end run including the new `private` stage, and a real-proof timing of a deshield and a reshield.

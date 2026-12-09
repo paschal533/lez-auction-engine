@@ -2,12 +2,13 @@
 //! privately funds a one-time public account `F`, `F` places the ordinary public bid, and
 //! everything `F` then holds goes back to private holdings of the bidder's key set.
 //!
-//! Four transactions (`docs/spikes/S11.md`, rulings R14-1 to R14-3): a native deshield (fee
-//! money for `F`) and a token deshield (the stablecoin), one after the other since both spend
-//! the bidder's private account, each paying its fee into the fee inbox inside its proof; the
-//! public bid, signed and paid by `F`; and one reshield per asset `F` holds, each to a fresh owner
-//! alias and holding alias of the bidder's key set, drawn at random and returned as a [`Receipt`]
-//! the caller must keep with the key set: without it the reshielded holding cannot be spent.
+//! Three steps and five to six transactions (ADR-087; `docs/spikes/S11.md`, rulings R14-1 to
+//! R14-3): a native deshield (fee money for `F`) and a token deshield (the stablecoin), one after
+//! the other since both spend the bidder's private account, each paying its fee into the fee inbox
+//! inside its proof; the public bid, signed and paid by `F`; and one reshield per asset `F` holds
+//! (two or three), each to a fresh owner alias and holding alias of the bidder's key set, drawn at
+//! random and returned as a [`Receipt`] the caller must keep with the key set: without it the
+//! reshielded holding cannot be spent.
 //!
 //! [`plan`] builds the privacy-preserving transactions as [`PrivatePlan`]s: what a prover needs,
 //! with no proof or note in them. A plan is still a secret until its transaction has settled: it
@@ -365,7 +366,9 @@ impl fmt::Debug for Start {
 /// How a flow ended.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum FlowResult {
-    /// Everything `F` held is reshielded; the bid did what the outcome says.
+    /// Everything `F` held is reshielded; the bid did what the outcome says. "Complete" means the
+    /// flow finished and the funds are back in private holdings, not that the bid was filled:
+    /// [`Completed::outcome`] says whether it was.
     Complete(Completed),
     /// A reshield did not land: the state names `F`, its key and what it holds. Resume it.
     ReshieldPending(Box<FlowState>),
@@ -428,7 +431,9 @@ impl fmt::Debug for Event {
 /// What the caller does next.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Action {
-    /// Prove and send that deshield ([`plan_deshield`]); report it landed or not.
+    /// Prove and send that deshield ([`plan_deshield`]); report it landed or not. A deshield
+    /// reported not landed is asked for again, and each attempt that is included pays its
+    /// in-proof fee: bounding the retries is the caller's job.
     Deshield(Asset),
     /// Send `plan_bid` with these arguments and a fresh time claim, signed and paid by `F`;
     /// report [`Event::BidSettled`].
@@ -437,7 +442,9 @@ pub enum Action {
     /// [`Event::NotLanded`], and for the bid [`Event::BidSettled`] or [`Event::NotLanded`]. Never
     /// send it again before knowing.
     Confirm(Flight),
-    /// Read what `F` holds and report [`Event::Holdings`].
+    /// Read what `F` holds and report [`Event::Holdings`]. Every read that finds anything on `F`
+    /// starts another round of reshields, whoever sent it there: bounding the rounds is the
+    /// caller's job.
     ReadHoldings,
     /// Prove and send the reshield of that asset: [`plan_reshield`] of
     /// [`FlowState::reshield`]; report it landed or not.

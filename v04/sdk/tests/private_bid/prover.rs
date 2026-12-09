@@ -4,7 +4,10 @@
 //!
 //! The plan is taken as it is: its root, message, public actors and signer marks, its private
 //! accounts (each turned into a witness of the bidder's key set, with the openings the plan
-//! names), its sender presentations, its promotions and its fee. Nothing is added to it.
+//! names), its sender presentations, its promotions and its fee. The prover adds only what a plan
+//! leaves to it: for a declared fee, the gas limit [`DECLARED_GAS`] and a `max_fee` of the
+//! reserve charged; for an in-proof fee, `refund_to: None` and a tip of 0; each witness's random
+//! seed (the harness helpers' fixed one); and the signer's nonce.
 
 use std::collections::BTreeMap;
 
@@ -28,7 +31,7 @@ use lee_core::{
 use sdk::private::{PrivateAccount, PrivateFee, PrivatePlan};
 
 /// The gas limit a transaction declaring its fee names: the sequencer's `PRIVATE_VERIFY_GAS`
-/// (`lez/chain_state/src/market.rs`, 409,764), which a private transaction's declared limit must
+/// (`lez/programs/fee/core/src/market.rs`, 409,764), which a private transaction's declared limit must
 /// reach, plus a public budget of 10,000,000. The harness does not meter a privacy-preserving
 /// transaction.
 pub const DECLARED_GAS: u64 = 10_409_764;

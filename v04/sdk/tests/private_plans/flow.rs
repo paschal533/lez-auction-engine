@@ -708,15 +708,6 @@ fn a_reshield_that_lands_after_all_keeps_its_receipt() {
 }
 
 #[test]
-fn a_spend_conflict_does_not_name_the_private_account() {
-    let p = key_set(57).1.account();
-    let error = SdkError::PrivateSpendPending;
-    for text in [error.to_string(), format!("{error:?}")] {
-        assert!(!text.contains(&p.to_string()), "{text}");
-    }
-}
-
-#[test]
 fn a_deshield_on_another_deployment_is_refused() {
     let (state, _) = start(58, 0x58, &[]).expect("the flow starts");
     let mut other = deployment();

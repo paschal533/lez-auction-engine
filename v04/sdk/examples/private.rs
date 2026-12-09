@@ -32,11 +32,25 @@
 //!
 //! Secrets: the saved flow state (`FlowState::encode`) holds `F`'s key and the factors that link
 //! `F` to the bidder; the receipts link the reshielded holdings to the key set. This example keeps
-//! the state in memory and, before every send, writes it to a file in the system's temporary
-//! directory that only this user can read or write, removed once `F` is released; the receipts
-//! stay in memory. A real caller must store both as secrets, for as long as the reshielded
-//! holdings exist. Nothing secret is printed: `F`'s public id, transaction hashes, amounts and
-//! fee figures only. Amounts are public in this design.
+//! the state in memory and, before every send and when it stops on an error, writes it to a new
+//! file in the wallet's home directory (`LEE_WALLET_HOME_DIR`) under a random name. The file is
+//! created only if no file is at that path; on Unix it is created readable and writable by this
+//! user only (mode 0600), elsewhere it takes the permissions the directory gives new files. Any
+//! failure after the first save names that file. On success the example deletes the file and
+//! drops the receipts: the reshielded holdings it leaves cannot be spent again, since without a
+//! receipt, or a saved state holding the aliases, nothing can spend them. A real caller must
+//! store both as secrets, for as long as the reshielded holdings exist. Nothing secret is
+//! printed: `F`'s public id, transaction hashes, amounts and fee figures only. Amounts are public
+//! in this design.
+//!
+//! Resume: shown for the SDK's state machine (`sdk::private::flow`) and, in-process, for the bid
+//! (`sdk/tests/private_bid`). This example does not resume: the prover's notes live in this
+//! process only, and it refuses the confirmation a resumed flow asks for. Its state file is a
+//! backup of `F`'s key and the receipts, not a way to continue a stopped run.
+//!
+//! Retries: the state machine asks again for a deshield that did not land and starts a reshield
+//! round at every read that finds anything on `F`. The example stops after 3 sends of one
+//! deshield and after 4 reshield rounds (`DESHIELD_ATTEMPTS`, `RESHIELD_ROUNDS`).
 //!
 //! Environment: as `examples/slice.rs` (`SEQUENCER_URL`, the five program accounts, `PAYER`,
 //! `LEE_WALLET_HOME_DIR`, optional `RUN_TAG`, `SLACK_MS`, `CLOCK_GRANULARITY_MS`).
@@ -65,7 +79,7 @@ use sdk::{
 use sequencer_service_rpc::RpcClient as _;
 use token_core::Holding;
 
-use crate::flow::{Driver, Journal, fresh};
+use crate::flow::{Driver, Journal, check_bid, fresh};
 
 /// The bid: at most this much stablecoin, for at least one unit of collateral.
 const PAID: u128 = 100_000;
@@ -96,6 +110,18 @@ pub fn print_private(label: &str, sent: &PrivateSent) {
         sent.block,
         sent.cycles
     );
+}
+
+/// Where the flow's state is saved: a new file in the wallet's home directory, under a name drawn
+/// at random, so that no other run or user can predict it.
+fn state_file() -> Res<std::path::PathBuf> {
+    let home = env::var_os("LEE_WALLET_HOME_DIR").ok_or("LEE_WALLET_HOME_DIR is not set")?;
+    let name: String = fresh()
+        .iter()
+        .take(16)
+        .map(|byte| format!("{byte:02x}"))
+        .collect();
+    Ok(std::path::Path::new(&home).join(format!("private-bid-{name}.state")))
 }
 
 fn proving_mode() -> &'static str {
@@ -327,13 +353,21 @@ async fn main() -> Res<()> {
         entropy: fresh(),
     };
     let first = FlowState::start(&d, &start, &[])?;
-    let state_file = env::temp_dir().join(format!("private-bid-{}.state", std::process::id()));
-    let mut driver = Driver::new(&live, &d, &mut prover, first, state_file);
+    let mut driver = Driver::new(&live, &d, &mut prover, first, state_file()?);
     let completed = driver.run().await?;
-    let held = driver.held().await?;
+    // From here on a failure still names the state file, F's key being in it.
+    let held = match driver.held().await {
+        Ok(held) => held,
+        Err(err) => return Err(driver.stopped(err)),
+    };
     // `release` refuses while `F` holds anything: its key is kept then.
-    let released = driver.state.release(&held)?;
-    driver.forget()?;
+    let released = match driver.state.release(&held) {
+        Ok(released) => released,
+        Err(err) => return Err(driver.stopped(err.into())),
+    };
+    if let Err(err) = driver.forget() {
+        return Err(driver.stopped(err));
+    }
     println!("F ends empty: {held:?}");
     let journal = std::mem::take(&mut driver.journal);
     drop(driver);
@@ -341,9 +375,11 @@ async fn main() -> Res<()> {
         return Err("the released flow differs from the completed one".into());
     }
 
+    let bid = journal.bid.as_ref().ok_or("no bid was sent")?;
+    let bid_fee = check_bid(&live, bid, f).await?;
+    println!("bid fee {bid_fee} paid by F");
     check_fees(&journal, f)?;
     let (paid, received) = check_receipts(&completed, &prover, &d)?;
-    let bid = journal.bid.as_ref().ok_or("no bid was sent")?;
     let in_proof: u128 = journal
         .deshields
         .iter()
@@ -360,7 +396,7 @@ async fn main() -> Res<()> {
         .iter()
         .filter(|(a, _)| *a != Asset::Native)
         .filter_map(|(_, s)| s.charged.map(|c| c.fee_base.saturating_add(c.tip)))
-        .fold(bid.charged, u128::saturating_add);
+        .fold(bid_fee, u128::saturating_add);
     println!(
         "bid filled: paid {paid}, received {received}; F paid {by_f} in fees (bid max_fee {}), the key set {in_proof} inside proofs",
         bid.max_fee

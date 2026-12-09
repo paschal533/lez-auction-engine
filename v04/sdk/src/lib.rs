@@ -53,6 +53,9 @@ pub enum SdkError {
     MissingKey(lee::AccountId),
     /// The transaction was included (and charged) but its action reverted.
     Reverted(String),
+    /// The transaction `hash` was sent, but whether it is in a block is not known (`reason`): it
+    /// may still land. Confirm it by its hash before sending it again.
+    Unconfirmed { hash: [u8; 32], reason: String },
     /// The node's chain diverged from the scan cursor deeper than the reorg depth, at block `at`.
     ScanFork { at: u64 },
     /// The node did not return a block the scan needs (its id).
@@ -89,6 +92,11 @@ impl fmt::Display for SdkError {
             Self::Rpc(reason) => write!(f, "sequencer: {reason}"),
             Self::MissingKey(account) => write!(f, "no signing key for {account}"),
             Self::Reverted(reason) => write!(f, "reverted on chain: {reason}"),
+            Self::Unconfirmed { hash, reason } => write!(
+                f,
+                "transaction {} was sent and may still land ({reason}); confirm it before sending again",
+                common::HashType(*hash)
+            ),
             Self::ScanFork { at } => write!(
                 f,
                 "the chain diverged from the scan cursor at block {at}, deeper than the reorg depth; rescan from block 1"

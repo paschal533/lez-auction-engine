@@ -2,7 +2,9 @@
 //! set, the notes its proofs leave, the fee inbox, and proving, pricing, signing, sending and
 //! confirming a [`PrivatePlan`] on a standalone sequencer. The plan is taken as it is (root,
 //! message, public actors, signer marks, private accounts and their openings, presentations,
-//! promotions, evidence and fee); nothing is added to it.
+//! promotions, evidence and fee). The driver adds only what a plan leaves to the prover: for a
+//! declared fee, its gas limit and `max_fee`; for an in-proof fee, `refund_to: None` and a tip of
+//! 0; a fresh random seed in each private witness; and the signers' nonces and zone signature.
 //!
 //! Proofs: `lee::execute_and_prove` over a catalog of the programs the plan touches, loaded from
 //! the chain (the deployed guests, so a private holding's binding names the deployed token
@@ -151,7 +153,8 @@ pub struct PrivateSent {
     /// Whether the proof pays a fee, and the native credits it carries into the fee inbox.
     pub proven_fee: bool,
     pub inbox_credits: Vec<u128>,
-    /// The receipt's fee figures, `None` if the sequencer returned no receipt.
+    /// The receipt's fee figures, `None` if the sequencer returned no receipt or reading it
+    /// failed. The transaction landed either way.
     pub charged: Option<FeeFigures>,
 }
 
@@ -240,11 +243,16 @@ impl Prover {
     /// for its block, then takes in the notes it left. A declared fee is priced here (gas limit
     /// and `max_fee`); an in-proof fee carries the amount the plan names.
     ///
+    /// Once the transaction is in a block and its notes are taken in, the result is `Ok`: a
+    /// receipt that cannot be read leaves [`PrivateSent::charged`] `None`.
+    ///
     /// # Errors
     /// [`SdkError::WouldRevert`] if it would fail or does not prove; [`SdkError::Reverted`] if it
     /// was included and reverted (only a fee fallback's note is taken in, see the module doc);
-    /// [`SdkError::Rpc`] if the sequencer fails or refuses it; [`SdkError::MissingState`] for a
-    /// note the key set cannot read, or a revert whose fee fallback cannot be taken in.
+    /// [`SdkError::Rpc`] if the sequencer fails or refuses it before it is sent;
+    /// [`SdkError::Unconfirmed`], with its hash, if it was sent and whether it is in a block is not
+    /// known (it may still land: confirm it, do not send it again); [`SdkError::MissingState`] for
+    /// a note the key set cannot read, or a revert whose fee fallback cannot be taken in.
     pub async fn send(
         &mut self,
         client: &SequencerClient,
@@ -296,25 +304,27 @@ impl Prover {
             .await
             .map_err(|err| SdkError::Rpc(format!("sendTransaction: {err}")))?
             .0;
-        let block = match confirm(client, hash, POLL, INCLUSION_TIMEOUT).await {
-            Ok(block) => block,
-            Err(SdkError::Reverted(reason)) => {
+        let block = match settled(hash, confirm(client, hash, POLL, INCLUSION_TIMEOUT).await)? {
+            Settled::Landed(block) => block,
+            Settled::Reverted(reason) => {
                 return Err(self.reverted(client, &output, &addresses, reason).await);
             }
-            Err(err) => return Err(err),
         };
         self.notes.record(&output, &self.secrets, &addresses)?;
-        let charged = client
+        let fetched = client
             .get_transaction_receipt(HashType(hash))
             .await
-            .map_err(|err| SdkError::Rpc(format!("getTransactionReceipt: {err}")))?
-            .map(|receipt| FeeFigures {
-                gas_exec: receipt.fee.gas_exec,
-                gas_stor: receipt.fee.gas_stor,
-                fee_base: receipt.fee.fee_base,
-                tip: receipt.fee.tip,
-                refund: receipt.fee.refund,
+            .map_err(|err| SdkError::Rpc(format!("getTransactionReceipt: {err}")))
+            .map(|receipt| {
+                receipt.map(|receipt| FeeFigures {
+                    gas_exec: receipt.fee.gas_exec,
+                    gas_stor: receipt.fee.gas_stor,
+                    fee_base: receipt.fee.fee_base,
+                    tip: receipt.fee.tip,
+                    refund: receipt.fee.refund,
+                })
             });
+        let charged = figures_if_fetched(fetched);
         Ok(PrivateSent {
             hash,
             block,
@@ -343,7 +353,7 @@ impl Prover {
             .as_ref()
             .and_then(|fee| fee.fallback.as_ref())
         else {
-            // No in-proof fee: a revert spends none of the key set's notes.
+            // No fallback (a declared fee): a revert spends none of the key set's notes.
             return SdkError::Reverted(reason);
         };
         let in_state = match client
@@ -534,6 +544,36 @@ fn no_publication(bodies: &[MessageBody]) -> Result<Vec<PublicationMode>, LeeErr
     }
 }
 
+/// What confirming a sent transaction found.
+#[derive(Debug, PartialEq, Eq)]
+enum Settled {
+    /// In this block, applied.
+    Landed(u64),
+    /// Included and reverted, for this reason.
+    Reverted(String),
+}
+
+/// Reads what [`confirm`] returned for the sent transaction `hash`. Any failure other than a
+/// revert leaves its outcome unknown (it may still land), so it becomes
+/// [`SdkError::Unconfirmed`] carrying the hash: the caller confirms it rather than sending it
+/// again.
+fn settled(hash: [u8; 32], confirmed: Result<u64, SdkError>) -> Result<Settled, SdkError> {
+    match confirmed {
+        Ok(block) => Ok(Settled::Landed(block)),
+        Err(SdkError::Reverted(reason)) => Ok(Settled::Reverted(reason)),
+        Err(err) => Err(SdkError::Unconfirmed {
+            hash,
+            reason: err.to_string(),
+        }),
+    }
+}
+
+/// The fee figures of a transaction that has landed: `None` if its receipt could not be read. The
+/// transaction stays landed either way, so a failed read is not an error.
+fn figures_if_fetched(fetched: Result<Option<FeeFigures>, SdkError>) -> Option<FeeFigures> {
+    fetched.ok().flatten()
+}
+
 fn would_revert(err: LeeError) -> SdkError {
     SdkError::WouldRevert(format!("{err:#}"))
 }
@@ -556,7 +596,55 @@ pub fn error_code(reason: &str) -> Option<u32> {
 
 #[cfg(test)]
 mod tests {
-    use super::error_code;
+    use super::{FeeFigures, Settled, error_code, figures_if_fetched, settled};
+    use crate::SdkError;
+
+    const HASH: [u8; 32] = [0x2B; 32];
+
+    #[test]
+    fn a_transaction_in_a_block_gives_its_block() {
+        assert_eq!(settled(HASH, Ok(7)), Ok(Settled::Landed(7)));
+    }
+
+    #[test]
+    fn a_reverted_transaction_is_reported_as_reverted() {
+        assert_eq!(
+            settled(HASH, Err(SdkError::Reverted("out of gas".to_owned()))),
+            Ok(Settled::Reverted("out of gas".to_owned()))
+        );
+    }
+
+    #[test]
+    fn a_sent_transaction_not_confirmed_carries_its_hash() {
+        for failure in [
+            SdkError::Rpc("transaction not included within 180s".to_owned()),
+            SdkError::Rpc("getTransaction: connection refused".to_owned()),
+        ] {
+            let Err(SdkError::Unconfirmed { hash, reason }) = settled(HASH, Err(failure.clone()))
+            else {
+                panic!("not an unconfirmed send: {failure:?}");
+            };
+            assert_eq!(hash, HASH);
+            assert!(reason.contains(&failure.to_string()), "{reason}");
+        }
+    }
+
+    #[test]
+    fn a_failed_receipt_fetch_leaves_a_landed_send_without_figures() {
+        let figures = FeeFigures {
+            gas_exec: 1,
+            gas_stor: 2,
+            fee_base: 3,
+            tip: 4,
+            refund: 5,
+        };
+        assert_eq!(figures_if_fetched(Ok(Some(figures))), Some(figures));
+        assert_eq!(figures_if_fetched(Ok(None)), None);
+        assert_eq!(
+            figures_if_fetched(Err(SdkError::Rpc("getTransactionReceipt".to_owned()))),
+            None
+        );
+    }
 
     #[test]
     fn the_fee_inbox_is_the_one_lez_derives() {

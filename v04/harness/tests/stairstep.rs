@@ -1,6 +1,5 @@
-//! The stairstep preset for private bidding (Plan 11, spec §3.6, ADR-079): a private bid's
-//! quote must not move while the bid is proved, so each step of the schedule outlasts the
-//! measured proving time plus the clock slack.
+//! The stairstep preset (spec §3.6, ADR-079): a price that holds still between a deshield and
+//! the bid, so within a step the quote does not move.
 //!
 //! Numbers: the Tier 2 world (R = 0.5 RAY, host ratio 200 %) with the oracle at 0.5 RAY and the
 //! type's schedule set to `stairstep_private()` (2 % rising 2.5 points every 30 min), 500_000
@@ -11,7 +10,6 @@
 use auction_engine_params::args::CollateralArgs;
 use engine_core::{
     bid::{BidQuote, quote},
-    check::MAX_SLACK_MS,
     state::{AuctionState, recs_from_schedule},
 };
 use harness::{
@@ -20,7 +18,7 @@ use harness::{
     world::RAY,
 };
 use lee::AccountId;
-use risk_core::presets::{PRIVATE_BID_PROVE_MS, stairstep_private};
+use risk_core::presets::stairstep_private;
 
 const COLLATERAL: u128 = 500_000;
 const DEBT: u128 = 600_000;
@@ -91,13 +89,7 @@ fn quoted_out(w: &World, a: &AuctionState, now_ms: u64) -> u128 {
 }
 
 #[test]
-fn stairstep_step_exceeds_measured_private_proving_time() {
-    assert_eq!(PRIVATE_BID_PROVE_MS * 3 / 2 + MAX_SLACK_MS, 1_707_300);
-    const { assert!(STEP_MS > PRIVATE_BID_PROVE_MS * 3 / 2 + MAX_SLACK_MS) };
-}
-
-#[test]
-fn stairstep_auction_quote_survives_a_proving_window() {
+fn stairstep_quote_holds_within_a_step() {
     let (w, position) = liquidated();
     let a = AuctionState::decode(
         &w.chain
@@ -112,15 +104,12 @@ fn stairstep_auction_quote_survives_a_proving_window() {
     );
 
     let first = a.start_ms.checked_add(FIRST_QUOTE_MS).expect("time fits");
-    let proving_window = PRIVATE_BID_PROVE_MS
-        .checked_mul(3)
-        .and_then(|t| t.checked_div(2))
-        .expect("the window fits");
-    let after_proving = first.checked_add(proving_window).expect("time fits");
+    let window = STEP_MS / 2;
+    let later_in_step = first.checked_add(window).expect("time fits");
     let next_step = a.start_ms.checked_add(STEP_MS).expect("time fits");
-    assert!(after_proving < next_step, "the window ends inside the step");
+    assert!(later_in_step < next_step, "the window ends inside the step");
 
     let at_first = quoted_out(&w, &a, first);
-    assert_eq!(quoted_out(&w, &a, after_proving), at_first);
+    assert_eq!(quoted_out(&w, &a, later_in_step), at_first);
     assert!(quoted_out(&w, &a, next_step) > at_first);
 }

@@ -10,11 +10,18 @@
 //! definition is the actor state on the definition account, `{ supply, minter }`; nothing but
 //! `NewDefinition` writes `(X, T)`. Each state starts with an 8-byte tag, so its encoding is never
 //! empty (empty state deletes an actor state) and a holding can never be mistaken for a definition.
+//!
+//! A holding may also be private: the token program's private PDA bound to the same seed
+//! ([`private_holding`]), with the same state. Its address takes the holder's keys, so
+//! [`TokenMsg::TransferHeld`] names both holdings instead of deriving them
+//! (`docs/spikes/S11.md`).
 
 use auction_engine_params::seeds::{combine_seeds, seed_from_str};
 use borsh::{BorshDeserialize, BorshSerialize};
 use lee_core::{
+    NullifierPublicKey,
     account::{AccountId, Actor},
+    encryption::ViewingPublicKey,
     program::PdaSeed,
 };
 
@@ -54,8 +61,9 @@ pub enum TokenMsg {
     Burn { definition: AccountId, amount: u128 },
     /// At the definition; only from its minter actor. Raises supply and credits `to`'s holding.
     MintTo { to: AccountId, amount: u128 },
-    /// At `holding_actor(T, owner, definition)`; only from an actor of the token program, with
-    /// the token program's `HOLDING` seed (a leaf). Adds `amount`.
+    /// At `holding_actor(T, owner, definition)`, or at a private holding of `(owner, definition)`
+    /// the seed authorises; only from an actor of the token program, with the token program's
+    /// `HOLDING` seed (a leaf). Adds `amount`.
     Credit {
         owner: AccountId,
         definition: AccountId,
@@ -65,10 +73,24 @@ pub enum TokenMsg {
     SupplyDown { amount: u128 },
     /// At any token actor; replies `StateReply` to `from`.
     ReadState,
-    /// At `holding_actor(T, o, definition)`; only from the owner's token actor `(o, T)`, unseeded.
+    /// At `holding_actor(T, o, definition)`, or at a holding whose recorded owner is `o`; only
+    /// from the owner's token actor `(o, T)`, unseeded.
     Debit {
         definition: AccountId,
         action: DebitAction,
+    },
+    /// At the owner's token actor `(owner, T)`; authorised; `amount` not zero.
+    /// [`TokenMsg::Transfer`] with both holdings named by address, so either may be a private
+    /// holding ([`private_holding`]), which the program cannot derive. Debits the holding at
+    /// `from_holding`, which must be `owner`'s public holding or record `owner` as its owner, and
+    /// credits `to`'s holding at `to_holding`, which must be `to`'s public holding or a private
+    /// account the `HOLDING` seed of `(to, definition)` authorises.
+    TransferHeld {
+        definition: AccountId,
+        from_holding: AccountId,
+        to: AccountId,
+        to_holding: AccountId,
+        amount: u128,
     },
 }
 
@@ -81,6 +103,12 @@ pub enum DebitAction {
     Sweep { to: AccountId, at_least: u128 },
     /// Debits `amount` and lowers the definition's supply.
     Burn { amount: u128 },
+    /// Debits `amount` and credits `to`'s holding at the address `holding`.
+    TransferTo {
+        to: AccountId,
+        holding: AccountId,
+        amount: u128,
+    },
 }
 
 /// A token definition.
@@ -153,6 +181,22 @@ pub fn holding_actor(token: AccountId, owner: AccountId, definition: AccountId) 
         AccountId::for_public_pda(&token, &holding_seed(owner, definition)),
         token,
     )
+}
+
+/// `owner`'s private holding of `definition` under the key set `(npk, vpk)`: the token program's
+/// private PDA bound to [`holding_seed`], `AccountId::for_private_pda(T, holding_seed(owner,
+/// definition), npk, vpk)`. The program cannot derive it (it never sees the keys), so messages
+/// name it ([`TokenMsg::TransferHeld`]). `owner` is whatever the holding records: the holder's
+/// regular private account or an alias of it.
+#[must_use]
+pub fn private_holding(
+    token: AccountId,
+    owner: AccountId,
+    definition: AccountId,
+    npk: &NullifierPublicKey,
+    vpk: &ViewingPublicKey,
+) -> AccountId {
+    AccountId::for_private_pda(&token, &holding_seed(owner, definition), npk, vpk)
 }
 
 /// Whether a `Debit` of `definition` from `from` may debit `receiver`: only the owner's own token
@@ -274,5 +318,113 @@ mod tests {
         assert_eq!(index(&credit), Some(5));
         assert_eq!(index(&TokenMsg::ReadState), Some(7));
         assert_eq!(index(&debit), Some(8));
+    }
+
+    /// An amount whose 16 bytes all differ, so a reordered or truncated field shows.
+    const AMOUNT: u128 = 0x0102_0304_0506_0708_090a_0b0c_0d0e_0f10;
+    /// `AMOUNT`, little-endian, as borsh writes it.
+    const AMOUNT_HEX: &str = "100f0e0d0c0b0a090807060504030201";
+    const ACCOUNT_1: &str = "0101010101010101010101010101010101010101010101010101010101010101";
+    const ACCOUNT_2: &str = "0202020202020202020202020202020202020202020202020202020202020202";
+    const ACCOUNT_3: &str = "0303030303030303030303030303030303030303030303030303030303030303";
+
+    fn hex(msg: &TokenMsg) -> String {
+        borsh::to_vec(msg)
+            .expect("encodes")
+            .iter()
+            .map(|byte| format!("{byte:02x}"))
+            .collect()
+    }
+
+    fn debit(action: DebitAction) -> TokenMsg {
+        TokenMsg::Debit {
+            definition: account(2),
+            action,
+        }
+    }
+
+    /// The bytes of the messages that existed before private holdings, as that encoding wrote
+    /// them: appending variants must not move any of them.
+    #[test]
+    fn existing_messages_keep_their_bytes() {
+        let cases = [
+            (
+                TokenMsg::Transfer {
+                    definition: account(2),
+                    to: account(3),
+                    amount: AMOUNT,
+                },
+                ["01", ACCOUNT_2, ACCOUNT_3, AMOUNT_HEX].concat(),
+            ),
+            (
+                debit(DebitAction::Transfer {
+                    to: account(3),
+                    amount: AMOUNT,
+                }),
+                ["08", ACCOUNT_2, "00", ACCOUNT_3, AMOUNT_HEX].concat(),
+            ),
+            (
+                debit(DebitAction::Sweep {
+                    to: account(3),
+                    at_least: AMOUNT,
+                }),
+                ["08", ACCOUNT_2, "01", ACCOUNT_3, AMOUNT_HEX].concat(),
+            ),
+            (
+                debit(DebitAction::Burn { amount: AMOUNT }),
+                ["08", ACCOUNT_2, "02", AMOUNT_HEX].concat(),
+            ),
+            (
+                TokenMsg::Credit {
+                    owner: account(1),
+                    definition: account(2),
+                    amount: AMOUNT,
+                },
+                ["05", ACCOUNT_1, ACCOUNT_2, AMOUNT_HEX].concat(),
+            ),
+        ];
+        for (msg, expected) in cases {
+            assert_eq!(hex(&msg), expected, "{msg:?}");
+        }
+    }
+
+    #[test]
+    fn transfer_held_is_variant_nine() {
+        let msg = TokenMsg::TransferHeld {
+            definition: account(2),
+            from_holding: account(4),
+            to: account(3),
+            to_holding: account(5),
+            amount: AMOUNT,
+        };
+        let expected = [
+            "09",
+            ACCOUNT_2,
+            &"04".repeat(32),
+            ACCOUNT_3,
+            &"05".repeat(32),
+            AMOUNT_HEX,
+        ]
+        .concat();
+        assert_eq!(hex(&msg), expected);
+    }
+
+    #[test]
+    fn transfer_to_is_action_three() {
+        let msg = debit(DebitAction::TransferTo {
+            to: account(3),
+            holding: account(5),
+            amount: AMOUNT,
+        });
+        let expected = [
+            "08",
+            ACCOUNT_2,
+            "03",
+            ACCOUNT_3,
+            &"05".repeat(32),
+            AMOUNT_HEX,
+        ]
+        .concat();
+        assert_eq!(hex(&msg), expected);
     }
 }

@@ -31,6 +31,8 @@ pub mod invariants;
 pub mod levels;
 pub mod levels_fixtures;
 pub mod pending;
+pub mod private;
+pub mod private_tokens;
 pub mod system;
 pub mod tier2;
 pub mod token_probe;
@@ -46,6 +48,13 @@ pub const CLOCK: &str = "clock";
 pub struct Key(PublicAccountSecret);
 
 impl Key {
+    /// The key of `secret`: for an account whose secret was kept elsewhere, such as a saved
+    /// one-time account.
+    #[must_use]
+    pub const fn from_secret(secret: PublicAccountSecret) -> Self {
+        Self(secret)
+    }
+
     /// The public account this key holds.
     #[must_use]
     pub fn account(&self) -> AccountId {
@@ -94,9 +103,10 @@ pub fn signer_marks(actors: &[Actor], signers: &[&Key]) -> Vec<(Actor, Authority
 ///
 /// Known differences from the LEZ sequencer: the sequencer applies the clock tick last in each
 /// block, while `set_now_ms` writes the clock account before the next send; there are no fees and
-/// no gas metering in-process (`cycles` simulates, but `send` charges nothing); `fund` force-creates
-/// accounts instead of transferring from a genesis payer; and the harness skips the sequencer's
-/// system-state guard, so the in-process run does not check it.
+/// no gas metering in-process (`cycles` simulates, but `send` charges nothing; only
+/// `send_charged` and `apply_private_charged` take a fee reserve, see `private`); `fund`
+/// force-creates accounts instead of transferring from a genesis payer; and the harness skips the
+/// sequencer's system-state guard, so the in-process run does not check it.
 pub struct Chain {
     state: V03State,
     catalog: ProgramCatalog,

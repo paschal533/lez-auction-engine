@@ -113,12 +113,16 @@ fn least_of<M: BorshDeserialize + BorshSerialize>(
 }
 
 #[test]
-fn recommended_clock_granularity_is_half_the_slack_floored_at_one() {
-    assert_eq!(recommended_clock_granularity(6_000), 3_000);
-    assert_eq!(recommended_clock_granularity(60_000), 30_000);
-    assert_eq!(recommended_clock_granularity(3), 1);
-    assert_eq!(recommended_clock_granularity(1), 1);
-    assert_eq!(recommended_clock_granularity(0), 1);
+fn recommended_clock_granularity_is_one() {
+    for slack_ms in [1, 60_000, 300_000] {
+        let granularity = recommended_clock_granularity(slack_ms);
+        assert_eq!(granularity, 1, "slack {slack_ms}");
+        // The engine accepts `1..=slack_ms + 1`.
+        assert!(
+            (1..=slack_ms + 1).contains(&granularity),
+            "slack {slack_ms}"
+        );
+    }
 }
 
 #[test]

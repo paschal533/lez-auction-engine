@@ -3,8 +3,9 @@
 A separate cargo workspace (the root one, on LEZ v0.2.4, lists `v04` in `exclude`). Design:
 [`docs/v04-port-design.md`](../docs/v04-port-design.md); plans: Plan 5 (the liquidation slice), Plan 6
 (holdings per owner and definition, system auctions and solvency), Plans 9 to 11 (Tier 2), Plan 13 (the
-re-port from LEZ v0.4.0-rc1 to v0.4.1); decisions: ADR-056 to ADR-085 in
-[`docs/design-log.md`](../docs/design-log.md) (the v0.4.1 port: ADR-083 to ADR-085).
+re-port from LEZ v0.4.0-rc1 to v0.4.1), Plan 14 (the private bid); decisions: ADR-056 to ADR-087 in
+[`docs/design-log.md`](../docs/design-log.md) (the v0.4.1 port: ADR-083 to ADR-085; the private bid: ADR-086,
+ADR-087).
 
 | Path | What |
 |---|---|
@@ -13,10 +14,11 @@ re-port from LEZ v0.4.0-rc1 to v0.4.1); decisions: ADR-056 to ADR-085 in
 | `programs/{token,oracle,mock_host}_core` | the message and state types those guests speak |
 | `engine_core` | the engine's messages, actor addresses, states and pure decision code (calls into `crates/auction_core`) |
 | `harness` | `harness::Chain`: an in-process `lee::V03State` with our guests and the clock program, signed sends, simulation (`cycles`) and harness-set time (`set_now_ms`); `World`, the deployed token, oracle, mock host and engine the tests share |
-| `sdk` | plans per instruction (`builder`: the slice; `system`: the system instructions), `simulate_with` over any state source, `fit_gas`, and `simulate` / `send` / `confirm` over a live sequencer |
+| `sdk` | plans per instruction (`builder`: the slice; `system`: the system instructions), `simulate_with` over any state source, `fit_gas`, and `simulate` / `send` / `confirm` over a live sequencer; `private`: the private bid's deshield and reshield plans and its resumable state machine; `session::private`: the driver that proves and sends them (it does not resume: its notes are in memory only, so a stopped live run cannot be continued) |
 | `sdk/examples/slice.rs` | the slice end to end on a live sequencer |
 | `sdk/examples/system.rs` | `settle_debt`, one debt auction, one surplus auction and `check_solvency` on a live sequencer |
-| `scripts/e2e.sh` | standalone sequencer, deploy, run both examples |
+| `sdk/examples/tier2.rs`, `sdk/examples/private.rs` | the Tier 2 steps, and the private bid, on a live sequencer |
+| `scripts/e2e.sh` | standalone sequencer, deploy, run the examples |
 | `CYCLES.md` | cycles and fees per instruction |
 
 ## Build and test
@@ -46,14 +48,17 @@ the guest build (`cargo build -p methods`) with every guest ELF checked against 
 (`scripts/check-elf-limits.sh`), `cargo test --workspace`, and `cargo test -p sdk --features session` (the
 session-plan tests the workspace run leaves out) on changes under `v04/`,
 `crates/auction_core/` or `crates/auction_engine_params/`. The e2e below also runs on hosted runners
-(`.github/workflows/v04-e2e.yml`: pushes to `main` that touch those paths, weekly, and on dispatch); it needs
-a LEZ build and about 54 minutes of 15 s blocks (an estimate; not re-timed since the delay stage was added).
+(`.github/workflows/v04-e2e.yml`: pushes to `main` that touch those paths, weekly, and on dispatch). The job
+runs with `E2E_PROOFS=dev` (below), so its sequencer runs with `RISC0_DEV_MODE=1`; the hosted runs at
+`RISC0_DEV_MODE=0` cited in `REQUIREMENTS.md` (S2) predate the private stage. It needs
+a LEZ build and about 75 minutes of 15 s blocks (an estimate; not re-timed since the delay stage was added,
+and the private stage, about 20 of those minutes, has not been timed at all).
 
 ## End to end on a standalone sequencer
 
 ```bash
 source ~/lez-spikes/s1/env.sh   # wherever libclang / libpcsclite come from (spike S1)
-v04/scripts/e2e.sh              # or in stages: up, deploy, slice, system, down
+v04/scripts/e2e.sh              # or in stages: up, deploy, slice, system, tier2, private, down
 ```
 
 `e2e.sh` builds (or reuses) LEZ v0.4.1's `sequencer_service` (standalone) and `wallet`, builds the
@@ -68,6 +73,24 @@ run, ADR-085), runs
 `$E2E_HOME/programs.env`) but not the slice: the system example derives its keys from `RUN_TAG` + `/system`,
 so it creates its own token definitions, oracle, mock-host params and engine config on the same deployed
 programs.
+
+The `private` stage (`cargo run -p sdk --features session --example private`, ADR-087) runs the private
+bid through the SDK: a holder shields stablecoin and native money into a private key set, a position is
+liquidated, and the flow deshields to a one-time account F, bids from F (F signs and pays its own fee),
+and reshields everything F holds back to the key set. Each privacy-preserving transaction is proved and
+sent by `sdk::session::private::Prover` against the deployed guests. It expects `private ok: deshield
+<tx>,<tx> bid <tx> reshield <tx>,...` and `private complete`, and checks that the bid filled, F ends empty,
+and a rescan of the wallet's key chain finds the reshielded notes. **By default no real proof is made:**
+`E2E_PROOFS=dev` (the default, and what CI runs) proves in risc0 dev mode and starts the sequencer with
+`RISC0_DEV_MODE=1`, whose verifier accepts dev-mode receipts (LEZ's own integration tests run the same
+way). The sequencer then runs in dev mode for the whole e2e run, every stage and not only `private`; the
+other stages send public transactions only, which carry no proof, so it does not affect them. The
+private stage needs a fresh `up`: its key set derives deterministically from the e2e wallet's seed, so a
+second run on the same sequencer would try to create the same private account again. The circuit and the
+guests still execute, so the fees, the classifier and the settlement are the sequencer's own.
+`E2E_PROOFS=real v04/scripts/e2e.sh` proves for real (set before `up`; much slower, an owner run, not yet
+timed). Amounts are public: what the flow hides is which private owner funded F, and who holds the
+collateral afterwards. The stage is built and has not yet been run, in either mode.
 
 `SLACK_MS` (the config's clock slack, ADR-058) defaults to 60 s in the example; the in-process harness uses
 6 s (`harness::world::SLACK_MS`). A 15 s-block sequencer needs at least 60 s, since a claim must lie within
@@ -153,8 +176,9 @@ stays under 3 % of the cap.
 - Every instruction fits under the 10M gas cap (`Liquidate`, the largest: 948,895 cycles, 9.5 %, under the
   legacy preset, and 998,889, 9.99 %, at a price of 2,000,000 under the Tier 2 preset, on LEZ v0.4.1 after
   Plan 13; CYCLES.md), and simulate-then-send predicts what the sequencer charges (ADR-061).
-  Plan 12 status (built on a branch, not merged): `Liquidate` at a price of 2,000,000 measures 1,004,761
-  cycles (10.05 %), and up to 1,047,670 (10.48 %) while a shortfall is booked or a change is queued. The
+  Plan 12 status (built on a branch, not merged): `Liquidate` at a price of 2,000,000 measures 1,005,517
+  cycles (10.06 %), and up to 1,048,426 (10.48 %) while a shortfall is booked or a change is queued (measured
+  again after the token's private holdings). The
   `Liquidate` budget was raised from 1,000,000 to 1,100,000 on 2026-12-04 and now also gates those states.
   The budget is a regression gate at 11 % of the gas cap, not a limit (CYCLES.md, "Plan 12: the `Liquidate`
   budget and the states it gates"). The full workspace test and the live end-to-end run have not been run
@@ -191,7 +215,7 @@ stays under 3 % of the cap.
   position is liquidated in room-fitted chunks under increasing nonces; `LiquidatePosition` carries `max_debt`
   and `min_remainder` (`max_debt = u128::MAX` is v2). The mock host's price convention is corrected to
   collateral per coin, and the harness's host ratio is now 200 % (`MIN_CR_RAY = 2 * RAY`).
-- **A stairstep schedule preset for private bidding** (ADR-079): `risk_core::presets::stairstep_private()`.
+- **A stairstep schedule preset** (ADR-079): `risk_core::presets::stairstep_private()`, a price that holds still between a deshield and the bid.
 - **Migration.** Local 0.4 state does not decode after Plan 11: `RiskArgs` and the messages and states listed
   in `docs/v04-port-design.md` §3 gained appended fields. In particular an observation in flight
   (`PendingObserve`) from before the change does not decode. Recreate local state; tags are unchanged.
@@ -217,6 +241,27 @@ stays under 3 % of the cap.
   on 2026-12-01 (no 6078 refusal at a 1 s granularity, 100 transactions, none reverted). There is no hosted
   CI run on v0.4.1 yet. Cycles are re-measured in `CYCLES.md` ("Plan 13 re-measure"): `SetPauseLevel`'s
   budget rose from 400,000 to 470,000, and the other budgets hold.
+
+## What Plan 14 adds (the private bid, on a branch)
+
+- **Private holdings of the token** (ADR-086). `TokenMsg::TransferHeld` and `DebitAction::TransferTo` let a
+  balance sit on the token program's private PDA bound to the existing holding seed. Two checks are wider (a
+  debit from the owner a holding records, a credit at a receiver the holding seed authorises) and one guard is
+  new (a holding refuses a payment to the owner it records). The engine's source is unchanged; its image and
+  the mock host's moved because they compile the token's message types (`CYCLES.md`, "Private holdings of the
+  token"; no budget moved).
+- **The private bid** (ADR-087, closes D13-1). `sdk::private`: two deshields (native money for fees, then the
+  stablecoin) from the bidder's private holdings to a one-time public account F, each paying its fee in its
+  proof; the ordinary public bid, signed and paid by F; then reshields of everything F holds to fresh owner and
+  holding aliases of the bidder's key set, with a receipt per holding. No proof reads the clock, so
+  `recommended_clock_granularity` returns 1 and the stairstep preset is no longer tied to a proving time.
+- **Evidence scope.** In-process with dev-mode proofs (`RISC0_DEV_MODE=1`: the circuit and the guests execute
+  and settlement runs, no real proof is made): `harness/tests/private_probe.rs`, `private_holdings.rs`,
+  `private_holdings_guards.rs`, `sdk/tests/private_plans/` and `sdk/tests/private_bid/` (the whole flow
+  against a liquidated position). Built, not yet run: the `private` e2e stage above. Not yet shown: a real
+  proof and its proving time, fees, tips and refunds on a sequencer, and the wallet rescan. The full
+  workspace test has not been run for Plan 14. What stays public, and what the bidder must keep secret:
+  [`docs/PRIVACY.md`](../docs/PRIVACY.md).
 
 ## Deferred
 

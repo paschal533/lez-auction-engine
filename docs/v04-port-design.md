@@ -14,7 +14,7 @@ Background and upstream status: `docs/research/2026-10-31-lez-0.4-port-research.
 
 Scope: how each engine instruction becomes an actor conversation, where each piece of state lives, how
 authorization and the RFP invariants survive, and what to build first. Out of scope: the private path
-(PRIV/PA rows stay M4), the Basecamp app, and the FFI ABI (ADR-055 survives; only `lez_core` moves).
+(the private bid was built later, in Plan 14: ADR-086, ADR-087), the Basecamp app, and the FFI ABI (ADR-055 survives; only `lez_core` moves).
 
 Blocked upstream (research §1, §3-§5):
 

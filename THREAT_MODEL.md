@@ -82,6 +82,60 @@ The 0.4 engine (ADR-056 to ADR-061) replaces the v0.2.4 authentication above wit
 - **Accepted (Plan 6).** An unsigned or underfunded surplus or debt take fails with the token's error (as R-9c for bids). A donation to a surplus vault after its auction ended stays there (close needs a live auction); a donation before the start is returned and booked (`donation_to_a_future_surplus_vault_is_returned_and_booked`). SDK plans declare the actors a run *may* touch (ruling R-8b), so a 1-unit buffer donation cannot make a keeper's `CheckSolvency` or `Start*` revert at full gas (`check_solvency_plan_survives_a_donation_to_the_buffer`); one race remains: a plan built while `unbacked_debt` is 0 omits the buffer's burn pair, so a shortfall booked together with a buffer credit before inclusion reverts it at its gas limit (ADR-061), and the keeper re-plans.
 - **Accepted (Plan 12, ADR-081, built on a branch): the admin reference price has no bound in time.** With `loosen_delay_ms > 0` an admin change that loosens waits at least the delay, but `protocol_token_ref_price` is exempt in both directions so that it can track the market. Each `SetEngineParams` may move it within [old / 2, 2 · old] (ADR-031). That bound is per transaction: a price-only message reads no clock, so N consecutive transactions move the price by up to 2^N with no wait, and after a few steps the reference-oracle reading is outside its sanity window and the system auctions price from the admin's number. A holder of the admin key can therefore set the price basis of the surplus and debt auctions at once. What limits the damage is `max_mint_per_auction` per debt auction, the mint bucket when it is on (`EngineExtArgs::recommended()` leaves it off; `recommended_for` turns it on) and `surplus_lot` per surplus auction. The engine does not bound the drift; deployments that issue a protocol token should turn the mint bucket on. Details: `docs/architecture/security-checklist.md`, "Admin key (ADR-081)".
 
+## Private bid (Plan 14, `v04/`, ADR-086, ADR-087; built on a branch)
+
+A private bid is three steps around a one-time public account `F`: deshields from the bidder's private holdings to
+`F` (two transactions), an ordinary public bid signed and paid by `F`, and reshields of everything `F` holds to fresh
+aliases of the bidder's key set. The engine's logic did not change; the token gained private holdings. What is public
+and what the bidder must do is in [`docs/PRIVACY.md`](docs/PRIVACY.md). Evidence levels: the tests below run
+in-process with dev-mode proofs (`RISC0_DEV_MODE=1`: the circuit and the guests execute and settlement runs, but no
+real proof is made or verified). The live `private` stage of `v04/scripts/e2e.sh` is built and has not been run, so
+nothing here is shown on a sequencer, with real proofs, or with a sequencer's fees.
+
+| # | Threat | Mitigation here | Test |
+|---|---|---|---|
+| P1 | Linking `F` to its bidder by amount and timing: the deshields, the bid and the reshields are public with their amounts and times, so an observer can match a deshield to a bid | **Accepted and documented.** Not hidden by design (spec §5.5). What stays hidden is which private owner funded `F` and who holds the collateral afterwards, and only among the private holders who could have funded that amount: shields are public with their amounts and, unless they name their target by aliases, name the private account and holding they fund, so with few private holders of the stablecoin the funder can be inferred by elimination from the shield and deshield amounts. The live example and the in-process test bench shield without aliases. `docs/PRIVACY.md` advises deshielding round amounts ahead of time (not enforced) | `shield_target_can_be_blinded` (neither the owner nor the holding appears in the encoded shield or deshield) |
+| P2 | Losing `F`'s key between steps, after funds reached `F` and before the reshield | **Mitigated by the saved state.** The caller saves the flow state before every send; it holds `F`'s key and what is in flight, and a resumed flow asks whether the transaction in flight landed instead of sending it again. A reshield that does not land ends in a pending result naming `F` and what it holds. The saved state is a secret: it links `F` to the bidder. Resume is shown for the state machine and, in-process, for the bid; the live driver does not resume (its prover's notes are in memory only, and it refuses the confirmation a resumed flow asks for), so for a live run the saved state is a backup of `F`'s key and the receipts, not a way to continue | `flow_state_round_trips`, `a_flow_stopped_after_the_bid_resumes`, `a_failed_reshield_is_pending_and_names_the_one_time_account`, `a_finished_flow_resumes_to_done_and_sends_nothing` |
+| P3 | Theft or inflation through the token's two widened checks: a debit accepted from the owner a holding records, a credit accepted at a receiver the holding seed authorises (ADR-086) | The debit needs the recorded owner's authorisation and, for a private holding, the holding's key in the proof; a credit's only authorisation is its holding seed (`credit_at` attaches no grant); a holding's recorded owner and definition are those of its seed and never change. Argument per check: ADR-086 and `docs/architecture/security-checklist.md` | `a_credit_to_an_address_that_is_not_a_holding_is_refused`, `a_credit_authorised_by_another_owners_holding_seed_is_refused`, `transfer_held_into_another_owners_holding_is_refused`, `only_the_recorded_owner_debits_a_private_holding`, `a_holding_of_another_definition_cannot_be_debited_as_this_one`, `a_debit_from_outside_the_token_program_is_refused`, `transfer_held_to_its_own_holding_is_refused`, `an_uninitialised_private_pda_cannot_be_debited`, `a_credit_with_an_authorisation_the_token_did_not_grant_is_refused`, `a_credit_carries_only_its_holding_seed`, property `supply_is_conserved_across_the_boundary` (`v04/harness/tests/private_holdings_guards.rs`) |
+
+Residuals:
+
+- **Reuse of `F` links bids.** The SDK refuses to plan a one-time account twice, checked against the saved flows the
+  caller passes it (`a_one_time_account_is_never_planned_twice`); it cannot see flows it is not given.
+- **A late reshield and dust.** A reshield reported as not landed that lands later gets its receipt only if `F`'s
+  balance of that asset reads zero at the next read (`a_reshield_that_lands_after_all_keeps_its_receipt`). Anyone can
+  send dust to `F` at that moment: that read then drops the reshield from the flow state without a receipt. The
+  aliases remain in the state saved before that read (its `round`), from which `sdk::private::receipt` rebuilds the
+  receipt; a receipt rebuilt this way is valid only if that reshield did land, so the bidder confirms its note is on
+  chain. The bidder keeps every saved state until its receipts are confirmed. Without the receipt or such a
+  state the holding cannot be spent: the owner alias is random and exists only there (a rescan of the wallet
+  finds the note, not the alias; from the SDK's plans and the LEZ source, not run), so the funds are stuck. The rule also misfires when a bid reported as not
+  landed lands later and spends all of `F`'s stablecoin: the next read records a receipt for a stablecoin
+  reshield that never landed, and the outcome stays refused (read from the state machine's code; no test runs
+  it).
+- **Dust keeps a flow from completing.** After the native reshield `F` holds no native money. Anyone can send
+  `F` one unit of stablecoin: the next read is not empty, the flow draws a token reshield `F` cannot pay for, it
+  never completes and `release` refuses. One unit of native money instead costs the bidder another in-proof fee
+  to reshield it. Nothing is lost beyond fees. The caller stops and keeps the receipts already in the saved
+  state; the live example stops at a reshield that does not land and after four reshield rounds. Future work: a
+  result that completes with a residue below the cost of moving it (read from the state machine's code; no test
+  runs it).
+- **Resends cost fees.** A deshield reported as not landed is sent again, and an in-proof transaction that is
+  included but reverts still pays its fee (from the LEZ source; the SDK records the note the fee leaves). `Abandon`
+  is safe only once the deshield in flight is known not to land.
+- **In-proof fee surplus is kept as a tip.** The plans set no refund target, so an over-priced in-proof fee is lost
+  to the block, not returned (from the LEZ source, not run).
+- **Spends of one private account are sequenced.** An old proof stays valid until its notes are spent, whatever the
+  time or the recipient's state (`an_old_proof_settles_after_time_and_state_move`); two spends of one account cannot
+  both settle (`two_deshields_from_one_holding_must_be_sequenced`), and the SDK makes a second flow wait.
+- **The token refuses a transfer between two holdings recorded to the same owner id** (`token: SelfTransfer`; it
+  follows from the holding-side guard, whose test covers the same-holding case). The flow never needs one.
+- **A third party cannot pay a private holding** (S11, R14-4, from the LEZ source), so the engine cannot pay out to a
+  private recipient directly.
+- **Dev-mode end to end.** By default the e2e's sequencer and prover run in risc0 dev mode (`E2E_PROOFS=dev`): no
+  real proof is made, and the sequencer accepts dev-mode receipts for the whole run. `E2E_PROOFS=real` is the
+  real-proof mode; it has not been run or timed. A production sequencer must not run in dev mode.
+
 ## Engine freeze recovery (ops runbook)
 
 1. `check_solvency` froze the host: `ProtocolParameters.is_frozen == true` is the current freeze state. `Accounting.host_frozen_by_engine == true` only says the engine has frozen this host **at least once**: the engine sets it on every Freeze and never clears it, so it stays `true` after an unfreeze and is not a current-state flag.

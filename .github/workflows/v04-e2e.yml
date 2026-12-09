@@ -1,6 +1,10 @@
 name: v04-e2e
 # The LEZ v0.4.1 port (Plan 13) end to end on a hosted runner: v04/scripts/e2e.sh starts a standalone
-# sequencer, deploys the five guests, and runs the `slice`, `system` and `tier2` examples against it.
+# sequencer, deploys the five guests, and runs the `slice`, `system`, `tier2` and `private` examples
+# against it. The private bid proves in risc0 dev mode (e2e.sh's default E2E_PROOFS=dev): no real
+# proof is made, and the sequencer is started with RISC0_DEV_MODE=1 so that it accepts dev-mode
+# receipts. The job's RISC0_DEV_MODE=0 below is the default for everything else; e2e.sh sets the
+# sequencer's and the example's explicitly.
 # It takes one stage per call, so each stage is its own step (the sequencer keeps running between
 # them). A cold run builds LEZ (sequencer and wallet, cached below) and the guests, then waits on
 # 15 s blocks; plan for well over an hour cold.
@@ -24,9 +28,10 @@ concurrency:
 jobs:
   v04-e2e:
     runs-on: ubuntu-22.04
-    # First hosted run (cold LEZ cache) took 59m30s; step budgets sum to 180, about twice each measured step
-    # (tier2: about 29 min of 15 s blocks by estimate, budget 45).
-    timeout-minutes: 195
+    # First hosted run (cold LEZ cache) took 59m30s; step budgets sum to 220, about twice each measured step
+    # (tier2: about 29 min of 15 s blocks by estimate, budget 45; private: about 20 min by estimate,
+    # not yet timed, budget 40).
+    timeout-minutes: 235
     env:
       RISC0_DEV_MODE: "0"
     steps:
@@ -79,7 +84,7 @@ jobs:
             ~/lez-target/lez-v041/release/sequencer_service
             ~/lez-target/lez-v041/release/wallet
           key: lez-v041-${{ hashFiles('v04/scripts/e2e.sh', 'v04/rust-toolchain.toml') }}-ubuntu-22.04-v1
-      # e2e.sh takes one stage per call, so `deploy slice system tier2` cannot be one step. `all` would wipe
+      # e2e.sh takes one stage per call, so `deploy slice system tier2 private` cannot be one step. `all` would wipe
       # the sequencer `up` started (and refuses to run beside it), so the stages run separately.
       - name: deploy the guests
         timeout-minutes: 30
@@ -93,13 +98,16 @@ jobs:
       - name: tier2
         timeout-minutes: 45
         run: v04/scripts/e2e.sh tier2
+      - name: private
+        timeout-minutes: 40
+        run: v04/scripts/e2e.sh private
       - name: stop the sequencer
         if: always()
         run: v04/scripts/e2e.sh down
       - name: e2e summary
         if: always()
         run: |
-          for f in sequencer slice system tier2; do
+          for f in sequencer slice system tier2 private; do
             { echo "### $f.log (last 50 lines)"; echo '```'; tail -n 50 "$E2E_HOME/$f.log" 2>/dev/null || echo "missing $E2E_HOME/$f.log"; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
           done
       # Explicit files only: never $E2E_HOME itself (the wallet directory holds the throwaway keys).
@@ -112,5 +120,6 @@ jobs:
             ${{ env.E2E_HOME }}/slice.log
             ${{ env.E2E_HOME }}/system.log
             ${{ env.E2E_HOME }}/tier2.log
+            ${{ env.E2E_HOME }}/private.log
             ${{ env.E2E_HOME }}/programs.env
           if-no-files-found: warn

@@ -22,12 +22,25 @@
 #      delay after its claim), its early ApplyPending is refused with 6080 (simulated), and once due
 #      it applies, printing "delay ok:"; level 3
 #      settles; expects "tier2 complete"),
-#   9. stop the sequencer by its exact process name.
-# `e2e.sh` (or `e2e.sh all`) runs every step; `up`, `deploy`, `slice`, `system`, `tier2`, `down` run
-# them in stages. Exits non-zero on any failed step. Runs locally and on hosted CI
+#   9. run the `private` example (Plan 14, ADR-087): a holder shields stablecoin and native money
+#      into a private key set, a position is liquidated, and the SDK's private bid deshields to a
+#      one-time account F, bids from F and reshields everything F holds; it checks that F paid its
+#      own bid, ends empty, and that the wallet's rescan finds the reshielded notes (expects
+#      "private ok:" and "private complete"; its key set derives from the wallet's seed, so the
+#      stage runs once per `up`),
+#  10. stop the sequencer by its exact process name.
+# `e2e.sh` (or `e2e.sh all`) runs every step; `up`, `deploy`, `slice`, `system`, `tier2`, `private`,
+# `down` run them in stages. Exits non-zero on any failed step. Runs locally and on hosted CI
 # (.github/workflows/v04-e2e.yml, which runs the stages as separate steps): it needs a few GB of
-# LEZ build and about 54 minutes of 15 s blocks (the tier2 stage alone about 29, including the 4 minute delay
-# wait: 60 s of slack plus the 180 s delay; estimated from the earlier runs, not yet re-timed).
+# LEZ build and about 75 minutes of 15 s blocks (the tier2 stage alone about 29, including the 4 minute delay
+# wait: 60 s of slack plus the 180 s delay; the private stage about 20; estimates, not yet timed).
+#
+# Proofs (the private stage): E2E_PROOFS=dev (the default) proves in risc0 dev mode, which makes no
+# real proof, and `up` starts the sequencer with RISC0_DEV_MODE=1, whose verifier then accepts
+# dev-mode receipts (LEZ v0.4.1 `Proof::is_valid_for`; LEZ's own integration tests run this way).
+# E2E_PROOFS=real proves for real and starts the sequencer with dev mode off: much slower, and an
+# owner-run setting. The mode is fixed when `up` starts the sequencer and recorded in programs.env;
+# the other stages send public transactions only, which it does not affect.
 #
 # Environment (all optional):
 #   LEZ_DIR        LEZ checkout at v0.4.1          (default ~/lez-spikes/lez-v041, cloned if absent)
@@ -36,6 +49,8 @@
 #   E2E_HOME       sequencer home + wallet, wiped  (default ~/lez-e2e/v041)
 #   ENV_SH         sourced first (libclang, libpcsclite sysroot; default ~/lez-spikes/s1/env.sh if present)
 #   RUN_TAG        passed to the examples: fresh session keys per tag
+#   E2E_PROOFS     dev (default) or real: how the private stage proves, and the sequencer's
+#                  RISC0_DEV_MODE (see above)
 #   SLACK_MS       passed to the examples: the config's clock slack (default 60000: a 15 s-block
 #                  sequencer needs >= 60 s of clock slack, ADR-058; the in-process harness uses 6 s)
 #   CLOCK_GRANULARITY_MS  passed to the examples: the config's clock granularity; time claims and
@@ -72,10 +87,14 @@ DEPLOYED_GUESTS=(token oracle mock_host relay engine)
 SEGMENT_DATA_LEN=$((96 * 1024))
 export LEE_WALLET_HOME_DIR="$E2E_HOME/wallet"
 export LEE_WALLET_PASSWORD=""
+E2E_PROOFS="${E2E_PROOFS:-dev}"
+[[ "$E2E_PROOFS" == dev || "$E2E_PROOFS" == real ]] || { echo "e2e: E2E_PROOFS is dev or real" >&2; exit 2; }
 
 step() { echo; echo "== $*"; }
 die() { echo "e2e: $*" >&2; exit 1; }
 wallet() { "$BIN/wallet" "$@"; }
+# RISC0_DEV_MODE for the sequencer and the private example under the proving mode $1.
+dev_mode() { if [[ "$1" == dev ]]; then echo 1; else echo 0; fi; }
 
 # The checkout is always needed (sequencer and wallet configs), even when the binaries are reused
 # (a CI cache restores the binaries only).
@@ -98,7 +117,7 @@ build_lez() {
 }
 
 build_v04() {
-  ( cd "$V04" && cargo build -p methods && cargo build -p sdk --features session --example slice --example system --example tier2 )
+  ( cd "$V04" && cargo build -p methods && cargo build -p sdk --features session --example slice --example system --example tier2 --example private )
   local g elfs=()
   for g in "${DEPLOYED_GUESTS[@]}"; do
     [[ -f "$GUESTS/$g.bin" && -f "$GUESTS/$g" ]] || die "missing guest $GUESTS/$g or $GUESTS/$g.bin"
@@ -121,8 +140,9 @@ start_sequencer() {
     --config "$LEZ_DIR/lez/sequencer/service/networks/local.json" \
     --funding-public-key "$FUNDING_KEY" --create-channel
   trap stop_sequencer EXIT
-  ( cd "$E2E_HOME" && RUST_LOG=info,risc0_zkvm=warn,kameo=warn \
+  ( cd "$E2E_HOME" && RUST_LOG=info,risc0_zkvm=warn,kameo=warn RISC0_DEV_MODE="$(dev_mode "$E2E_PROOFS")" \
       setsid nohup "$BIN/sequencer_service" start seq_home >> sequencer.log 2>&1 < /dev/null & )
+  echo "sequencer proofs: $E2E_PROOFS (RISC0_DEV_MODE=$(dev_mode "$E2E_PROOFS"))"
   for _ in $(seq 1 60); do
     if ss -ltn | grep -q ":$RPC_PORT "; then echo "sequencer up ($E2E_HOME/sequencer.log)"; return; fi
     sleep 2
@@ -167,8 +187,8 @@ deploy_all() {
   HOST_PROGRAM=$(deploy mock_host); RELAY_PROGRAM=$(deploy relay)
   ENGINE_PROGRAM=$(deploy engine)
   export TOKEN_PROGRAM ORACLE_PROGRAM HOST_PROGRAM RELAY_PROGRAM ENGINE_PROGRAM
-  printf 'TOKEN_PROGRAM=%s\nORACLE_PROGRAM=%s\nHOST_PROGRAM=%s\nRELAY_PROGRAM=%s\nENGINE_PROGRAM=%s\nPAYER=%s\n' \
-    "$TOKEN_PROGRAM" "$ORACLE_PROGRAM" "$HOST_PROGRAM" "$RELAY_PROGRAM" "$ENGINE_PROGRAM" "$PAYER" \
+  printf 'TOKEN_PROGRAM=%s\nORACLE_PROGRAM=%s\nHOST_PROGRAM=%s\nRELAY_PROGRAM=%s\nENGINE_PROGRAM=%s\nPAYER=%s\nE2E_PROOFS=%s\n' \
+    "$TOKEN_PROGRAM" "$ORACLE_PROGRAM" "$HOST_PROGRAM" "$RELAY_PROGRAM" "$ENGINE_PROGRAM" "$PAYER" "$E2E_PROOFS" \
     | tee "$E2E_HOME/programs.env"
 }
 
@@ -177,7 +197,9 @@ run_example() {
   local log="$E2E_HOME/$1.log"
   # Tested by `if !`, so `set -e` does not abort here and the message is printed (`pipefail`
   # makes a failed example fail the pipeline even though `tee` succeeds).
-  if ! ( cd "$V04" && cargo run -q -p sdk --features session --example "$1" ) 2>&1 | tee "$log"; then
+  # The private example proves in the mode the sequencer was started in (E2E_PROOFS, above).
+  if ! ( cd "$V04" && RISC0_DEV_MODE="$(dev_mode "$E2E_PROOFS")" \
+      cargo run -q -p sdk --features session --example "$1" ) 2>&1 | tee "$log"; then
     die "the $1 example failed (log $log)"
   fi
   grep -q "^$1 complete\$" "$log" || die "no '$1 complete' in $log"
@@ -189,6 +211,10 @@ run_example() {
     grep -q '^health_cap ok: ' "$log" || die "no 'health_cap ok:' in $log"
     grep -q '^chunks ok: ' "$log" || die "no 'chunks ok:' in $log"
     grep -q '^delay ok: ' "$log" || die "no 'delay ok:' in $log"
+  fi
+  # The private example names the deshields, the bid and the reshields it sent (Plan 14, ADR-087).
+  if [[ "$1" == private ]]; then
+    grep -q '^private ok: deshield .* bid .* reshield ' "$log" || die "no 'private ok:' in $log"
   fi
 }
 
@@ -211,15 +237,17 @@ case "${1:-all}" in
     step "the slice"; run_example slice
     step "the system instructions"; run_example system
     step "the Tier 2 risk features"; run_example tier2
+    step "the private bid"; run_example private
     step "stop the sequencer"; stop_sequencer; trap - EXIT
-    echo "e2e: slice complete, system complete, tier2 complete" ;;
+    echo "e2e: slice complete, system complete, tier2 complete, private complete" ;;
   # Stages, for a session that cannot hold one long command: the sequencer keeps running between
   # them (no EXIT trap); `down` stops it.
-  up) up; trap - EXIT; printf 'PAYER=%s\n' "$PAYER" > "$E2E_HOME/programs.env" ;;
+  up) up; trap - EXIT; printf 'PAYER=%s\nE2E_PROOFS=%s\n' "$PAYER" "$E2E_PROOFS" > "$E2E_HOME/programs.env" ;;
   deploy) load_env; step "deploy the guests"; deploy_all ;;
   slice) load_env; step "the slice"; run_example slice; echo "e2e: slice complete" ;;
   system) load_env; step "the system instructions"; run_example system; echo "e2e: system complete" ;;
   tier2) load_env; step "the Tier 2 risk features"; run_example tier2; echo "e2e: tier2 complete" ;;
+  private) load_env; step "the private bid"; run_example private; echo "e2e: private complete" ;;
   down) step "stop the sequencer"; stop_sequencer ;;
-  *) echo "usage: $0 [all|up|deploy|slice|system|tier2|down]" >&2; exit 2 ;;
+  *) echo "usage: $0 [all|up|deploy|slice|system|tier2|private|down]" >&2; exit 2 ;;
 esac

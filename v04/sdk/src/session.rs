@@ -7,7 +7,10 @@
 //! `ORACLE_PROGRAM`, `HOST_PROGRAM`, `RELAY_PROGRAM`, `ENGINE_PROGRAM` (the deployed program
 //! accounts); `PAYER`, the fee payer whose key the wallet (`LEE_WALLET_HOME_DIR`) holds; optional
 //! `SLACK_MS` and `CLOCK_GRANULARITY_MS`. Every other actor signs with a key derived from the session tag and its label;
-//! only the payer pays fees.
+//! only the payer pays fees, except in the private bid ([`private`], `examples/private.rs`), where
+//! the accounts that sign pay for themselves.
+
+pub mod private;
 
 use std::{collections::BTreeMap, env, error::Error, str::FromStr, time::Duration};
 
@@ -240,6 +243,12 @@ impl Live {
             tag,
             keys: BTreeMap::from([(payer, payer_key)]),
         })
+    }
+
+    /// The wallet the session loads programs with and reads key types and the zone from.
+    #[must_use]
+    pub const fn wallet(&self) -> &Wallet {
+        &self.wallet
     }
 
     /// The signer `label` (key derived from the session tag); it signs every later send.

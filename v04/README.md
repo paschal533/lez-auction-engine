@@ -47,13 +47,14 @@ the guest build (`cargo build -p methods`) with every guest ELF checked against 
 session-plan tests the workspace run leaves out) on changes under `v04/`,
 `crates/auction_core/` or `crates/auction_engine_params/`. The e2e below also runs on hosted runners
 (`.github/workflows/v04-e2e.yml`: pushes to `main` that touch those paths, weekly, and on dispatch); it needs
-a LEZ build and about 54 minutes of 15 s blocks (an estimate; not re-timed since the delay stage was added).
+a LEZ build and about 75 minutes of 15 s blocks (an estimate; not re-timed since the delay stage was added,
+and the private stage, about 20 of those minutes, has not been timed at all).
 
 ## End to end on a standalone sequencer
 
 ```bash
 source ~/lez-spikes/s1/env.sh   # wherever libclang / libpcsclite come from (spike S1)
-v04/scripts/e2e.sh              # or in stages: up, deploy, slice, system, down
+v04/scripts/e2e.sh              # or in stages: up, deploy, slice, system, tier2, private, down
 ```
 
 `e2e.sh` builds (or reuses) LEZ v0.4.1's `sequencer_service` (standalone) and `wallet`, builds the
@@ -68,6 +69,23 @@ run, ADR-085), runs
 `$E2E_HOME/programs.env`) but not the slice: the system example derives its keys from `RUN_TAG` + `/system`,
 so it creates its own token definitions, oracle, mock-host params and engine config on the same deployed
 programs.
+
+The `private` stage (`cargo run -p sdk --features session --example private`, ADR-087) runs the private
+bid through the SDK: a holder shields stablecoin and native money into a private key set, a position is
+liquidated, and the flow deshields to a one-time account F, bids from F (F signs and pays its own fee),
+and reshields everything F holds back to the key set. Each privacy-preserving transaction is proved and
+sent by `sdk::session::private::Prover` against the deployed guests. It expects `private ok: deshield
+<tx>,<tx> bid <tx> reshield <tx>,...` and `private complete`, and checks that the bid filled, F ends empty,
+and a rescan of the wallet's key chain finds the reshielded notes. **By default no real proof is made:**
+`E2E_PROOFS=dev` (the default, and what CI runs) proves in risc0 dev mode and starts the sequencer with
+`RISC0_DEV_MODE=1`, whose verifier accepts dev-mode receipts (LEZ's own integration tests run the same
+way). The sequencer then runs in dev mode for the whole e2e run, every stage and not only `private`; the
+other stages send public transactions only, which carry no proof, so it does not affect them. The
+private stage needs a fresh `up`: its key set derives deterministically from the e2e wallet's seed, so a
+second run on the same sequencer would try to create the same private account again. The circuit and the guests still execute, so the fees, the classifier and the settlement are the
+sequencer's own. `E2E_PROOFS=real v04/scripts/e2e.sh` proves for real (set before `up`; much slower, an
+owner run). Amounts are public: what the flow hides is which private owner funded F, and who holds the
+collateral afterwards.
 
 `SLACK_MS` (the config's clock slack, ADR-058) defaults to 60 s in the example; the in-process harness uses
 6 s (`harness::world::SLACK_MS`). A 15 s-block sequencer needs at least 60 s, since a claim must lie within

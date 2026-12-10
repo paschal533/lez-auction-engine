@@ -982,7 +982,7 @@ depending on target.
 - **Tests as built.** `classification_covers_every_field` (`v04/engine_core/src/classify_tests.rs`); the rest
   in `v04/harness/tests/delayed_loosening.rs` and `delayed_collateral.rs`, plus the pause-level cases
   (`lowering_the_pause_level_is_delayed`, `raising_the_pause_level_clears_a_pending_lower`).
-  The tier2 e2e has a delay step (`delay ok:`); it has not been run for Plan 12.
+  The tier2 e2e has a delay step (`delay ok:`); it passed on a standalone sequencer on 2026-12-06.
 
 ### 3.9 E9 — The five F8 gaps (F8)
 

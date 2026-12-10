@@ -22,3 +22,7 @@ token_core.workspace = true
 engine_core.workspace = true
 auction_engine_params.workspace = true
 risk_core = { workspace = true, features = ["borsh", "presets"] }
+
+[dev-dependencies]
+# `tests/private_holdings_guards.rs`: the supply-conservation property.
+proptest = "1"

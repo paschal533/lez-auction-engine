@@ -278,10 +278,9 @@ added. Tests: `slope_above_50_000_is_refused`, `floor_above_the_max_discount_is_
 
 **Stairstep schedule (ADR-079).** The schedule is a `CollateralArgs` field, not a `RiskArgs` one;
 the SDK offers a preset for it, `risk_core::presets::stairstep_private()` = `stairstep(200, 250, 4,
-1_800_000)`: a 200 bps start, a 250 bps rise, 4 levels, 1_800_000 ms steps and 1 ms risers, for
-deployments whose bidders prove privately. It is an off-chain value like the other presets and is
-checked by `Schedule::new` like any schedule; `PRIVATE_BID_PROVE_MS` (938_200) is its design input,
-not a parameter. See `pricing-model.md` §1.
+1_800_000)`: a 200 bps start, a 250 bps rise, 4 levels, 1_800_000 ms steps and 1 ms risers, a price
+that holds still between a deshield and the bid. It is an off-chain value like the other presets and is
+checked by `Schedule::new` like any schedule; it is not tied to a proving time. See `pricing-model.md` §1.
 
 **The recommended preset needs a short feed max age.** By R9-3 it validates only when the type's
 `max_oracle_age_ms` lies in 300_000..=1_499_999 (spacing `<= max_age`; stale 3_600_000 `> max_age`;

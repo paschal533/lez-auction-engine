@@ -58,10 +58,11 @@ Most of the on-chain work already runs, on two engines that share one pure Rust 
 
 Every hard requirement maps to evidence, a milestone or a stated gap in
 [`REQUIREMENTS.md`](https://github.com/paschal533/lez-auction-engine/blob/main/REQUIREMENTS.md), and CI fails if
-any cited test, script or document goes missing. Eight rows are partial now; each names the milestone that closes
-it (see "Requirements status").
+any cited test, script or document goes missing. Eight rows are partial on `main`, and five more on the Plan 14
+branch (the private bid); each names the milestone that closes it (see "Requirements status").
 
-What is not built, and what the grant funds: the private-account path for liquidate, bid and settle; the core
+What is not built, and what the grant funds: the private-account path for liquidate and settle, and a live,
+real-proof run of the private bid built on a branch; the core
 module, CLI and mini-app on the 0.4 engine (they drive the v0.2.4 engine today); a reference liquidator bot; the
 deployment on public testnet 0.4 once it exists, against upstream's host, token and oracle programs; the remaining
 hardening tests; and an external audit. Each milestone states both parts separately: a "Built before the grant"
@@ -72,7 +73,7 @@ line with links, then its deliverables.
 - **Real custody and payouts.** Seized collateral moves through the token program into a per-auction vault; the
   keeper reward and every fill are real token transfers. A 0.4 liquidation under the Tier 2 preset
   with a full TWAP ring is under 10 % of the 10,000,000-cycle gas cap on `main` (after Plan 12, merged on 2026-12-06,
-  the costliest rows are 1,004,761 to 1,047,670 cycles, at most 10.48 %; the `Liquidate` regression budget is 1,100,000, a gate and not a limit)
+  the costliest rows are 1,005,517 to 1,048,426 cycles, at most 10.48 %; the `Liquidate` regression budget is 1,100,000, a gate and not a limit)
   ([`v04/CYCLES.md`](https://github.com/paschal533/lez-auction-engine/blob/main/v04/CYCLES.md); breakdown in
   [`pricing-model.md`](https://github.com/paschal533/lez-auction-engine/blob/main/docs/architecture/pricing-model.md) §4).
 - **Live pricing on every bid.** Each bid re-reads and validates the feed; only the discount moves with time, so
@@ -176,7 +177,7 @@ whole remaining lot is exempt from the minimum-bid and dust rules, which apply o
   ([`THREAT_MODEL.md`](https://github.com/paschal533/lez-auction-engine/blob/main/THREAT_MODEL.md),
   [red-team report](https://github.com/paschal533/lez-auction-engine/blob/main/docs/security/redteam-2026-10.md)).
   It predates the Tier 2 engine work; the M7 audit covers that.
-- Design decision log, ADR-001 to ADR-085
+- Design decision log, ADR-001 to ADR-087
   ([`design-log.md`](https://github.com/paschal533/lez-auction-engine/blob/main/docs/design-log.md)); research on
   liquidation engines on [EVM](https://github.com/paschal533/lez-auction-engine/blob/main/docs/research/2026-11-07-evm-engines.md)
   and [non-EVM](https://github.com/paschal533/lez-auction-engine/blob/main/docs/research/2026-11-07-non-evm-engines.md) chains.
@@ -196,14 +197,21 @@ means nothing in the repository pins a version.
 | Logos Core / `lez_core` | `lez_core` 0.4.1, used by the v0.2.4 core module. The 0.4 client signs with LEZ's own `wallet` crate at `v0.4.1` | The 0.4 core module (M5) moves to the `lez_core` release that targets LEZ 0.4 | `modules/auction_engine`, where the module calls the wallet |
 
 **Challenges, stated plainly.**
-- *Private accounts.* Nothing on the private path is built. The engine is public-only today. What exists toward
-  it is a stairstep schedule preset whose step is longer than a measured private-bid proving time (938 s), so the
-  price does not move while a private bidder proves (ADR-079). That is not enough on its own: every operation
-  carries a time claim that must be within the instance's slack of the chain clock, slack is capped at 300 s, and
-  a proof that takes 938 s outlives it. How a slow private proof carries an acceptable time claim is an open
-  design question (ADR-083) and M4's first task. On v0.2.4, `liquidate` could not be made private; whether it can
-  on 0.4.1 is the second. Any operation that cannot be performed directly from a private account is documented
-  with what its fallback records in public state (Privacy 2 in #229).
+- *Private accounts.* On LEZ v0.4.1 one private transaction cannot reach the engine's bid: the bid's time claim
+  needs a clock reading, a private transaction that reads the clock is valid only while that reading stands
+  still, and the 300 s slack cap lets it stand still for about 300 s at most, well under the only measured
+  proving time, 938 s for a bid on the v0.2.4 engine, used as a stand-in (none is measured on 0.4). So a private
+  bid is three steps around a one-time public account: a
+  deshield from the bidder's private holdings, an ordinary public bid from that account, and a reshield of
+  everything it holds; no proof reads the clock (ADR-087, which decides ADR-083's open question). It is built on
+  a branch, with private token holdings (ADR-086), and shown in-process with dev-mode proofs (no real proof
+  made); its live stage is built and has not been run, and its real proving time is not measured. Amounts and
+  timing stay public, so an observer can match a deshield to a bid; what is hidden is which private owner
+  funded the bid and who holds the collateral afterwards
+  ([`PRIVACY.md`](https://github.com/paschal533/lez-auction-engine/blob/main/docs/PRIVACY.md)). Under #229 this
+  is the path a bid takes instead of a direct private call, with what it records in public state (Privacy 2).
+  Private `liquidate` and settlement are not built: on v0.2.4 `liquidate` could not be made private, and whether
+  it can on 0.4.1 is open.
 - *Client surfaces are on the older engine.* The core module, CLI and mini-app drive the v0.2.4 engine. The 0.4
   engine is driven through its Rust library and has no at-risk view or bid quote yet. M5 moves all three to 0.4.
 - *Testnet 0.4.* There is no public 0.4 testnet yet (S1), no released SPEL for 0.4 (U1), and no released 0.4
@@ -226,7 +234,7 @@ Every row marked `PoC (partial)` in `REQUIREMENTS.md`, and the milestone that cl
 | ID | Requirement | Missing today | Closed in |
 |---|---|---|---|
 | F5 | Surplus auction burned; buffer accumulates without a token | No-token buffer test | M3 |
-| U6 | Core module with public and private account paths | Private path; the module on 0.4 | M4, M5 |
+| U6 | Core module with public and private account paths | Private liquidate and settle; a live, real-proof run of the private bid; the module on 0.4 | M4, M5 |
 | R1 | Non-reentrant operations, ordered transitions | Re-entry test | M1 |
 | S1 | Deployed and tested on LEZ testnet 0.4 | Public 0.4 testnet | M6 |
 | S4 | Every hard requirement has a test | Tests for milestone rows | M6 |
@@ -234,7 +242,20 @@ Every row marked `PoC (partial)` in `REQUIREMENTS.md`, and the milestone that cl
 | SOFT3 | Liquidator bot | At-risk scan and the bot | M4 |
 | PEND4 | Privacy document | Full document | M6 |
 
-Rows with no evidence yet: the Privacy rows (M4) and multi-oracle redundancy (SOFT1, M2). Rows shown on the
+On the Plan 14 branch (not merged), five more rows are partial, each shown for the bid in-process with dev-mode
+proofs:
+
+| ID | Requirement | Missing today | Closed in |
+|---|---|---|---|
+| PRIV1 | Public and deshield-interact-reshield paths; reshield not skippable | Liquidate and settle; a live run | M4 |
+| PRIV2 | Reshield target must be private; explicit error otherwise | A live run | M4 |
+| PRIV3 | Fresh ephemeral account per operation | Other operations; a live run | M4 |
+| PA1 | Private flow for liquidate, bid, settle | Liquidate and settle; a live, real-proof run of the bid | M4 |
+| PA3 | Outputs reshielded; account never reused | A live run with a sequencer's fees | M4 |
+
+Rows with no evidence yet: multi-oracle redundancy (SOFT1, M2); on `main`, also the Privacy rows (M4). On the
+branch, PA2 (atomic deshield of token and gas) has evidence that the deshield is two transactions, not one, and
+stays M4; PA4 stays M4 and points at `docs/PRIVACY.md`. Rows shown on the
 v0.2.4 engine only: U2–U5 (M5), R3 and P2 (M6), R4 on chain (M1).
 
 Since November, three rows moved from partial to shown: R2 (TWAP and confidence-adjusted prices), R5
@@ -289,8 +310,8 @@ host freeze on both engines, and in the 0.4 e2e `system` stage.
 **Built and merged (Plan 12, PR #16, 2026-12-06):** a per-collateral-type deficit ledger and a token-bucket
 cap on debt-auction minting (E7, ADR-080), and delayed loosening of admin parameters, with instant tightening
 (E8, ADR-081). The ledger has no separate minimum write-off: dust shortfalls cannot start recovery already, so a
-third knob would change nothing observable. `Liquidate` at a price of 2,000,000 measures 1,004,761 cycles, and up
-to 1,047,670 with a booked shortfall or a queued change; its regression budget was raised from 1,000,000 to
+third knob would change nothing observable. `Liquidate` at a price of 2,000,000 measures 1,005,517 cycles, and up
+to 1,048,426 with a booked shortfall or a queued change (measured again after the token's private holdings); its regression budget was raised from 1,000,000 to
 1,100,000 on 2026-12-04 (a gate at 11 % of the gas cap, not a limit). The full workspace test and the live
 end-to-end run for Plan 12 passed on 2026-12-06.
 Deliverables: a per-type deficit ledger and a rolling-window mint cap on debt auctions (a separate minimum write-off
@@ -303,16 +324,24 @@ Payout: $6,000
 Duration: 3 weeks
 **Built before the grant:** the public-path client on 0.4 (plans, simulate-then-send, confirmation, block
 scanner; [`v04/sdk`](https://github.com/paschal533/lez-auction-engine/tree/main/v04/sdk)); the stairstep preset
-for private bidding; UI designs for the private path
+(a price that holds still between a deshield and the bid); UI designs for the private path
 ([`docs/design/ui`](https://github.com/paschal533/lez-auction-engine/tree/main/docs/design/ui)).
-Deliverables: a time-claim rule that a proof taking longer than the slack can satisfy, with its ADR and tests;
-liquidate, bid and settle performed directly from the user's private account, with outputs
-returned to a private account of the user, tested on a standalone sequencer (Privacy 1); for any operation that
-cannot be, the documented reason, the path used instead and what it records in public state (Privacy 2); an
+**Built on a branch, not yet merged (Plan 14, 2026-12-09):** private token holdings (ADR-086) and the private
+bid as three steps around a one-time public account (ADR-087), which settles how a private bidder meets the
+time-claim rule: no proof reads the clock. Shown in-process with dev-mode proofs (no real proof made); the live
+`private` stage of the e2e is built and has not been run; no real proving time is measured; the full workspace
+test is owed. What stays public is in `docs/PRIVACY.md`.
+Deliverables: the private bid above run on a standalone sequencer, with a real-proof deshield and reshield
+timed, as the documented path for the bid (Privacy 2: the reason, the path used instead and what it records in
+public state); liquidate and settle performed directly from the user's private account where LEZ allows it,
+with outputs returned to a private account of the user, tested on a standalone sequencer (Privacy 1); for
+either that cannot be, the documented reason, the path used instead and what it records in public state
+(Privacy 2); an
 at-risk position scan and a reference liquidator bot with a break-even estimator, as software third parties can
 fork and run (SOFT3); a preview of what an operation makes public before it is sent.
 If the reopened RFP keeps the deshield-interact-reshield pattern instead, this milestone delivers that pattern:
-an unskippable reshield, a shielded-target check with an explicit error, and a fresh account per operation.
+an unskippable reshield, a shielded-target check with an explicit error, and a fresh account per operation
+(built for the bid on the branch above; liquidate and settle remain).
 
 Milestone 5 — Core module, CLI and mini-app on the 0.4 engine
 Payout: $4,000
@@ -421,3 +450,12 @@ figure above that changed.
   `Liquidate` transactions used 999,949 and 1,000,115 cycles, inside the 1,100,000 budget. Hosted runs on the
   merge are green: `v04` 47661170952, `v04-e2e` 47661170950. Test counts unchanged (2262, 0.4 engine 643). No
   status moved in `REQUIREMENTS.md`. Still open: private bids cannot yet satisfy the time-claim rule (ADR-083).
+- 2026-12-09: Plan 14 (the private bid) built on the branch `feat/plan-14-private-bid`; not yet merged to
+  `main`. The token gained private holdings (ADR-086), and the SDK a private bid in three steps around a
+  one-time public account (ADR-087), which closes D13-1: no proof reads the clock, `recommended_clock_granularity`
+  returns 1, and the stairstep preset is no longer tied to a proving time. In `REQUIREMENTS.md`, PRIV1, PRIV2,
+  PRIV3, PA1 and PA3 moved from M4 to PoC (partial); U6 and PA2 gained evidence and keep their status (PA2 is two
+  transactions, ruling R14-2); PA4 points at the fuller `docs/PRIVACY.md`. All of it is shown in-process with
+  dev-mode proofs (no real proof made). Test counts on the branch: 2344 (0.4 engine 725). On the branch the e2e
+  starts its sequencer in risc0 dev mode by default (`E2E_PROOFS=dev`). Still owed: the full workspace test, the
+  live end-to-end run including the new `private` stage, and a real-proof timing of a deshield and a reshield.

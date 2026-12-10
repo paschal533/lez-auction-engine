@@ -546,6 +546,7 @@ fn metered_proof(
     )
     .unwrap_or_else(|err| panic!("{label}: the public part does not simulate: {err:?}"));
     println!("public part ({label}): cycles={public_cycles}");
+    harness::private::require_dev_mode();
     let (output, proof, stats) = execute_and_prove_with_stats(
         input,
         &simulation,

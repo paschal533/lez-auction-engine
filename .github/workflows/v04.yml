@@ -61,6 +61,14 @@ jobs:
           mapfile -t elfs < <(find "$guests" -maxdepth 1 -type f ! -name '*.*' | sort)
           [[ ${#elfs[@]} -gt 0 ]] || { echo "no guest ELFs in $guests" >&2; exit 1; }
           bash scripts/check-elf-limits.sh "${elfs[@]}"
+      # RISC0_DEV_MODE=1: the private-holdings, private-probe, private-bid and private cycle tests
+      # prove through the privacy circuit. In dev mode the circuit and the guests execute and
+      # settlement runs, but no real proof is made; without it each test makes real proofs and the
+      # runner runs out of memory. No test in this workspace makes or checks a real proof.
       - run: cargo test --locked --workspace
+        env:
+          RISC0_DEV_MODE: "1"
       # `--workspace` leaves the `session` feature off, so the SDK's session-plan tests run here.
       - run: cargo test --locked -p sdk --features session
+        env:
+          RISC0_DEV_MODE: "1"

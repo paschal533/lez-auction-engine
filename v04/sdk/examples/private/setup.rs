@@ -139,7 +139,9 @@ pub async fn shield(
         amount: HOLDER_NATIVE,
     };
     let pl = plan(payer, vec![payer, to], vec![payer], vec![], &transfer)?;
-    live.run("native: fund holder", &pl).await?;
+    // The payer's balance falls by the transfer as well as the fee.
+    live.run_moving("native: fund holder", &pl, HOLDER_NATIVE)
+        .await?;
 
     let p = prover.keys().account();
     let native = Actor::native_balance(holder.account);

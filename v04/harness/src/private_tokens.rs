@@ -284,6 +284,7 @@ impl PrivateTokens {
         call: Call<'_>,
         present: impl FnMut(Actor) -> SenderPresentation,
     ) -> Result<Proven, LeeError> {
+        crate::private::require_dev_mode();
         let authorized: BTreeSet<AccountId> =
             call.signers.iter().map(|key| key.account()).collect();
         let input = ProvingInput {

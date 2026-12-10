@@ -365,6 +365,16 @@ impl Live {
     /// # Errors
     /// If any step fails, or the fee charged exceeds the declared `max_fee`.
     pub async fn run(&mut self, label: &str, plan: &Plan) -> Res<()> {
+        self.run_moving(label, plan, 0).await
+    }
+
+    /// As [`Live::run`], for a plan that itself moves `moved` of the payer's native balance to
+    /// another account (a native transfer signed by the payer). The fee is what the payer's
+    /// balance fell by beyond `moved`.
+    ///
+    /// # Errors
+    /// As [`Live::run`], or if the payer's balance fell by less than `moved`.
+    pub async fn run_moving(&mut self, label: &str, plan: &Plan, moved: u128) -> Res<()> {
         let before = self.client.get_account_balance(self.payer).await?;
         let keys: Vec<&PublicAccountSecret> = self.keys.values().collect();
         let sent = crate::send_signed(&self.client, &self.wallet, plan, self.payer, &keys)
@@ -376,7 +386,9 @@ impl Live {
         let after = self.client.get_account_balance(self.payer).await?;
         let fee = before
             .checked_sub(after)
-            .ok_or_else(|| format!("{label}: the payer's balance rose"))?;
+            .ok_or_else(|| format!("{label}: the payer's balance rose"))?
+            .checked_sub(moved)
+            .ok_or_else(|| format!("{label}: the payer's balance fell by less than {moved}"))?;
         if fee > sent.max_fee {
             return Err(format!("{label}: charged {fee} above max_fee {}", sent.max_fee).into());
         }

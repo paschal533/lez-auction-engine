@@ -114,6 +114,7 @@ fn prove(
     signers: &[&Key],
     evidence: &[PublicAccountEvidence],
 ) -> Result<Proven, LeeError> {
+    harness::private::require_dev_mode();
     let (output, proof, stats) = execute_and_prove_with_stats(
         input,
         simulation,

@@ -225,6 +225,7 @@ pub fn settle(
             })
     };
     let promote = |_, body: &MessageBody| plan.promoted.contains(&body.to);
+    harness::private::require_dev_mode();
     let (output, proof, _) = execute_and_prove_with_stats(
         input,
         &simulation,

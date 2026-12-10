@@ -32,6 +32,21 @@ use lee_core::{
 
 use crate::{Chain, Key, signer_marks};
 
+/// Panics unless `RISC0_DEV_MODE` is on. Every proving helper and test here is written for
+/// dev-mode receipts; without the variable risc0 makes real proofs, which take minutes each and
+/// more memory than a hosted runner has, so a run without it must stop at once and say why.
+///
+/// # Panics
+/// If `RISC0_DEV_MODE` is unset or not one of `1`, `true`, `yes` (risc0's own reading).
+pub fn require_dev_mode() {
+    let on = std::env::var("RISC0_DEV_MODE")
+        .is_ok_and(|v| matches!(v.to_ascii_lowercase().as_str(), "1" | "true" | "yes"));
+    assert!(
+        on,
+        "these tests prove in dev mode only: run them with RISC0_DEV_MODE=1"
+    );
+}
+
 /// The fee program's seed for its inbox account: a copy of LEZ v0.4.1's `FEE_INBOX_SEED`
 /// (`lez/programs/fee/core/src/lib.rs` line 16, used by `compute_fee_inbox_account_id` at lines
 /// 84-86), which no crate this workspace depends on exports. Re-check it on a LEZ bump.

@@ -53,3 +53,7 @@ required-features = ["session"]
 [[example]]
 name = "private"
 required-features = ["session"]
+
+[[example]]
+name = "probe"
+required-features = ["session"]

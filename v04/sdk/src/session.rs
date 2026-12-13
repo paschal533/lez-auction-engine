@@ -16,7 +16,7 @@
 pub mod private;
 mod settings;
 
-pub use settings::{derive_key_with, inclusion_timeout, session_secret};
+pub use settings::{derive_key_with, env_ms, inclusion_timeout, session_secret};
 
 use std::{collections::BTreeMap, env, error::Error, str::FromStr, time::Duration};
 
@@ -123,24 +123,18 @@ pub fn env_account(name: &str) -> Res<AccountId> {
 /// `SLACK_MS` from the environment, else [`DEFAULT_SLACK_MS`].
 ///
 /// # Errors
-/// If `SLACK_MS` is set but not a number.
+/// If `SLACK_MS` is set but not a whole number (an empty value included).
 pub fn slack_ms_from_env() -> Res<u64> {
-    match env::var("SLACK_MS") {
-        Ok(raw) => Ok(raw.parse()?),
-        Err(_) => Ok(DEFAULT_SLACK_MS),
-    }
+    env_ms("SLACK_MS", DEFAULT_SLACK_MS)
 }
 
 /// `CLOCK_GRANULARITY_MS` from the environment, else [`DEFAULT_CLOCK_GRANULARITY_MS`]. The
 /// engine's `Init` refuses a value outside `1..=slack_ms + 1`.
 ///
 /// # Errors
-/// If `CLOCK_GRANULARITY_MS` is set but not a number.
+/// If `CLOCK_GRANULARITY_MS` is set but not a whole number (an empty value included).
 pub fn clock_granularity_ms_from_env() -> Res<u64> {
-    match env::var("CLOCK_GRANULARITY_MS") {
-        Ok(raw) => Ok(raw.parse()?),
-        Err(_) => Ok(DEFAULT_CLOCK_GRANULARITY_MS),
-    }
+    env_ms("CLOCK_GRANULARITY_MS", DEFAULT_CLOCK_GRANULARITY_MS)
 }
 
 /// The account secret SHA-256 of `tag/label` (any 32 bytes are a valid secret): the local

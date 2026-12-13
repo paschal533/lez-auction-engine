@@ -49,6 +49,7 @@ required-features = ["session"]
 [[example]]
 name = "tier2"
 required-features = ["session"]
+test = true
 
 [[example]]
 name = "private"

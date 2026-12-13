@@ -121,6 +121,28 @@ fn is_loopback(url: &str) -> Res<bool> {
     Ok(["127.0.0.1", "localhost", "[::1]"].contains(&host.to_ascii_lowercase().as_str()))
 }
 
+/// The whole number of milliseconds in the environment variable `name`, else `default` when it
+/// is unset. A variable that is set but empty is an error, not the default.
+///
+/// # Errors
+/// If the variable is set to anything but a whole number that fits `u64`, or is not UTF-8.
+pub fn env_ms(name: &str, default: u64) -> Res<u64> {
+    match env::var(name) {
+        Ok(raw) => ms_from(name, Some(&raw), default),
+        Err(VarError::NotPresent) => ms_from(name, None, default),
+        Err(VarError::NotUnicode(_)) => Err(format!("{name} is not valid UTF-8").into()),
+    }
+}
+
+fn ms_from(name: &str, raw: Option<&str>, default: u64) -> Res<u64> {
+    let Some(raw) = raw else {
+        return Ok(default);
+    };
+    raw.parse::<u64>().map_err(|_| {
+        format!("{name}={raw:?} must be a whole number of milliseconds (digits only)").into()
+    })
+}
+
 /// How long a sent transaction is waited for: `INCLUSION_TIMEOUT_S` seconds, default 180,
 /// from 1 to 3,600.
 ///
@@ -151,7 +173,7 @@ fn timeout_from(raw: Option<&str>) -> Res<Duration> {
 mod tests {
     use std::{ffi::OsString, fs, path::PathBuf, time::Duration};
 
-    use super::{derive_key_with, secret_from, timeout_from};
+    use super::{derive_key_with, ms_from, secret_from, timeout_from};
     use crate::session::derive_key;
 
     fn key_bytes(secret: Option<&[u8; 32]>, tag: &str, label: &str) -> [u8; 32] {
@@ -293,6 +315,25 @@ mod tests {
                 panic!("{bad:?} must be refused");
             };
             assert!(err.to_string().contains("INCLUSION_TIMEOUT_S"), "{bad:?}");
+        }
+    }
+
+    #[test]
+    fn a_millisecond_setting_defaults_parses_and_names_the_variable_on_error() {
+        assert_eq!(
+            ms_from("TIER2_X_MS", None, 40_000).expect("default"),
+            40_000
+        );
+        assert_eq!(
+            ms_from("TIER2_X_MS", Some("250000"), 40_000).expect("set"),
+            250_000
+        );
+        assert_eq!(ms_from("TIER2_X_MS", Some("0"), 40_000).expect("zero"), 0);
+        for bad in ["x", "", "  ", "-5", "1.5", " 5", "18446744073709551616"] {
+            let Err(err) = ms_from("TIER2_X_MS", Some(bad), 40_000) else {
+                panic!("{bad:?} must be refused");
+            };
+            assert!(err.to_string().contains("TIER2_X_MS"), "{bad:?}: {err}");
         }
     }
 }

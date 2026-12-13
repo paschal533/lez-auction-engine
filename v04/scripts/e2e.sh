@@ -58,6 +58,13 @@
 #                  sdk::session::DEFAULT_CLOCK_GRANULARITY_MS; Init refuses a value outside
 #                  1..=SLACK_MS+1). A claim c holds while the engine's reading r satisfies
 #                  r - c <= SLACK_MS - CLOCK_GRANULARITY_MS + 1; a refused claim fails with 6078.
+#   TIER2_MAX_AGE_MS, TIER2_SPACING_MS, TIER2_GRACE_MS, TIER2_GRACE_MIN_GAP_MS, TIER2_WAIT_LIMIT_S
+#                  read by the tier2 example only: the feed max age (default 180000 ms), the sample
+#                  spacing (40000 ms), the grace (30000 ms), the shortest outage that opens a grace
+#                  (30000 ms) and the longest wait for the head clock (900 s). Stretch them for a
+#                  chain with slower blocks; the example refuses, before sending anything, a window
+#                  of more than 8 spacings, a max age not above the spacing, and a wait limit of at most
+#                  max age + grace + 4 spacings. Unset means the defaults.
 set -euo pipefail
 
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"

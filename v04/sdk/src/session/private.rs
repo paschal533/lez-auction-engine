@@ -59,6 +59,7 @@ use wallet::program_facades::program_loader::ProgramLoader;
 
 pub use notes::Notes;
 
+use super::inclusion_timeout;
 use crate::{
     SdkError, confirm, fit_gas,
     live::{Wallet, max_fee},
@@ -72,9 +73,9 @@ pub const PRIVATE_VERIFY_GAS: u64 = 409_764;
 /// LEZ v0.4.1 `fee_core::FEE_NAME` and the fee program's inbox seed (`FEE_INBOX_SEED`).
 const FEE_NAME: SystemProgramName = SystemProgramName::new(b"fee");
 const FEE_INBOX_SEED: [u8; 32] = *b"/LEZ/v0.3/FeeSeed/Inbox/0000000/";
-/// How often a sent transaction is looked for, and how long until it must be in a block.
+/// How often a sent transaction is looked for. How long until it must be in a block is
+/// [`inclusion_timeout`].
 pub const POLL: Duration = Duration::from_secs(1);
-pub const INCLUSION_TIMEOUT: Duration = Duration::from_secs(180);
 
 /// The fee inbox an in-proof fee crosses into: LEZ v0.4.1
 /// `system_accounts::fee_inbox_account_id()`, derived as LEZ derives it (the fee program's
@@ -262,6 +263,8 @@ impl Prover {
         plan: &PrivatePlan,
         signer: Option<&PublicAccountSecret>,
     ) -> Result<PrivateSent, SdkError> {
+        // Read before anything is sent, so a bad setting cannot lose a sent hash.
+        let timeout = inclusion_timeout().map_err(|err| SdkError::Rpc(err.to_string()))?;
         let prepared = self.prepare(client, wallet, plan, None).await?;
         let cycles = cycles(plan, &prepared)?;
         let quote = quote(client).await?;
@@ -306,7 +309,7 @@ impl Prover {
             .await
             .map_err(|err| SdkError::Rpc(format!("sendTransaction: {err}")))?
             .0;
-        let block = match settled(hash, confirm(client, hash, POLL, INCLUSION_TIMEOUT).await)? {
+        let block = match settled(hash, confirm(client, hash, POLL, timeout).await)? {
             Settled::Landed(block) => block,
             Settled::Reverted(reason) => {
                 return Err(self.reverted(client, &output, &addresses, reason).await);

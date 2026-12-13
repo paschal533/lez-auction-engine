@@ -6,11 +6,17 @@
 //! Environment: `SEQUENCER_URL` (default `http://127.0.0.1:3040`); `TOKEN_PROGRAM`,
 //! `ORACLE_PROGRAM`, `HOST_PROGRAM`, `RELAY_PROGRAM`, `ENGINE_PROGRAM` (the deployed program
 //! accounts); `PAYER`, the fee payer whose key the wallet (`LEE_WALLET_HOME_DIR`) holds; optional
-//! `SLACK_MS` and `CLOCK_GRANULARITY_MS`. Every other actor signs with a key derived from the session tag and its label;
+//! `SLACK_MS` and `CLOCK_GRANULARITY_MS`. Every other actor signs with a key derived from the
+//! session tag and its label (and, when `SESSION_SECRET_FILE` names a file, the secret in it:
+//! required unless the sequencer is on a loopback host, see [`session_secret`]);
+//! `INCLUSION_TIMEOUT_S` sets how long a sent transaction is waited for ([`inclusion_timeout`]);
 //! only the payer pays fees, except in the private bid ([`private`], `examples/private.rs`), where
 //! the accounts that sign pay for themselves.
 
 pub mod private;
+mod settings;
+
+pub use settings::{derive_key_with, inclusion_timeout, session_secret};
 
 use std::{collections::BTreeMap, env, error::Error, str::FromStr, time::Duration};
 
@@ -25,7 +31,6 @@ use lee_core::signing_key::SigningKeyState;
 use mock_host_core::{HostMsg, position_id, vault_id};
 use oracle_core::OracleMsg;
 use sequencer_service_rpc::{RpcClient as _, SequencerClient, SequencerClientBuilder};
-use sha2::{Digest as _, Sha256};
 use token_core::{Holding, TokenMsg, holding_actor};
 
 use crate::{Plan, Sent, Snapshot, StateSource, live::Wallet, rounded_claim_ms};
@@ -49,7 +54,6 @@ pub const DEFAULT_SLACK_MS: u64 = 60_000;
 /// most `slack_ms - g + 1` past it, ADR-083).
 pub const DEFAULT_CLOCK_GRANULARITY_MS: u64 = 1_000;
 const POLL: Duration = Duration::from_secs(1);
-const INCLUSION_TIMEOUT: Duration = Duration::from_secs(180);
 
 /// The relay guest's root message: forward `message` to `to`.
 #[derive(BorshSerialize)]
@@ -139,10 +143,11 @@ pub fn clock_granularity_ms_from_env() -> Res<u64> {
     }
 }
 
-/// The account secret SHA-256 of `tag/label` (any 32 bytes are a valid secret).
+/// The account secret SHA-256 of `tag/label` (any 32 bytes are a valid secret): the local
+/// derivation, [`derive_key_with`] without a session secret.
 #[must_use]
 pub fn derive_key(tag: &str, label: &str) -> PublicAccountSecret {
-    PublicAccountSecret::new(Sha256::digest(format!("{tag}/{label}").as_bytes()).into())
+    derive_key_with(None, tag, label)
 }
 
 /// A plan for a non-engine message (token, oracle, host, relay): the SDK simulates, fits and
@@ -214,17 +219,22 @@ pub struct Live {
     pub clock_granularity_ms: u64,
     wallet: Wallet,
     tag: String,
+    /// The session secret signer keys derive with; never printed.
+    secret: Option<[u8; 32]>,
     keys: BTreeMap<AccountId, PublicAccountSecret>,
 }
 
 impl Live {
     /// Connects to `SEQUENCER_URL` with the wallet's key for `PAYER`; signer keys derive from
-    /// `tag`; engine time claims round to `clock_granularity_ms`.
+    /// `tag` and the session secret ([`session_secret`]); engine time claims round to
+    /// `clock_granularity_ms`.
     ///
     /// # Errors
-    /// If the environment, the client or the wallet fails, or the wallet lacks the payer's key.
+    /// If the environment, the session secret, the client or the wallet fails, or the wallet
+    /// lacks the payer's key.
     pub fn connect(tag: String, clock_granularity_ms: u64) -> Res<Self> {
         let url = env::var("SEQUENCER_URL").unwrap_or_else(|_| "http://127.0.0.1:3040".into());
+        let secret = session_secret(&url)?;
         let client = SequencerClientBuilder::default().build(url.as_str())?;
         let wallet = Wallet::from_env_with_client(client.clone())?;
         let payer = env_account("PAYER")?;
@@ -241,6 +251,7 @@ impl Live {
             clock_granularity_ms,
             wallet,
             tag,
+            secret,
             keys: BTreeMap::from([(payer, payer_key)]),
         })
     }
@@ -251,9 +262,10 @@ impl Live {
         &self.wallet
     }
 
-    /// The signer `label` (key derived from the session tag); it signs every later send.
+    /// The signer `label` (key derived from the session tag and secret); it signs every later
+    /// send.
     pub fn signer(&mut self, label: &str) -> Signer {
-        let key = derive_key(&self.tag, label);
+        let key = derive_key_with(self.secret.as_ref(), &self.tag, label);
         let account = public_account_id(&key);
         self.keys.insert(account, key.clone());
         Signer { key, account }
@@ -375,12 +387,14 @@ impl Live {
     /// # Errors
     /// As [`Live::run`], or if the payer's balance fell by less than `moved`.
     pub async fn run_moving(&mut self, label: &str, plan: &Plan, moved: u128) -> Res<()> {
+        // Read before anything is sent, so a bad setting cannot lose a sent hash.
+        let timeout = inclusion_timeout()?;
         let before = self.client.get_account_balance(self.payer).await?;
         let keys: Vec<&PublicAccountSecret> = self.keys.values().collect();
         let sent = crate::send_signed(&self.client, &self.wallet, plan, self.payer, &keys)
             .await
             .map_err(|err| format!("{label}: {err}"))?;
-        let block = crate::confirm(&self.client, sent.hash, POLL, INCLUSION_TIMEOUT)
+        let block = crate::confirm(&self.client, sent.hash, POLL, timeout)
             .await
             .map_err(|err| format!("{label}: {err}"))?;
         let after = self.client.get_account_balance(self.payer).await?;
@@ -689,5 +703,24 @@ impl Setup {
             holding_actor(t, owner, self.stable_def),
         ];
         plan(proxy, actors, vec![proxy], vec![], &generate)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::derive_key;
+
+    /// `sha256("t/admin")` as `sha256sum` printed it before the secret was added: the local
+    /// derivation, and so every local account id, must not move.
+    const T_ADMIN_KEY: &str = "9851f4d7b6d2b43bc03a50d6711d530e1851e21f891bf6e9f4249427cf25f9d4";
+
+    #[test]
+    fn the_local_derivation_is_pinned() {
+        let hex: String = derive_key("t", "admin")
+            .value()
+            .iter()
+            .map(|byte| format!("{byte:02x}"))
+            .collect();
+        assert_eq!(hex, T_ADMIN_KEY);
     }
 }

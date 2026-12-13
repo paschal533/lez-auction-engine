@@ -4,6 +4,8 @@
 #   v04/scripts/testnet.sh --preflight-only     read-only checks, sends nothing
 #   v04/scripts/testnet.sh --send               deploy the five guests, then run the stages
 #   v04/scripts/testnet.sh --resume RUN_DIR     continue an interrupted --send run
+#   v04/scripts/testnet.sh --verify RUN_DIR     read-only: each program the run recorded holds, on the
+#                                               node, the image id of the local guest of that name
 # Options:
 #   --stages LIST        comma-separated subset of deploy,slice,system,tier2 (default all, always run
 #                        in that order). With --resume, naming a stage that has a log but no done
@@ -27,12 +29,15 @@
 #                        riscv32im-risc0-zkvm-elf/release, CARGO_TARGET_DIR default ~/lez-target/v041)
 #   WALLET_BIN           the LEZ v0.4.1 wallet (default: wallet on PATH)
 #   ENV_SH               sourced first if it is a file (default ~/lez-spikes/s1/env.sh), as e2e.sh
-#   TIER2_MAX_AGE_MS, TIER2_SPACING_MS, TIER2_GRACE_MS, TIER2_GRACE_MIN_GAP_MS, TIER2_WAIT_LIMIT_S
+#   TIER2_MAX_AGE_MS, TIER2_SPACING_MS, TIER2_GRACE_MS, TIER2_GRACE_MIN_GAP_MS, TIER2_TWAP_WINDOW_MS,
+#   TIER2_STALE_BID_MAX_AGE_MS, TIER2_WAIT_LIMIT_S
 #                        taken from the environment when set; otherwise the defaults of the tier2
-#                        example (180000, 40000, 30000, 30000 ms; 900 s) scaled by
+#                        example (180000, 40000, 30000, 30000, 300000, 600000 ms; 900 s) scaled by
 #                        k = ceil(p50 block gap / 15000), at least 1, the wait limit capped at 3600 s.
 #                        Fixed in run.env when the run starts and reused unchanged by --resume.
-#   SLACK_MS             not read: it is the probe's largest gap + 60000, capped at 300000.
+#   SLACK_MS             the engine's clock slack for the run, a whole number in 1000..=300000 (300000 is
+#                        the engine's maximum). Unset: the probe's largest gap + 60000, capped at 300000.
+#                        Fixed in run.env when the run starts and reused unchanged by --resume.
 #
 # A run directory <state dir>/run-<UTC timestamp> (mode 700, files 600) holds session.secret (32
 # random bytes as hex, created once, passed to the examples as SESSION_SECRET_FILE and never printed),
@@ -45,11 +50,17 @@
 # wallet's own output goes to deploy.log; nothing written there or elsewhere holds the session secret.
 # Nothing is deleted. The stages need no proof (RISC0_DEV_MODE=1): they send public transactions.
 #
+# --verify RUN_DIR needs no wallet and no PAYER, takes no lock and sends nothing: it runs the probe once
+# with the run's recorded program ids and PRINT_LOCAL_IMAGE_IDS=1, and compares, for token, oracle,
+# mock_host, relay and engine, the image id the node reports with the id of the guest built here (the
+# `methods` crate's, each of the eight words little-endian). Exit 0 only if all five match.
+#
 # Exit codes: 2 usage, environment, wallet settings or state dir; 4 tools, guests or wallet files
 # missing; 5 payer below MIN_NATIVE; 7 node unreachable or a needed fact not established; 8 another
 # chain (block 1 differs; on a resume 10); 9 blocks too slow; 10 a resume would risk sending a step
 # twice (the run or state dir is in use, another node or chain, a stage or deploy that may have
-# landed, a recorded program the node lacks); 1 a stage failed. The tier2 timing is checked against
+# landed, a recorded program the node lacks); 11 --verify found a program missing, unreadable or with
+# an image id other than the local guest's (or a program not recorded); 1 a stage failed. The tier2 timing is checked against
 # the example's own rules before anything is sent (exit 2, naming the variable).
 set -euo pipefail
 # Keys and logs of a public-network run are private: 700 directories, 600 files.
@@ -61,7 +72,7 @@ ENV_SH="${ENV_SH:-$HOME/lez-spikes/s1/env.sh}"
 # shellcheck disable=SC1090
 [[ -f "$ENV_SH" ]] && source "$ENV_SH"
 
-USAGE="usage: testnet.sh (--preflight-only | --send | --resume RUN_DIR) [--stages LIST] [--state-dir DIR] [--url URL] [--allow-slow-blocks]"
+USAGE="usage: testnet.sh (--preflight-only | --send | --resume RUN_DIR | --verify RUN_DIR) [--stages LIST] [--state-dir DIR] [--url URL] [--allow-slow-blocks]"
 DEFAULT_URL="https://testnet.lez.logos.co"
 # Block 1 of the public testnet, as recorded in docs/spikes/S12.md.
 DEFAULT_BLOCK1="ecf7242b99f61c56286c0007d13189dca873f142f46487a3c45f7dfeff37096e"
@@ -69,6 +80,7 @@ DEFAULT_MIN_NATIVE=620000000
 MAX_GAP_OK_MS=240000
 SLACK_EXTRA_MS=60000
 SLACK_CAP_MS=300000
+SLACK_MIN_MS=1000
 BASE_GAP_MS=15000
 CLOCK_GRANULARITY_MS=1000
 INCLUSION_TIMEOUT_S=900
@@ -81,10 +93,20 @@ STAGE_ORDER=(deploy slice system tier2)
 WALLET_POLL_TIMEOUT="12s"
 WALLET_POLL_MAX_BLOCKS=20
 WALLET_POLL_MAX_RETRIES=50
-# The tier2 example's own timing rules (v04/sdk/examples/tier2.rs: TWAP_WINDOW_MS, WINDOW_SPACINGS,
+# The tier2 example's own timing rules (v04/sdk/examples/tier2/timing.rs: WINDOW_SPACINGS, TWAP_MIN_OBS,
 # WAIT_SPACINGS and Timing::check); keep in step with it.
-TIER2_TWAP_WINDOW_MS=300000
 TIER2_WINDOW_SPACINGS=8
+# The engine's own ranges (v04/risk_core/src/args.rs: TWAP_WINDOW_MIN_MS, TWAP_WINDOW_MAX_MS,
+# TWAP_SPACING_MIN_MS, GRACE_MAX_MS; the stale-bid window is at most MAX_ORACLE_AGE_MS).
+TIER2_WINDOW_MIN_MS=60000
+TIER2_WINDOW_MAX_MS=86400000
+TIER2_SPACING_MIN_MS=1000
+TIER2_STALE_BID_LIMIT_MS=86400000
+TIER2_GRACE_MAX_MS=86400000
+# A setting is a decimal whole number without a leading zero, at most 12 digits (bash would read a
+# leading zero as octal, the example reads decimal).
+WHOLE_NUMBER='^(0|[1-9][0-9]{0,11})$'
+TIER2_MIN_OBS=3
 TIER2_WAIT_SPACINGS=4
 ROOT_MARKER=".testnet-v04-state"
 RUN_MARKER=".testnet-v04-run"
@@ -92,7 +114,7 @@ WALLET_BIN="${WALLET_BIN:-wallet}"
 GUESTS_DIR="${GUESTS_DIR:-${CARGO_TARGET_DIR:-$HOME/lez-target/v041}/riscv-guest/methods/v04-guests/riscv32im-risc0-zkvm-elf/release}"
 
 MODE=""; RESUME_DIR=""; URL_ARG=""; STATE_ARG=""; STAGES_ARG=""; STAGES_SET=0; ALLOW_SLOW=0
-RUN=""; ROOT=""; URL=""; BLOCK1=""; PROBE=""; GAP_P50=""; GAP_MAX=""; SLACK_MS=""
+RUN=""; ROOT=""; URL=""; BLOCK1=""; PROBE=""; GAP_P50=""; GAP_MAX=""
 STAGES=(); PENDING=(); RETRY=(); STAGE_ENV=()
 
 die() { local code="$1"; shift; echo "testnet: $*" >&2; exit "$code"; }
@@ -115,6 +137,7 @@ parse_args() {
       --preflight-only) set_mode preflight ;;
       --send) set_mode send ;;
       --resume) set_mode resume; RESUME_DIR="${2:-}"; [[ -n "$RESUME_DIR" ]] || die 2 "$USAGE"; shift ;;
+      --verify) set_mode verify; RESUME_DIR="${2:-}"; [[ -n "$RESUME_DIR" ]] || die 2 "$USAGE"; shift ;;
       --stages) [[ $# -ge 2 ]] || die 2 "$USAGE"; STAGES_ARG="$2"; STAGES_SET=1; shift ;;
       --state-dir) STATE_ARG="${2:-}"; [[ -n "$STATE_ARG" ]] || die 2 "$USAGE"; shift ;;
       --url) URL_ARG="${2:-}"; [[ -n "$URL_ARG" ]] || die 2 "$USAGE"; shift ;;
@@ -240,6 +263,7 @@ read_probe() {
   local errf line ids=""
   # The probe does not need the wallet password.
   local e=(env -u LEE_WALLET_PASSWORD "SEQUENCER_URL=$URL")
+  [[ "$MODE" != verify ]] || e+=("PRINT_LOCAL_IMAGE_IDS=1")
   if [[ -n "$RUN" && -f "$RUN/programs.env" ]]; then
     ids="$({ sed -n 's/^[A-Z_]*_PROGRAM=//p' "$RUN/programs.env"; sed -n 's/^PENDING_[A-Z_]*=//p' "$RUN/pending.env" 2> /dev/null; } | paste -sd, -)"
   fi
@@ -357,32 +381,78 @@ preflight() {
 
 # SLACK_MS and the tier2 timing, from the probe (R15-4, R4-1); an environment value wins per variable.
 derive_timing() {
-  local k pair name base value
-  SLACK_MS=$(( GAP_MAX + SLACK_EXTRA_MS ))
-  (( SLACK_MS <= SLACK_CAP_MS )) || SLACK_MS=$SLACK_CAP_MS
+  local k pair name base value measured
+  if [[ -n "${SLACK_MS:-}" ]]; then
+    [[ "$SLACK_MS" =~ ^[0-9]{4,6}$ ]] && (( 10#$SLACK_MS >= SLACK_MIN_MS && 10#$SLACK_MS <= SLACK_CAP_MS )) \
+      || die 2 "SLACK_MS must be a whole number from $SLACK_MIN_MS to $SLACK_CAP_MS (got '$SLACK_MS')"
+    SLACK_MS=$(( 10#$SLACK_MS ))
+    echo "testnet: WARNING: clock slack from SLACK_MS: $SLACK_MS" >&2
+    measured=$(( GAP_MAX + SLACK_EXTRA_MS ))
+    (( measured <= SLACK_CAP_MS )) || measured=$SLACK_CAP_MS
+    (( SLACK_MS >= measured )) \
+      || echo "testnet: WARNING: SLACK_MS $SLACK_MS is below $measured (the largest block gap $GAP_MAX + $SLACK_EXTRA_MS, capped at $SLACK_CAP_MS): a claim included after such a gap is refused and its fee is spent" >&2
+  else
+    SLACK_MS=$(( GAP_MAX + SLACK_EXTRA_MS ))
+    (( SLACK_MS <= SLACK_CAP_MS )) || SLACK_MS=$SLACK_CAP_MS
+  fi
   k=$(( (GAP_P50 + BASE_GAP_MS - 1) / BASE_GAP_MS ))
   (( k >= 1 )) || k=1
-  for pair in TIER2_MAX_AGE_MS:180000 TIER2_SPACING_MS:40000 TIER2_GRACE_MS:30000 TIER2_GRACE_MIN_GAP_MS:30000 TIER2_WAIT_LIMIT_S:900; do
+  for pair in TIER2_MAX_AGE_MS:180000 TIER2_SPACING_MS:40000 TIER2_GRACE_MS:30000 TIER2_GRACE_MIN_GAP_MS:30000 \
+      TIER2_TWAP_WINDOW_MS:300000 TIER2_STALE_BID_MAX_AGE_MS:600000 TIER2_WAIT_LIMIT_S:900; do
     name="${pair%%:*}"; base="${pair##*:}"
     value="${!name-$(( base * k ))}"
     if [[ "$name" == TIER2_WAIT_LIMIT_S && -z "${TIER2_WAIT_LIMIT_S+x}" ]] && (( value > WAIT_LIMIT_CAP_S )); then
       value=$WAIT_LIMIT_CAP_S
     fi
-    [[ "$value" =~ ^[0-9]+$ ]] || die 2 "$name must be a whole number (got '$value')"
+    [[ "$value" =~ $WHOLE_NUMBER ]] || die 2 "$name must be a whole number of at most 12 digits, no leading zero (got '$value')"
     printf -v "$name" '%s' "$value"
   done
   ! in_list tier2 "${STAGES[@]}" || check_tier2_timing
 }
 
-# The tier2 example's own checks (Timing::check), so a bad set is refused before anything is sent.
+# The tier2 example's own checks (Timing::check in v04/sdk/examples/tier2/timing.rs, which repeats the
+# engine's RiskArgs rules), so a bad set is refused before anything is sent.
 check_tier2_timing() {
   local needed=$(( TIER2_SPACING_MS * TIER2_WAIT_SPACINGS + TIER2_MAX_AGE_MS + TIER2_GRACE_MS ))
+  local reach=$(( TIER2_MAX_AGE_MS + TIER2_SPACING_MS * (TIER2_MIN_OBS - 2) ))
+  (( TIER2_TWAP_WINDOW_MS >= TIER2_WINDOW_MIN_MS && TIER2_TWAP_WINDOW_MS <= TIER2_WINDOW_MAX_MS )) \
+    || die 2 "TIER2_TWAP_WINDOW_MS=$TIER2_TWAP_WINDOW_MS must be from $TIER2_WINDOW_MIN_MS to $TIER2_WINDOW_MAX_MS"
+  (( TIER2_SPACING_MS >= TIER2_SPACING_MIN_MS )) \
+    || die 2 "TIER2_SPACING_MS=$TIER2_SPACING_MS must be at least $TIER2_SPACING_MIN_MS"
+  (( TIER2_STALE_BID_MAX_AGE_MS <= TIER2_STALE_BID_LIMIT_MS )) \
+    || die 2 "TIER2_STALE_BID_MAX_AGE_MS=$TIER2_STALE_BID_MAX_AGE_MS must be at most $TIER2_STALE_BID_LIMIT_MS"
+  (( TIER2_GRACE_MS <= TIER2_GRACE_MAX_MS )) \
+    || die 2 "TIER2_GRACE_MS=$TIER2_GRACE_MS must be at most $TIER2_GRACE_MAX_MS"
+  (( TIER2_GRACE_MIN_GAP_MS <= TIER2_GRACE_MAX_MS )) \
+    || die 2 "TIER2_GRACE_MIN_GAP_MS=$TIER2_GRACE_MIN_GAP_MS must be at most $TIER2_GRACE_MAX_MS"
+  (( TIER2_GRACE_MS == 0 || TIER2_GRACE_MIN_GAP_MS > 0 )) \
+    || die 2 "TIER2_GRACE_MIN_GAP_MS=0 with TIER2_GRACE_MS=$TIER2_GRACE_MS: a grace needs a minimum gap above 0"
   (( TIER2_TWAP_WINDOW_MS <= TIER2_SPACING_MS * TIER2_WINDOW_SPACINGS )) \
-    || die 2 "TIER2_SPACING_MS=$TIER2_SPACING_MS: the $TIER2_TWAP_WINDOW_MS ms window must be at most $TIER2_WINDOW_SPACINGS spacings"
+    || die 2 "TIER2_SPACING_MS=$TIER2_SPACING_MS: the $TIER2_TWAP_WINDOW_MS ms window (TIER2_TWAP_WINDOW_MS) must be at most $TIER2_WINDOW_SPACINGS spacings"
+  (( TIER2_TWAP_WINDOW_MS >= TIER2_SPACING_MS * TIER2_MIN_OBS )) \
+    || die 2 "TIER2_TWAP_WINDOW_MS=$TIER2_TWAP_WINDOW_MS must be at least $TIER2_MIN_OBS spacings (TIER2_SPACING_MS=$TIER2_SPACING_MS)"
   (( TIER2_MAX_AGE_MS > TIER2_SPACING_MS )) \
     || die 2 "TIER2_MAX_AGE_MS=$TIER2_MAX_AGE_MS must be greater than TIER2_SPACING_MS=$TIER2_SPACING_MS"
+  (( TIER2_TWAP_WINDOW_MS > reach )) \
+    || die 2 "TIER2_TWAP_WINDOW_MS=$TIER2_TWAP_WINDOW_MS must exceed TIER2_MAX_AGE_MS + one spacing = $reach ms"
+  (( TIER2_STALE_BID_MAX_AGE_MS > TIER2_MAX_AGE_MS )) \
+    || die 2 "TIER2_STALE_BID_MAX_AGE_MS=$TIER2_STALE_BID_MAX_AGE_MS must be greater than TIER2_MAX_AGE_MS=$TIER2_MAX_AGE_MS"
   (( TIER2_WAIT_LIMIT_S * 1000 > needed )) \
     || die 2 "TIER2_WAIT_LIMIT_S=$TIER2_WAIT_LIMIT_S s must exceed TIER2_MAX_AGE_MS + TIER2_GRACE_MS + $TIER2_WAIT_SPACINGS * TIER2_SPACING_MS = $needed ms (a chain with blocks this slow cannot run tier2 within the 3600 s cap; run --stages deploy,slice,system)"
+}
+
+# On a resume the timing is the run's (run.env); check it when tier2 is still to run, since a run
+# started without tier2 recorded its values unchecked.
+check_resumed_timing() {
+  local key value
+  in_list tier2 "${PENDING[@]}" || return 0
+  for key in TIER2_MAX_AGE_MS TIER2_SPACING_MS TIER2_GRACE_MS TIER2_GRACE_MIN_GAP_MS TIER2_TWAP_WINDOW_MS \
+      TIER2_STALE_BID_MAX_AGE_MS TIER2_WAIT_LIMIT_S; do
+    value="$(env_get "$key")"
+    [[ "$value" =~ $WHOLE_NUMBER ]] || die 2 "the run's run.env has no usable $key: tier2 cannot run in this run directory; start a new --send for it"
+    printf -v "$key" '%s' "$value"
+  done
+  check_tier2_timing
 }
 
 # One process per state dir: two runs would share the payer and clash on nonces.
@@ -414,7 +484,8 @@ init_run() {
   printf '%s=%s\n' URL "$URL" BLOCK1 "$BLOCK1" RUN_TAG "tn$ts" PAYER "$PAYER" \
     SLACK_MS "$SLACK_MS" CLOCK_GRANULARITY_MS "$CLOCK_GRANULARITY_MS" INCLUSION_TIMEOUT_S "$INCLUSION_TIMEOUT_S" \
     TIER2_MAX_AGE_MS "$TIER2_MAX_AGE_MS" TIER2_SPACING_MS "$TIER2_SPACING_MS" TIER2_GRACE_MS "$TIER2_GRACE_MS" \
-    TIER2_GRACE_MIN_GAP_MS "$TIER2_GRACE_MIN_GAP_MS" TIER2_WAIT_LIMIT_S "$TIER2_WAIT_LIMIT_S" \
+    TIER2_GRACE_MIN_GAP_MS "$TIER2_GRACE_MIN_GAP_MS" TIER2_TWAP_WINDOW_MS "$TIER2_TWAP_WINDOW_MS" \
+    TIER2_STALE_BID_MAX_AGE_MS "$TIER2_STALE_BID_MAX_AGE_MS" TIER2_WAIT_LIMIT_S "$TIER2_WAIT_LIMIT_S" \
     PROBE_P50_MS "$GAP_P50" PROBE_MAX_MS "$GAP_MAX" > "$RUN/run.env"
   note "run directory $RUN"
 }
@@ -531,7 +602,8 @@ build_stage_env() {
     "CLOCK_GRANULARITY_MS=$(env_get CLOCK_GRANULARITY_MS)" "RISC0_DEV_MODE=1" "LEE_WALLET_HOME_DIR=$LEE_WALLET_HOME_DIR")
   mapfile -t -O "${#STAGE_ENV[@]}" STAGE_ENV < "$RUN/programs.env"
   [[ "$s" == tier2 ]] || return 0
-  for key in TIER2_MAX_AGE_MS TIER2_SPACING_MS TIER2_GRACE_MS TIER2_GRACE_MIN_GAP_MS TIER2_WAIT_LIMIT_S; do
+  for key in TIER2_MAX_AGE_MS TIER2_SPACING_MS TIER2_GRACE_MS TIER2_GRACE_MIN_GAP_MS TIER2_TWAP_WINDOW_MS \
+      TIER2_STALE_BID_MAX_AGE_MS TIER2_WAIT_LIMIT_S; do
     STAGE_ENV+=("$key=$(env_get "$key")")
   done
 }
@@ -635,13 +707,65 @@ write_summary() {
 
 finish() { local rc=$?; set +e; write_summary; exit "$rc"; }
 
+# The local guest's image id for <name> from the probe's `local` lines.
+local_image() { awk -v n="$1" '$1 == "local" && $2 == n { print $4; exit }' <<< "$PROBE"; }
+
+# --verify RUN_DIR: a run directory, read only; no lock, no wallet, nothing sent.
+open_verify() {
+  local want
+  for want in cargo awk realpath; do command -v "$want" > /dev/null 2>&1 || die 4 "missing tool: $want"; done
+  RUN="$(realpath -m "$RESUME_DIR")"
+  if [[ ! -f "$RUN/$RUN_MARKER" || ! -f "$RUN/run.env" || ! -f "$RUN/programs.env" ]]; then
+    RUN=""
+    die 2 "$RESUME_DIR is not a testnet.sh run directory (no $RUN_MARKER, run.env or programs.env)"
+  fi
+  URL="$(env_get URL)"; BLOCK1="$(env_get BLOCK1)"
+  [[ -z "$URL_ARG" || "$URL_ARG" == "$URL" ]] || die 2 "--url $URL_ARG differs from the run's node $URL"
+}
+
+# One line per guest; returns 0 only when the node's image id for the recorded program equals the local one.
+verify_guest() {
+  local g="$1" id on loc
+  id="$(sed -n "s/^$(program_var "$g")=//p" "$RUN/programs.env" | tail -n 1)"
+  loc="$(local_image "$g")"
+  [[ -n "$loc" ]] || die 7 "the probe printed no local image id for $g"
+  if [[ -z "$id" ]]; then note "NOT RECORDED $g: programs.env has no program for it"; return 1; fi
+  on="$(program_state "$id")"
+  case "$on" in
+    missing) note "MISSING $g ($id): the node holds no program there"; return 1 ;;
+    ""|unknown) note "UNREADABLE $g ($id): the probe did not read its image id"; return 1 ;;
+  esac
+  if [[ "$on" == "$loc" ]]; then note "match $g ($id) image $on"; return 0; fi
+  note "MISMATCH $g ($id): node $on, local $loc"
+  return 1
+}
+
+verify_run() {
+  local g ok=0
+  open_verify
+  read_probe
+  check_chain
+  for g in "${GUEST_ORDER[@]}"; do
+    if verify_guest "$g"; then ok=$(( ok + 1 )); fi
+  done
+  (( ok == ${#GUEST_ORDER[@]} )) || die 11 "verify FAILED: $ok of ${#GUEST_ORDER[@]} programs match the local guests"
+  note "verify ok: $ok programs match the local guests (read-only; nothing was sent)"
+}
+
 main() {
   local s
   parse_args "$@"
+  if [[ "$MODE" == verify ]]; then
+    (( STAGES_SET == 0 && ALLOW_SLOW == 0 )) || die 2 "--verify takes no --stages or --allow-slow-blocks"
+    verify_run
+    exit 0
+  fi
   select_stages
   check_environment
   if [[ "$MODE" == resume ]]; then open_resume; else setup_new; fi
   plan_stages
+  # Before the preflight, which on a resume may settle pending deploys in the run directory.
+  [[ "$MODE" != resume ]] || check_resumed_timing
   preflight
   if [[ "$MODE" != resume ]]; then
     derive_timing

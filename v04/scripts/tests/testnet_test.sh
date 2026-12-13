@@ -40,7 +40,7 @@ echo "cargo $* pw=${LEE_WALLET_PASSWORD-unset}" >> "$STUB_LOG"
 ex=""; prev=""
 for a in "$@"; do [[ "$prev" == --example ]] && ex="$a"; prev="$a"; done
 if [[ "$ex" == probe ]]; then
-  echo "probe url=${SEQUENCER_URL:-} programs=${PROGRAMS:-}" >> "$STUB_LOG"
+  echo "probe url=${SEQUENCER_URL:-} programs=${PROGRAMS:-} local=${PRINT_LOCAL_IMAGE_IDS:-}" >> "$STUB_LOG"
   if [[ -f "$STUB_DIR/probe.rc" ]]; then echo "node unreachable" >&2; exit "$(cat "$STUB_DIR/probe.rc")"; fi
   cat "$STUB_DIR/probe.out"
   IFS=, read -r -a ids <<< "${PROGRAMS:-}"
@@ -51,13 +51,31 @@ if [[ "$ex" == probe ]]; then
       echo "program $id image missing"
     elif [[ -f "$STUB_DIR/unknown_program" ]] && grep -qxF "$id" "$STUB_DIR/unknown_program"; then
       echo "program $id image unknown"
+    elif [[ -f "$STUB_DIR/image_by_id" ]] && grep -q "^$id " "$STUB_DIR/image_by_id"; then
+      # image_by_id: lines `<id> <hex>`, the node's image for that id.
+      echo "program $id image $(sed -n "s/^$id //p" "$STUB_DIR/image_by_id" | head -n 1)"
     else
       echo "program $id image $(printf 'ab%.0s' {1..32})"
     fi
   done
+  if [[ "${PRINT_LOCAL_IMAGE_IDS:-}" == 1 ]]; then
+    # local_mismatch: names (one per line) whose local image id differs from the stub node's `abab...`.
+    for g in token oracle mock_host relay engine; do
+      # local_omit: names (one per line) the probe prints no local line for.
+      if [[ -f "$STUB_DIR/local_omit" ]] && grep -qxF "$g" "$STUB_DIR/local_omit"; then continue; fi
+      if [[ -f "$STUB_DIR/local_mismatch" ]] && grep -qxF "$g" "$STUB_DIR/local_mismatch"; then
+        echo "local $g image $(printf 'cd%.0s' {1..32})"
+      elif [[ -f "$STUB_DIR/local_by_name" ]] && grep -q "^$g " "$STUB_DIR/local_by_name"; then
+        # local_by_name: lines `<name> <hex>`, the local guest's image id.
+        echo "local $g image $(sed -n "s/^$g //p" "$STUB_DIR/local_by_name" | head -n 1)"
+      else
+        echo "local $g image $(printf 'ab%.0s' {1..32})"
+      fi
+    done
+  fi
   exit 0
 fi
-echo "example $ex RUN_TAG=${RUN_TAG:-} SLACK_MS=${SLACK_MS:-} GRAN=${CLOCK_GRANULARITY_MS:-} TIMEOUT=${INCLUSION_TIMEOUT_S:-} DEV=${RISC0_DEV_MODE:-} URL=${SEQUENCER_URL:-} SECRET_FILE=${SESSION_SECRET_FILE:-} PAYER=${PAYER:-} TOKEN=${TOKEN_PROGRAM:-} ORACLE=${ORACLE_PROGRAM:-} HOST=${HOST_PROGRAM:-} RELAY=${RELAY_PROGRAM:-} ENGINE=${ENGINE_PROGRAM:-} T2=${TIER2_MAX_AGE_MS:-}/${TIER2_SPACING_MS:-}/${TIER2_GRACE_MS:-}/${TIER2_GRACE_MIN_GAP_MS:-}/${TIER2_WAIT_LIMIT_S:-}" >> "$STUB_LOG"
+echo "example $ex RUN_TAG=${RUN_TAG:-} SLACK_MS=${SLACK_MS:-} GRAN=${CLOCK_GRANULARITY_MS:-} TIMEOUT=${INCLUSION_TIMEOUT_S:-} DEV=${RISC0_DEV_MODE:-} URL=${SEQUENCER_URL:-} SECRET_FILE=${SESSION_SECRET_FILE:-} PAYER=${PAYER:-} TOKEN=${TOKEN_PROGRAM:-} ORACLE=${ORACLE_PROGRAM:-} HOST=${HOST_PROGRAM:-} RELAY=${RELAY_PROGRAM:-} ENGINE=${ENGINE_PROGRAM:-} T2=${TIER2_MAX_AGE_MS:-}/${TIER2_SPACING_MS:-}/${TIER2_GRACE_MS:-}/${TIER2_GRACE_MIN_GAP_MS:-}/${TIER2_WAIT_LIMIT_S:-} W=${TIER2_TWAP_WINDOW_MS:-} S=${TIER2_STALE_BID_MAX_AGE_MS:-}" >> "$STUB_LOG"
 [[ -f "$STUB_DIR/leak" ]] && cat "${SESSION_SECRET_FILE:-/dev/null}"
 n="$(( $(cat "$STUB_DIR/n_block" 2>/dev/null || echo 100) + 1 ))"; echo "$n" > "$STUB_DIR/n_block"
 echo "first step                 tx aa$n block $n cycles 1 gas_limit 1 max_fee 9 fee        10"
@@ -289,6 +307,37 @@ slack_follows_the_measured_gap() {
   expect_log "^example slice .*SLACK_MS=300000 "
 }
 
+a_slack_override_is_used_checked_and_kept_on_resume() {
+  local run v
+  CASE_ENV=(SLACK_MS=300000)
+  touch "$STUB/fail.slice"
+  run_ts --send
+  expect_rc 1
+  expect_out "clock slack from SLACK_MS: 300000"
+  expect_log "^example slice .*SLACK_MS=300000 "
+  run="$(run_dir)"
+  expect_file_has "$run/run.env" "SLACK_MS=300000"
+  rm "$STUB/fail.slice"; stub_reset
+  CASE_ENV=(SLACK_MS=5000)
+  run_ts --resume "$run" --stages slice
+  expect_rc 0
+  expect_log "^example slice .*SLACK_MS=300000 "
+  for v in 999 300001 abc 60.5 " 70000" 0070000 -5; do
+    CASE_ENV=("SLACK_MS=$v"); stub_reset
+    run_ts --send
+    expect_rc 2
+    expect_out "SLACK_MS must be a whole number from 1000 to 300000"
+    expect_no_log "account new"
+  done
+  CASE_ENV=(SLACK_MS=0070000)
+  run_ts --preflight-only
+  expect_rc 2
+  CASE_ENV=(SLACK_MS=1000)
+  run_ts --preflight-only
+  expect_rc 0
+  expect_out "SLACK_MS=1000 "
+}
+
 wrong_wallet_settings_are_refused() {
   local before after variant
   for variant in "http://other.invalid 12s 20 50" "$STUB_URL 30s 20 50" "$STUB_URL 12s 15 50" "$STUB_URL 12s 20 10"; do
@@ -318,33 +367,33 @@ tier2_timing_scales_with_the_median_gap() {
   run_ts --send
   expect_rc 0
   run="$(run_dir)"
-  for kv in TIER2_MAX_AGE_MS=720000 TIER2_SPACING_MS=160000 TIER2_GRACE_MS=120000 TIER2_GRACE_MIN_GAP_MS=120000 TIER2_WAIT_LIMIT_S=3600; do
+  for kv in TIER2_MAX_AGE_MS=720000 TIER2_SPACING_MS=160000 TIER2_GRACE_MS=120000 TIER2_GRACE_MIN_GAP_MS=120000 TIER2_WAIT_LIMIT_S=3600 TIER2_TWAP_WINDOW_MS=1200000 TIER2_STALE_BID_MAX_AGE_MS=2400000; do
     expect_file_has "$run/run.env" "$kv"
   done
-  expect_log "^example tier2 .*T2=720000/160000/120000/120000/3600$"
+  expect_log "^example tier2 .*T2=720000/160000/120000/120000/3600 W=1200000 S=2400000$"
   new_case timing_k1; write_probe "$BLOCK1" 15000 20000
   run_ts --send
-  expect_log "^example tier2 .*T2=180000/40000/30000/30000/900$"
+  expect_log "^example tier2 .*T2=180000/40000/30000/30000/900 W=300000 S=600000$"
   new_case timing_k2; write_probe "$BLOCK1" 15001 20000
   run_ts --send
-  expect_log "^example tier2 .*T2=360000/80000/60000/60000/1800$"
+  expect_log "^example tier2 .*T2=360000/80000/60000/60000/1800 W=600000 S=1200000$"
 }
 
 an_explicit_tier2_value_wins() {
   local run
-  CASE_ENV=(TIER2_SPACING_MS=50000)
+  CASE_ENV=(TIER2_SPACING_MS=150000 TIER2_STALE_BID_MAX_AGE_MS=1000000)
   touch "$STUB/fail.tier2"
   run_ts --send
   expect_rc 1
   run="$(run_dir)"
-  expect_file_has "$run/run.env" "TIER2_SPACING_MS=50000"
+  expect_file_has "$run/run.env" "TIER2_SPACING_MS=150000"
   expect_file_has "$run/run.env" "TIER2_MAX_AGE_MS=720000"
-  expect_log "^example tier2 .*T2=720000/50000/120000/120000/3600$"
+  expect_log "^example tier2 .*T2=720000/150000/120000/120000/3600 W=1200000 S=1000000$"
   rm "$STUB/fail.tier2"; stub_reset
   CASE_ENV=(TIER2_SPACING_MS=1)
   run_ts --resume "$run" --stages tier2
   expect_rc 0
-  expect_log "^example tier2 .*T2=720000/50000/120000/120000/3600$"
+  expect_log "^example tier2 .*T2=720000/150000/120000/120000/3600 W=1200000 S=1000000$"
 }
 
 a_full_run_completes_and_summarises() {
@@ -549,6 +598,27 @@ unusable_tier2_timing_is_refused_before_anything_is_sent() {
   CASE_ENV=(TIER2_SPACING_MS=30000)
   run_ts --preflight-only --stages deploy,slice
   expect_rc 0
+  # The window and the stale window do not follow an explicit value: each is refused naming itself
+  # (the local defaults, 300000 and 600000, are too small for 60 s blocks).
+  CASE_ENV=(TIER2_TWAP_WINDOW_MS=300000)
+  run_ts --send
+  expect_rc 2
+  expect_out "TIER2_TWAP_WINDOW_MS=300000 must be at least 3 spacings"
+  CASE_ENV=(TIER2_TWAP_WINDOW_MS=880000)
+  run_ts --send
+  expect_rc 2
+  expect_out "TIER2_TWAP_WINDOW_MS=880000 must exceed TIER2_MAX_AGE_MS + one spacing = 880000 ms"
+  CASE_ENV=(TIER2_STALE_BID_MAX_AGE_MS=720000)
+  run_ts --send
+  expect_rc 2
+  expect_out "TIER2_STALE_BID_MAX_AGE_MS=720000 must be greater than TIER2_MAX_AGE_MS=720000"
+  CASE_ENV=(TIER2_TWAP_WINDOW_MS=1280001)
+  run_ts --send
+  expect_rc 2
+  expect_out "the 1280001 ms window (TIER2_TWAP_WINDOW_MS) must be at most 8 spacings"
+  CASE_ENV=(TIER2_TWAP_WINDOW_MS=880001)
+  run_ts --preflight-only
+  expect_rc 0
 }
 
 a_resume_against_another_block_1_exits_10() {
@@ -601,7 +671,77 @@ the_state_dir_lock_stops_a_second_run() {
   expect_rc 0
 }
 
+# The --verify tests (verify_fixture and the verify_* cases).
+# shellcheck source=testnet_verify_cases.sh
+source "$(dirname "${BASH_SOURCE[0]}")/testnet_verify_cases.sh"
+
+# The engine's ranges are checked before anything is sent, like the relations between the values.
+tier2_values_outside_the_engines_ranges_are_refused() {
+  new_case ranges
+  CASE_ENV=(TIER2_STALE_BID_MAX_AGE_MS=90000000)
+  run_ts --send
+  expect_rc 2
+  expect_out "TIER2_STALE_BID_MAX_AGE_MS=90000000 must be at most 86400000"
+  CASE_ENV=(TIER2_SPACING_MS=15000 TIER2_MAX_AGE_MS=20000 TIER2_TWAP_WINDOW_MS=45000 TIER2_STALE_BID_MAX_AGE_MS=40000)
+  run_ts --send
+  expect_rc 2
+  expect_out "TIER2_TWAP_WINDOW_MS=45000 must be from 60000"
+  [[ ! -e "$STATE" ]] || fail "a run directory was created"
+  expect_no_log "account new"
+  # The grace: a minimum gap of 0 with a grace on, a grace over the engine's maximum, a number bash and
+  # the example would read differently.
+  CASE_ENV=(TIER2_GRACE_MIN_GAP_MS=0)
+  run_ts --send
+  expect_rc 2
+  expect_out "TIER2_GRACE_MIN_GAP_MS=0 with TIER2_GRACE_MS"
+  CASE_ENV=(TIER2_GRACE_MS=90000000 TIER2_WAIT_LIMIT_S=100000)
+  run_ts --send
+  expect_rc 2
+  expect_out "TIER2_GRACE_MS=90000000 must be at most 86400000"
+  CASE_ENV=(TIER2_STALE_BID_MAX_AGE_MS=0200000000)
+  run_ts --send
+  expect_rc 2
+  expect_out "no leading zero"
+  [[ ! -e "$STATE" ]] || fail "a run directory was created for a bad grace"
+  # A window of exactly 3 spacings passes.
+  CASE_ENV=(TIER2_SPACING_MS=40000 TIER2_MAX_AGE_MS=50000 TIER2_TWAP_WINDOW_MS=120000 TIER2_GRACE_MS=30000 TIER2_STALE_BID_MAX_AGE_MS=600000)
+  run_ts --preflight-only
+  expect_rc 0
+}
+
+# A run started without tier2 records its timing unchecked; the check runs when tier2 joins.
+tier2_joining_on_a_resume_is_checked() {
+  new_case joinresume
+  CASE_ENV=(TIER2_SPACING_MS=30000)
+  run_ts --send --stages deploy,slice
+  expect_rc 0
+  RUN="$(run_dir)"
+  stub_reset
+  CASE_ENV=()
+  run_ts --resume "$RUN" --stages tier2
+  expect_rc 2
+  expect_out "TIER2_SPACING_MS=30000"
+  expect_no_log "^example tier2"
+}
+
+# An explicit slack never lifts the slow-block refusal, and one below the measured gap is warned about.
+an_explicit_slack_does_not_lift_the_slow_block_refusal() {
+  new_case slackgap
+  write_probe "$BLOCK1" 60000 240001
+  CASE_ENV=(SLACK_MS=300000)
+  run_ts --send
+  expect_rc 9
+  write_probe "$BLOCK1" 60000 200000
+  CASE_ENV=(SLACK_MS=60000)
+  run_ts --preflight-only
+  expect_rc 0
+  expect_out "SLACK_MS 60000 is below 260000"
+}
+
 TESTS=(
+  verify_pairs_each_name_with_its_own_program verify_fails_when_the_probe_prints_no_local_id
+  tier2_values_outside_the_engines_ranges_are_refused tier2_joining_on_a_resume_is_checked
+  an_explicit_slack_does_not_lift_the_slow_block_refusal
   preflight_only_sends_nothing a_state_dir_under_mnt_is_refused a_foreign_state_dir_is_refused
   another_chain_is_refused slow_blocks_are_refused the_240000_boundary_passes a_poor_payer_is_refused
   an_unknown_probe_fact_is_refused the_session_secret_is_private_and_never_logged
@@ -615,7 +755,9 @@ TESTS=(
   a_pending_deploy_the_probe_cannot_read_blocks_resume a_recorded_program_the_probe_cannot_read_exits_7
   unusable_tier2_timing_is_refused_before_anything_is_sent a_resume_against_another_block_1_exits_10
   the_wallet_password_is_not_passed_to_the_probe_or_the_build resume_with_a_low_balance_says_what_to_do
-  the_state_dir_lock_stops_a_second_run
+  the_state_dir_lock_stops_a_second_run a_slack_override_is_used_checked_and_kept_on_resume
+  verify_passes_when_all_five_match verify_needs_no_wallet_payer_or_guests verify_reports_a_mismatch
+  verify_reports_a_missing_or_unreadable_program verify_refuses_an_incomplete_run_and_a_wrong_chain
 )
 
 passed=0; failed=0

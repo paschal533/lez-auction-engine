@@ -40,7 +40,8 @@
 //! success; any failed check exits non-zero. Driven by `v04/scripts/e2e.sh` (stage `tier2`, after
 //! `system`), with the environment of `examples/slice.rs` (including `SLACK_MS` and
 //! `CLOCK_GRANULARITY_MS`) and the optional `TIER2_MAX_AGE_MS`, `TIER2_SPACING_MS`, `TIER2_GRACE_MS`,
-//! `TIER2_GRACE_MIN_GAP_MS` (ms) and `TIER2_WAIT_LIMIT_S` (s), which stretch the scenario's timing
+//! `TIER2_GRACE_MIN_GAP_MS`, `TIER2_TWAP_WINDOW_MS`, `TIER2_STALE_BID_MAX_AGE_MS` (ms) and
+//! `TIER2_WAIT_LIMIT_S` (s), which stretch the scenario's timing
 //! for a chain with slower blocks (defaults as in the text above; checked before anything is
 //! sent). Its keys derive from `RUN_TAG` +
 //! `/tier2`, so it never collides with the other stages' configs on the same sequencer.
@@ -60,14 +61,17 @@ use sdk::{
     BidArgs, Deployment, InitArgs, LiquidateArgs, Plan, RiskArgs, SdkError,
     live::Wallet,
     session::{
-        Live, MIN_CR_RAY, Programs, REDEMPTION_PRICE_RAY, Res, Setup, Signer, clock, env_ms,
-        print_summary,
+        Live, MIN_CR_RAY, Programs, REDEMPTION_PRICE_RAY, Res, Setup, Signer, clock, print_summary,
     },
 };
 use sequencer_service_rpc::RpcClient as _;
 
 #[path = "tier2/delay.rs"]
 mod delay;
+#[path = "tier2/timing.rs"]
+mod timing;
+
+use timing::Timing;
 
 /// Every publication's price: the redemption price, inside the band and the breaker.
 const PRICE_RAY: u128 = REDEMPTION_PRICE_RAY;
@@ -98,94 +102,14 @@ const CHUNK_DEBT: u128 = 400_000;
 const FUNDS: u128 = 1_000_000;
 /// How often a wait reads the head clock.
 const POLL: Duration = Duration::from_secs(5);
-/// The TWAP window, ms: at most 8 spacings, the ring's capacity.
-const TWAP_WINDOW_MS: u64 = 300_000;
-/// How many spacings the TWAP window may span (the ring's capacity).
-const WINDOW_SPACINGS: u64 = 8;
-/// Waits that fit one scenario step, in spacings, on top of the max age and the grace (the
-/// 4 spacings of waits between the first publication and the last in step 4 and step 9).
-const WAIT_SPACINGS: u64 = 4;
-
-/// The scenario's timing, read once from `TIER2_*` variables (milliseconds, `TIER2_WAIT_LIMIT_S`
-/// in seconds); the defaults are the R9-13 / R10-13 values for a chain with 15 s blocks.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-struct Timing {
-    /// The feed max age, ms (`TIER2_MAX_AGE_MS`, default 180_000).
-    max_age_ms: u64,
-    /// The sample spacing, ms (`TIER2_SPACING_MS`, default 40_000).
-    spacing_ms: u64,
-    /// The R10-13 grace, ms: `Liquidate` waits this long after the feed returns from an outage of
-    /// at least `grace_min_gap_ms` (`TIER2_GRACE_MS`, default 30_000).
-    grace_ms: u64,
-    /// The R10-13 shortest outage that opens a grace, ms (`TIER2_GRACE_MIN_GAP_MS`, default
-    /// 30_000).
-    grace_min_gap_ms: u64,
-    /// The longest a wait for the head clock may take, s (`TIER2_WAIT_LIMIT_S`, default 900).
-    wait_limit_s: u64,
-}
-
-impl Timing {
-    /// The timing from the environment, checked before anything is sent.
-    fn from_env() -> Res<Self> {
-        let timing = Self {
-            max_age_ms: env_ms("TIER2_MAX_AGE_MS", 180_000)?,
-            spacing_ms: env_ms("TIER2_SPACING_MS", 40_000)?,
-            grace_ms: env_ms("TIER2_GRACE_MS", 30_000)?,
-            grace_min_gap_ms: env_ms("TIER2_GRACE_MIN_GAP_MS", 30_000)?,
-            wait_limit_s: env_ms("TIER2_WAIT_LIMIT_S", 900)?,
-        };
-        timing.check()?;
-        Ok(timing)
-    }
-
-    /// The window fits the ring, a feed outlives one spacing, and the wait limit covers the
-    /// longest wait of a step. Each failure names the variable to change.
-    fn check(&self) -> Res<()> {
-        if TWAP_WINDOW_MS > self.spacing_ms.saturating_mul(WINDOW_SPACINGS) {
-            return Err(format!(
-                "TIER2_SPACING_MS={}: the {TWAP_WINDOW_MS} ms window must be at most \
-                 {WINDOW_SPACINGS} spacings",
-                self.spacing_ms
-            )
-            .into());
-        }
-        if self.max_age_ms <= self.spacing_ms {
-            return Err(format!(
-                "TIER2_MAX_AGE_MS={} must be greater than TIER2_SPACING_MS={}",
-                self.max_age_ms, self.spacing_ms
-            )
-            .into());
-        }
-        let needed = self
-            .spacing_ms
-            .saturating_mul(WAIT_SPACINGS)
-            .saturating_add(self.max_age_ms)
-            .saturating_add(self.grace_ms);
-        if self.wait_limit_s.saturating_mul(1_000) <= needed {
-            return Err(format!(
-                "TIER2_WAIT_LIMIT_S={} s must exceed TIER2_MAX_AGE_MS + TIER2_GRACE_MS + \
-                 {WAIT_SPACINGS} * TIER2_SPACING_MS = {needed} ms",
-                self.wait_limit_s
-            )
-            .into());
-        }
-        Ok(())
-    }
-
-    /// The longest a wait for the head clock may take.
-    const fn wait_limit(&self) -> Duration {
-        Duration::from_secs(self.wait_limit_s)
-    }
-}
-
 /// The R9-13 `RiskArgs` with the R10-13 grace.
 const fn risk_args(t: &Timing) -> RiskArgs {
     RiskArgs {
-        twap_window_ms: TWAP_WINDOW_MS,
+        twap_window_ms: t.twap_window_ms,
         twap_min_spacing_ms: t.spacing_ms,
         twap_min_obs: 3,
         max_spot_twap_dev_bps: 2_000,
-        stale_bid_max_age_ms: 600_000,
+        stale_bid_max_age_ms: t.stale_bid_max_age_ms,
         grace_ms: t.grace_ms,
         grace_min_gap_ms: t.grace_min_gap_ms,
         ..RiskArgs::legacy()
@@ -791,63 +715,4 @@ async fn main() -> Res<()> {
     outcome?;
     println!("tier2 complete");
     Ok(())
-}
-
-#[cfg(test)]
-mod tests {
-    use super::Timing;
-
-    const DEFAULTS: Timing = Timing {
-        max_age_ms: 180_000,
-        spacing_ms: 40_000,
-        grace_ms: 30_000,
-        grace_min_gap_ms: 30_000,
-        wait_limit_s: 900,
-    };
-
-    fn refusal(timing: &Timing) -> String {
-        timing
-            .check()
-            .expect_err("the timing is refused")
-            .to_string()
-    }
-
-    #[test]
-    fn the_defaults_pass_the_checks() {
-        assert!(DEFAULTS.check().is_ok());
-    }
-
-    #[test]
-    fn a_window_over_eight_spacings_names_the_spacing() {
-        let timing = Timing {
-            spacing_ms: 37_000,
-            ..DEFAULTS
-        };
-        assert!(refusal(&timing).contains("TIER2_SPACING_MS"));
-    }
-
-    #[test]
-    fn a_max_age_not_above_the_spacing_names_both() {
-        let timing = Timing {
-            max_age_ms: 40_000,
-            ..DEFAULTS
-        };
-        let text = refusal(&timing);
-        assert!(text.contains("TIER2_MAX_AGE_MS") && text.contains("TIER2_SPACING_MS"));
-    }
-
-    #[test]
-    fn a_short_wait_limit_names_it() {
-        // 180_000 + 30_000 + 4 * 40_000 = 370_000 ms: 370 s is refused, 371 s passes.
-        let short = Timing {
-            wait_limit_s: 370,
-            ..DEFAULTS
-        };
-        assert!(refusal(&short).contains("TIER2_WAIT_LIMIT_S"));
-        let enough = Timing {
-            wait_limit_s: 371,
-            ..DEFAULTS
-        };
-        assert!(enough.check().is_ok());
-    }
 }

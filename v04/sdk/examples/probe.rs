@@ -3,7 +3,9 @@
 //! `getAccount`): nothing is sent.
 //!
 //! Environment: `SEQUENCER_URL` (default `http://127.0.0.1:3040`); optional `PROGRAMS`, a
-//! comma-separated list of program (loader header) account ids whose image ids to read back.
+//! comma-separated list of program (loader header) account ids whose image ids to read back;
+//! optional `PRINT_LOCAL_IMAGE_IDS=1`, which also prints the local guests' image ids (nothing is read
+//! from the node for them).
 //!
 //! Output, one fact per line on stdout, in this order (a script parses these; the prefixes are a
 //! contract). Every form a line can take:
@@ -20,6 +22,10 @@
 //! program <id> image <hex>                     (one line per id in PROGRAMS, a loader header was read)
 //! program <id> image missing                   (the id is a valid account but holds no program header)
 //! program <raw> image unknown                  (the id did not parse, or the read failed)
+//! local <name> image <hex>                     (only with PRINT_LOCAL_IMAGE_IDS=1, after the program lines: one
+//!                                              line per guest a run deploys, token oracle mock_host relay engine,
+//!                                              the image id the `methods` crate reports, hex of its eight
+//!                                              words each little-endian, as the program lines print it)
 //! ```
 //!
 //! A consumer must treat any `unknown` as "fact not established", not as a value. `PROGRAMS` ids
@@ -47,6 +53,12 @@ const GAP_WINDOW: u64 = 40;
 const FIRST_TIMED_BLOCK: u64 = 2;
 /// The loader's tag byte for a header (`LoaderEntry::Header`); a segment is tag 1.
 const LOADER_HEADER_TAG: u8 = 0;
+
+/// The hex of an image id's eight words, each little-endian (what the loader header's id prints as).
+fn image_id_hex(id: &[u32; 8]) -> String {
+    let raw: Vec<u8> = id.iter().flat_map(|word| word.to_le_bytes()).collect();
+    hex(&raw)
+}
 
 /// Lower-case hex of `bytes`.
 fn hex(bytes: &[u8]) -> String {
@@ -95,12 +107,7 @@ async fn image_hex(client: &SequencerClient, id: AccountId) -> Res<Option<String
         return Ok(None);
     }
     let header = ProgramHeader::try_from_slice(body)?;
-    let raw: Vec<u8> = header
-        .image_id
-        .iter()
-        .flat_map(|word| word.to_le_bytes())
-        .collect();
-    Ok(Some(hex(&raw)))
+    Ok(Some(image_id_hex(&header.image_id)))
 }
 
 /// `head`, `zone`, `block1`, `gaps`, `base_fee`, `clock`. Fails only if the head is unreadable.
@@ -200,6 +207,13 @@ async fn probe_programs(client: &SequencerClient, list: &str) {
     }
 }
 
+/// One `local <name> image <hex>` line per guest a run deploys.
+fn print_local_image_ids() {
+    for (name, id) in harness::image_ids::deployed_guest_image_ids() {
+        println!("local {name} image {}", image_id_hex(&id));
+    }
+}
+
 async fn run() -> Res<()> {
     let url = env::var("SEQUENCER_URL").unwrap_or_else(|_| DEFAULT_URL.into());
     let client = SequencerClientBuilder::default().build(url.as_str())?;
@@ -214,6 +228,9 @@ async fn run() -> Res<()> {
     }
     if let Ok(list) = env::var("PROGRAMS") {
         probe_programs(&client, &list).await;
+    }
+    if env::var("PRINT_LOCAL_IMAGE_IDS").is_ok_and(|v| v == "1") {
+        print_local_image_ids();
     }
     Ok(())
 }

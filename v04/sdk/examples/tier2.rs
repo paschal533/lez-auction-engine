@@ -39,7 +39,11 @@
 //! Prints each transaction's hash, simulated cycles, `gas_limit` and fee, and `tier2 complete` on
 //! success; any failed check exits non-zero. Driven by `v04/scripts/e2e.sh` (stage `tier2`, after
 //! `system`), with the environment of `examples/slice.rs` (including `SLACK_MS` and
-//! `CLOCK_GRANULARITY_MS`). Its keys derive from `RUN_TAG` +
+//! `CLOCK_GRANULARITY_MS`) and the optional `TIER2_MAX_AGE_MS`, `TIER2_SPACING_MS`, `TIER2_GRACE_MS`,
+//! `TIER2_GRACE_MIN_GAP_MS`, `TIER2_TWAP_WINDOW_MS`, `TIER2_STALE_BID_MAX_AGE_MS` (ms) and
+//! `TIER2_WAIT_LIMIT_S` (s), which stretch the scenario's timing
+//! for a chain with slower blocks (defaults as in the text above; checked before anything is
+//! sent). Its keys derive from `RUN_TAG` +
 //! `/tier2`, so it never collides with the other stages' configs on the same sequencer.
 
 use std::time::{Duration, Instant};
@@ -64,21 +68,16 @@ use sequencer_service_rpc::RpcClient as _;
 
 #[path = "tier2/delay.rs"]
 mod delay;
+#[path = "tier2/timing.rs"]
+mod timing;
+
+use timing::Timing;
 
 /// Every publication's price: the redemption price, inside the band and the breaker.
 const PRICE_RAY: u128 = REDEMPTION_PRICE_RAY;
 /// `confidence = price / 200`: 50 bps, inside `max_conf_bps` 100.
 const CONFIDENCE: u128 = PRICE_RAY / 200;
 const SALT: u64 = 1;
-/// The R9-13 feed max age, ms.
-const MAX_AGE_MS: u64 = 180_000;
-/// The sample spacing, ms: the 300 s window is at most 8 spacings, the ring's capacity.
-const SPACING_MS: u64 = 40_000;
-/// The R10-13 grace, ms: `Liquidate` waits this long after the feed returns from an outage of
-/// at least [`GRACE_MIN_GAP_MS`].
-const GRACE_MS: u64 = 30_000;
-/// The R10-13 shortest outage that opens a grace, ms.
-const GRACE_MIN_GAP_MS: u64 = 30_000;
 /// P1: the scenario of `harness/tests/cycles.rs`, collateral 500_000, debt 600_000.
 const COLLATERAL: u128 = 500_000;
 const DEBT: u128 = 600_000;
@@ -103,39 +102,36 @@ const CHUNK_DEBT: u128 = 400_000;
 const FUNDS: u128 = 1_000_000;
 /// How often a wait reads the head clock.
 const POLL: Duration = Duration::from_secs(5);
-/// The longest a wait for the head clock may take.
-const WAIT_LIMIT: Duration = Duration::from_secs(900);
-
 /// The R9-13 `RiskArgs` with the R10-13 grace.
-const fn risk_args() -> RiskArgs {
+const fn risk_args(t: &Timing) -> RiskArgs {
     RiskArgs {
-        twap_window_ms: 300_000,
-        twap_min_spacing_ms: SPACING_MS,
+        twap_window_ms: t.twap_window_ms,
+        twap_min_spacing_ms: t.spacing_ms,
         twap_min_obs: 3,
         max_spot_twap_dev_bps: 2_000,
-        stale_bid_max_age_ms: 600_000,
-        grace_ms: GRACE_MS,
-        grace_min_gap_ms: GRACE_MIN_GAP_MS,
+        stale_bid_max_age_ms: t.stale_bid_max_age_ms,
+        grace_ms: t.grace_ms,
+        grace_min_gap_ms: t.grace_min_gap_ms,
         ..RiskArgs::legacy()
     }
 }
 
 /// [`risk_args`] with the health cap on (slope 10_000, floor [`HEALTH_FLOOR_BPS`]) and chunks of
 /// [`CHUNK_DEBT`] (Plan 11).
-const fn health_chunk_risk_args() -> RiskArgs {
+const fn health_chunk_risk_args(t: &Timing) -> RiskArgs {
     RiskArgs {
         health_slope_bps: 10_000,
         health_floor_bps: HEALTH_FLOOR_BPS,
         max_liquidation_debt: CHUNK_DEBT,
-        ..risk_args()
+        ..risk_args(t)
     }
 }
 
 /// The R9-13 collateral parameters: the test defaults with a 180 s feed max age, a 100 bps
 /// confidence bound and a 150 % upper band.
-fn collateral_args() -> CollateralArgs {
+fn collateral_args(t: &Timing) -> CollateralArgs {
     CollateralArgs {
-        max_oracle_age_ms: MAX_AGE_MS,
+        max_oracle_age_ms: t.max_age_ms,
         max_conf_bps: 100,
         band_hi_bps: 15_000,
         ..CollateralArgs::defaults_for_tests()
@@ -149,6 +145,7 @@ struct Run {
     d: Deployment,
     wallet: Wallet,
     slack_ms: u64,
+    timing: Timing,
 }
 
 /// A position and the signer that owns it.
@@ -159,7 +156,7 @@ struct Pos {
 
 /// `Init` with the legacy engine params, `SetCollateral` with the R9-13 values and the host
 /// bound to the config actor.
-async fn engine_up(live: &mut Live, s: &Setup, slack_ms: u64) -> Res<Deployment> {
+async fn engine_up(live: &mut Live, s: &Setup, slack_ms: u64, t: &Timing) -> Res<Deployment> {
     let admin = live.signer("admin");
     let args = InitArgs {
         salt: SALT,
@@ -183,7 +180,7 @@ async fn engine_up(live: &mut Live, s: &Setup, slack_ms: u64) -> Res<Deployment>
     let d = Deployment::load(&snapshot, s.p.engine, config.account_id)?;
     let now = live.claim_ms().await?;
     let set =
-        sdk::plan_set_collateral_with(&d, s.collateral_def, collateral_args(), risk_args(), now)?;
+        sdk::plan_set_collateral_with(&d, s.collateral_def, collateral_args(t), risk_args(t), now)?;
     live.run("engine: SetCollateral (R9-13)", &set).await?;
     s.bind(live, d.config).await?;
     Ok(d)
@@ -221,7 +218,7 @@ async fn wait_for_head(run: &Run, at_ms: u64, what: &str) -> Res<u64> {
         if now >= at_ms {
             return Ok(now);
         }
-        if started.elapsed() > WAIT_LIMIT {
+        if started.elapsed() > run.timing.wait_limit() {
             return Err(format!("{what}: the head clock {now} did not reach {at_ms}").into());
         }
         tokio::time::sleep(POLL).await;
@@ -347,7 +344,7 @@ async fn warm_up_refused(run: &mut Run, p1: &Pos) -> Res<u64> {
     Ok(fresh)
 }
 
-/// Step 4: three publications at least [`SPACING_MS`] apart, the first one spacing after the
+/// Step 4: three publications at least `TIER2_SPACING_MS` apart, the first one spacing after the
 /// warm-up price `after` (which the ring took), each observed; checks the ring's newest three
 /// samples are exactly those publications. Returns the newest publish time.
 async fn warm_twap(run: &mut Run, after: u64) -> Res<u64> {
@@ -358,7 +355,9 @@ async fn warm_twap(run: &mut Run, after: u64) -> Res<u64> {
         ("oracle: sample 3", "engine: ObserveFeed 3"),
     ] {
         let prev = published.last().copied().unwrap_or(after);
-        let at = prev.checked_add(SPACING_MS).ok_or("time overflows")?;
+        let at = prev
+            .checked_add(run.timing.spacing_ms)
+            .ok_or("time overflows")?;
         wait_for_head(run, at, "the sample spacing").await?;
         published.push(publish_observed(run, publish, observe).await?);
     }
@@ -433,7 +432,9 @@ async fn bid(run: &mut Run, bidder: &Signer, p1: &Pos, max_debt_in: u128, label:
 async fn level_1_partial(run: &mut Run, p1: &Pos, bidder: &Signer, newest: u64) -> Res<()> {
     set_level(run, 1).await?;
     let now = run.live.claim_ms().await?;
-    let stale_at = newest.checked_add(MAX_AGE_MS).ok_or("time overflows")?;
+    let stale_at = newest
+        .checked_add(run.timing.max_age_ms)
+        .ok_or("time overflows")?;
     if now.saturating_add(run.slack_ms) > stale_at {
         return Err(format!(
             "the feed went stale before the level 1 bid (head {now}, newest publish {newest}): the blocks ran slower than 15 s"
@@ -454,7 +455,7 @@ async fn level_1_partial(run: &mut Run, p1: &Pos, bidder: &Signer, newest: u64) 
 /// final bid on P1 fills at the D4 fallback price and settles the auction.
 async fn fallback_final(run: &mut Run, p1: &Pos, bidder: &Signer, newest: u64) -> Res<()> {
     let stale_from = newest
-        .checked_add(MAX_AGE_MS)
+        .checked_add(run.timing.max_age_ms)
         .and_then(|t| t.checked_add(1))
         .map(|t| t.saturating_sub(run.slack_ms))
         .ok_or("time overflows")?;
@@ -480,7 +481,7 @@ async fn fallback_final(run: &mut Run, p1: &Pos, bidder: &Signer, newest: u64) -
     Ok(())
 }
 
-/// Step 8: back at level 0, the feed returns at least [`GRACE_MIN_GAP_MS`] after the outage that
+/// Step 8: back at level 0, the feed returns at least `TIER2_GRACE_MIN_GAP_MS` after the outage that
 /// step 7 recorded began; the `ObserveFeed` that sees it opens the grace, and `Liquidate` P3
 /// inside it is refused with 6072.
 async fn grace_refused(run: &mut Run, p3: &Pos) -> Res<()> {
@@ -491,7 +492,7 @@ async fn grace_refused(run: &mut Run, p3: &Pos) -> Res<()> {
         .feed_invalid_since_ms
         .ok_or("no outage is recorded after the stale feed")?;
     let back_at = since
-        .checked_add(GRACE_MIN_GAP_MS)
+        .checked_add(run.timing.grace_min_gap_ms)
         .ok_or("time overflows")?;
     wait_for_head(run, back_at, "the shortest outage").await?;
     let back = publish_observed(
@@ -555,8 +556,8 @@ async fn health_cap_and_chunks(run: &mut Run) -> Res<()> {
     let set = sdk::plan_set_collateral_with(
         &run.d,
         run.s.collateral_def,
-        collateral_args(),
-        health_chunk_risk_args(),
+        collateral_args(&run.timing),
+        health_chunk_risk_args(&run.timing),
         at,
     )?;
     run.live
@@ -662,18 +663,19 @@ async fn scenario(run: &mut Run) -> Res<()> {
 
 #[tokio::main]
 async fn main() -> Res<()> {
-    let bands = collateral_args();
-    risk_args()
+    let timing = Timing::from_env()?;
+    let bands = collateral_args(&timing);
+    risk_args(&timing)
         .validate(
-            MAX_AGE_MS,
+            timing.max_age_ms,
             bands.band_lo_bps,
             bands.band_hi_bps,
             bands.debt_floor,
         )
         .map_err(|err| format!("R9-3 refuses the stage's RiskArgs at {}", err.field))?;
-    health_chunk_risk_args()
+    health_chunk_risk_args(&timing)
         .validate(
-            MAX_AGE_MS,
+            timing.max_age_ms,
             bands.band_lo_bps,
             bands.band_hi_bps,
             bands.debt_floor,
@@ -693,7 +695,7 @@ async fn main() -> Res<()> {
         live.now_ms().await?
     );
     let s = Setup::deploy(&mut live, programs, ("oracle: price 0.5", PRICE_RAY)).await?;
-    let d = match engine_up(&mut live, &s, slack_ms).await {
+    let d = match engine_up(&mut live, &s, slack_ms, &timing).await {
         Ok(d) => d,
         Err(err) => {
             print_summary(&live.rows);
@@ -706,6 +708,7 @@ async fn main() -> Res<()> {
         d,
         wallet,
         slack_ms,
+        timing,
     };
     let outcome = scenario(&mut run).await;
     print_summary(&run.live.rows);

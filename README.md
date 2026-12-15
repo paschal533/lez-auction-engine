@@ -201,7 +201,7 @@ Counted from the source by `scripts/count-tests.py`, one row per area. CI fails 
 <!-- test-counts:begin -->
 | Area | Tests |
 |---|---:|
-| 0.4 engine (v04/) | 725 |
+| 0.4 engine (v04/) | 744 |
 | v0.2.4 programs | 851 |
 | Shared crates | 344 |
 | CLI | 85 |
@@ -209,7 +209,7 @@ Counted from the source by `scripts/count-tests.py`, one row per area. CI fails 
 | Basecamp QML | 162 |
 | Core module C++ | 51 |
 | Python tooling | 118 |
-| **Total** | 2344 |
+| **Total** | 2363 |
 <!-- test-counts:end -->
 
 Counts include `#[ignore]`d tests, which named CI jobs run. The eight Kani harnesses (two in `crates/auction_core`, six in `v04/risk_core`) are written but have never been run: no Kani toolchain is installed and no CI job runs them (ADR-015).

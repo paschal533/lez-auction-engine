@@ -25,8 +25,8 @@ use sdk::{
     },
     send_signed,
     session::{
-        Live, Res,
-        private::{INCLUSION_TIMEOUT, POLL, PrivateSent, Prover, error_code, fee_inbox},
+        Live, Res, inclusion_timeout,
+        private::{POLL, PrivateSent, Prover, error_code, fee_inbox},
     },
 };
 use sequencer_service_rpc::RpcClient as _;
@@ -391,6 +391,7 @@ impl<'a> Driver<'a> {
         if plan.signers != [f] {
             return Err("the bid is signed by another account than F".into());
         }
+        let timeout = inclusion_timeout()?;
         let key = self.state.one_time.key().clone();
         let before = self.held().await?;
         let (client, wallet) = (&self.live.client, self.live.wallet());
@@ -402,7 +403,7 @@ impl<'a> Driver<'a> {
             }
             Err(err) => return Err(format!("the bid: {err}").into()),
         };
-        let landed = confirm(client, sent.hash, POLL, INCLUSION_TIMEOUT).await;
+        let landed = confirm(client, sent.hash, POLL, timeout).await;
         let block = match landed {
             Ok(block) => block,
             Err(SdkError::Reverted(reason)) => {

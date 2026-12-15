@@ -98,7 +98,7 @@ new_case() {
   : > "$STUB/log"
   echo 1000000000 > "$STUB/balance"
   write_probe "$BLOCK1" 60000 120000
-  write_wallet_config "$STUB_URL" 12s 20 50
+  write_wallet_config "$STUB_URL" 30s 121 10
   echo '{}' > "$CASE/wallet/storage.json"
   for g in token oracle mock_host relay engine; do
     head -c "$([[ "$g" == engine ]] && echo 200000 || echo 1000)" /dev/zero > "$CASE/guests/$g"
@@ -340,22 +340,22 @@ a_slack_override_is_used_checked_and_kept_on_resume() {
 
 wrong_wallet_settings_are_refused() {
   local before after variant
-  for variant in "http://other.invalid 12s 20 50" "$STUB_URL 30s 20 50" "$STUB_URL 12s 15 50" "$STUB_URL 12s 20 10"; do
+  for variant in "http://other.invalid 30s 121 10" "$STUB_URL 12s 121 10" "$STUB_URL 30s 20 10" "$STUB_URL 30s 121 50"; do
     # shellcheck disable=SC2086
     write_wallet_config $variant
     before="$(find "$CASE/wallet" -printf '%p %T@ %s\n' | sort; find "$CASE/wallet" -type f -exec cksum {} + | sort)"
     stub_reset
     run_ts --send
     expect_rc 2
-    expect_out '"seq_poll_timeout": "12s"'
-    expect_out '"seq_tx_poll_max_blocks": 20'
-    expect_out '"seq_poll_max_retries": 50'
+    expect_out '"seq_poll_timeout": "30s"'
+    expect_out '"seq_tx_poll_max_blocks": 121'
+    expect_out '"seq_poll_max_retries": 10'
     expect_out "\"sequencer_addr\": \"$STUB_URL\""
     after="$(find "$CASE/wallet" -printf '%p %T@ %s\n' | sort; find "$CASE/wallet" -type f -exec cksum {} + | sort)"
     expect_eq "$after" "$before" "wallet home for '$variant'"
     [[ ! -s "$STUB/log" ]] || fail "something ran before the refusal for '$variant'"
   done
-  printf '{"sequencer_addr": "%s/", "seq_poll_timeout": "12s", "seq_tx_poll_max_blocks": 20, "seq_poll_max_retries": 50}\n' \
+  printf '{"sequencer_addr": "%s/", "seq_poll_timeout": "30s", "seq_tx_poll_max_blocks": 121, "seq_poll_max_retries": 10}\n' \
     "$STUB_URL" > "$CASE/wallet/wallet_config.json"
   run_ts --preflight-only
   expect_rc 0

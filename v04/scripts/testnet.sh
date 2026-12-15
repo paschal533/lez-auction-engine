@@ -89,10 +89,13 @@ WAIT_LIMIT_CAP_S=3600
 SEGMENT_DATA_LEN=$((96 * 1024))
 GUEST_ORDER=(token oracle mock_host relay engine)
 STAGE_ORDER=(deploy slice system tier2)
-# The runbook's wallet settings for the public testnet.
-WALLET_POLL_TIMEOUT="12s"
-WALLET_POLL_MAX_BLOCKS=20
-WALLET_POLL_MAX_RETRIES=50
+# The runbook's wallet settings for the public testnet. The wallet's poller is time-based: it makes
+# (max blocks - 1) rounds of (max retries + 1) lookups and one sleep of the timeout, so these give
+# 120 x (11 lookups + 30 s), a little over an hour for one transaction. On 2026-12-14 and 2026-12-15
+# program segments waited 6 min 50 s and about 28 min for inclusion on the public testnet.
+WALLET_POLL_TIMEOUT="30s"
+WALLET_POLL_MAX_BLOCKS=121
+WALLET_POLL_MAX_RETRIES=10
 # The tier2 example's own timing rules (v04/sdk/examples/tier2/timing.rs: WINDOW_SPACINGS, TWAP_MIN_OBS,
 # WAIT_SPACINGS and Timing::check); keep in step with it.
 TIER2_WINDOW_SPACINGS=8

@@ -71,15 +71,24 @@ state directory under `/mnt`.
    ```json
    {
        "sequencer": { "sequencer_addr": "https://testnet.lez.logos.co" },
-       "seq_poll_timeout": "12s",
-       "seq_tx_poll_max_blocks": 20,
-       "seq_poll_max_retries": 50
+       "seq_poll_timeout": "30s",
+       "seq_tx_poll_max_blocks": 121,
+       "seq_poll_max_retries": 10
    }
    ```
 
    The rehearsal's wallet config (v0.4.1's debug config, copied by `e2e.sh up`) had the layout above: the address at
    `sequencer.sequencer_addr`, the three poll keys at the top level, and, as shipped, `"30s"`, `15` and `10`. The
    rehearsal changed exactly those three values to `"12s"`, `20` and `50` and nothing else.
+
+   The values above replaced the rehearsal's after the first public attempts. The wallet's poller is time-based
+   (`lez/wallet/src/poller.rs`): `seq_tx_poll_max_blocks - 1` rounds, each of `seq_poll_max_retries + 1` lookups and
+   one sleep of `seq_poll_timeout`. With `"12s"`, `20` and `50` the wallet gave up about 7 minutes after sending (observed). On the public
+   testnet a program segment was included 6 min 50 s after it was sent (2026-12-14) and another about 28 minutes
+   after (2026-12-15, read from the node afterwards), and each time the wallet had given up and the deploy stopped. Six 1-unit transfers on
+   2026-12-15 were included 12 to 58 s after sending. Why segments wait longer was not established. `"30s"`, `121`
+   and `10` give 120 rounds of 11 lookups and 30 s, a little over an hour. A run with these values has not been
+   done yet.
 4. **Fund the payer.** Choose or create one public account in that wallet, fund it by whatever means the
    testnet offers (not examined here), and export it as `PAYER=Public/<account id>`. The estimate for the whole run at base
    fee 8 is 619,738,283 native (S12, answer b); `MIN_NATIVE` defaults to 620,000,000. The rehearsal's measured use is
@@ -264,7 +273,7 @@ Later rulings that changed what the script does:
 ## The rehearsal
 
 All of it ran against a local standalone sequencer (LEZ v0.4.1, 15 s blocks, `RISC0_DEV_MODE=1`), with the wallet
-`e2e.sh up` creates and its poll settings changed as in step 3. Two sessions: 2026-12-10 (one chain) and 2026-12-12 (a
+`e2e.sh up` creates and its poll settings changed to `"12s"`, `20` and `50` (see step 3). Two sessions: 2026-12-10 (one chain) and 2026-12-12 (a
 fresh chain). `SLACK_MS=300000` was set in every send.
 
 2026-12-10:

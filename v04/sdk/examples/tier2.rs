@@ -178,10 +178,12 @@ async fn engine_up(live: &mut Live, s: &Setup, slack_ms: u64, t: &Timing) -> Res
     let config = engine_core::actors::config_actor(s.p.engine, admin.account, SALT);
     let snapshot = live.snapshot(&[config.account_id]).await?;
     let d = Deployment::load(&snapshot, s.p.engine, config.account_id)?;
-    let now = live.claim_ms().await?;
-    let set =
-        sdk::plan_set_collateral_with(&d, s.collateral_def, collateral_args(t), risk_args(t), now)?;
-    live.run("engine: SetCollateral (R9-13)", &set).await?;
+    let set_at = |now_ms| {
+        let (collateral, risk) = (collateral_args(t), risk_args(t));
+        sdk::plan_set_collateral_with(&d, s.collateral_def, collateral, risk, now_ms)
+    };
+    live.run_timed("engine: SetCollateral (R9-13)", slack_ms, set_at)
+        .await?;
     s.bind(live, d.config).await?;
     Ok(d)
 }
@@ -283,6 +285,25 @@ fn liquidate_plan_nth(run: &mut Run, p: &Pos, nonce: u64, now_ms: u64) -> Res<Pl
     Ok(sdk::plan_liquidate(&run.d, &args, &host_actors)?)
 }
 
+/// The keeper's `Liquidate` of `p`'s auction `nonce`, sent with a fresh claim and sent again if
+/// it reverted on its claim. Returns the claim of the send that applied.
+async fn liquidate_timed(run: &mut Run, p: &Pos, nonce: u64, label: &str) -> Res<u64> {
+    let keeper = run.live.signer("keeper").account;
+    let host_actors = run.s.seized_actors(p.owner.account);
+    let (d, collateral_def, position) = (&run.d, run.s.collateral_def, p.position);
+    let liquidate_at = |now_ms| {
+        let args = LiquidateArgs {
+            keeper,
+            collateral_def,
+            position,
+            nonce,
+            now_ms,
+        };
+        sdk::plan_liquidate(d, &args, &host_actors)
+    };
+    run.live.run_timed(label, run.slack_ms, liquidate_at).await
+}
+
 /// The program error code `NNNN` of a revert reason's `Program error [NNNN]`, if it has one.
 fn refusal_code(reason: &str) -> Option<u32> {
     const MARK: &str = "Program error [";
@@ -320,9 +341,11 @@ async fn publish_observed(run: &mut Run, publish: &str, observe: &str) -> Res<u6
         .publish_with_confidence(&mut run.live, publish, PRICE_RAY, CONFIDENCE)
         .await?;
     let published = oracle_ts(run).await?;
-    let now = run.live.claim_ms().await?;
-    let plan = sdk::plan_observe_feed(&run.d, run.s.collateral_def, now)?;
-    run.live.run(observe, &plan).await?;
+    let (d, collateral_def) = (&run.d, run.s.collateral_def);
+    let observe_at = |now_ms| sdk::plan_observe_feed(d, collateral_def, now_ms);
+    run.live
+        .run_timed(observe, run.slack_ms, observe_at)
+        .await?;
     Ok(published)
 }
 
@@ -381,10 +404,8 @@ async fn warm_twap(run: &mut Run, after: u64) -> Res<u64> {
 /// Step 5: both liquidations, then P1 auctioning with a stored stale cap (D4 on) and P2's lot
 /// fully taken by the keeper reward.
 async fn liquidate_both(run: &mut Run, p1: &Pos, p2: &Pos) -> Res<()> {
-    let liq = liquidate_plan(run, p1).await?;
-    run.live.run("engine: Liquidate P1", &liq).await?;
-    let liq = liquidate_plan(run, p2).await?;
-    run.live.run("engine: Liquidate P2 (lot 3)", &liq).await?;
+    liquidate_timed(run, p1, 0, "engine: Liquidate P1").await?;
+    liquidate_timed(run, p2, 0, "engine: Liquidate P2 (lot 3)").await?;
     let a1 = auction(run, p1).await?;
     let a2 = auction(run, p2).await?;
     println!(
@@ -402,10 +423,10 @@ async fn liquidate_both(run: &mut Run, p1: &Pos, p2: &Pos) -> Res<()> {
 
 /// The admin sets the pause level, which must be stored.
 async fn set_level(run: &mut Run, level: u8) -> Res<()> {
-    let now = run.live.claim_ms().await?;
-    let plan = sdk::plan_set_pause_level(&run.d, run.s.collateral_def, level, now)?;
+    let (d, collateral_def) = (&run.d, run.s.collateral_def);
+    let set_at = |now_ms| sdk::plan_set_pause_level(d, collateral_def, level, now_ms);
     let label = format!("engine: SetPauseLevel {level}");
-    run.live.run(&label, &plan).await?;
+    run.live.run_timed(&label, run.slack_ms, set_at).await?;
     let stored = collateral(run).await?.ext.pause_level;
     if stored != level {
         return Err(format!("pause level {stored} stored, expected {level}").into());
@@ -426,6 +447,31 @@ async fn bid(run: &mut Run, bidder: &Signer, p1: &Pos, max_debt_in: u128, label:
     };
     let plan = sdk::plan_bid(&run.d, &args)?;
     run.live.run(label, &plan).await
+}
+
+/// As [`bid`], sent again with a fresh claim if it reverted on its claim. Returns the claim of
+/// the send that applied.
+async fn bid_timed(
+    run: &mut Run,
+    bidder: &Signer,
+    p1: &Pos,
+    max_debt_in: u128,
+    label: &str,
+) -> Res<u64> {
+    let (d, collateral_def) = (&run.d, run.s.collateral_def);
+    let bid_at = |now_ms| {
+        let args = BidArgs {
+            bidder: bidder.account,
+            collateral_def,
+            position: p1.position,
+            nonce: 0,
+            max_debt_in,
+            min_collateral_out: 0,
+            now_ms,
+        };
+        sdk::plan_bid(d, &args)
+    };
+    run.live.run_timed(label, run.slack_ms, bid_at).await
 }
 
 /// Step 6: at level 1, a partial bid on P1 fills on the live feed.
@@ -464,7 +510,7 @@ async fn fallback_final(run: &mut Run, p1: &Pos, bidder: &Signer, newest: u64) -
         "feed stale at head {now} (newest publish {newest}, slack {})",
         run.slack_ms
     );
-    bid(run, bidder, p1, TARGET, "engine: Bid P1 (final, D4)").await?;
+    bid_timed(run, bidder, p1, TARGET, "engine: Bid P1 (final, D4)").await?;
     let a = auction(run, p1).await?;
     let coll = collateral(run).await?;
     println!(
@@ -530,10 +576,8 @@ async fn position_state(run: &Run, p: &Pos) -> Res<Position> {
 
 /// Liquidates P4's auction `nonce` at the head clock.
 async fn liquidate_chunk(run: &mut Run, p4: &Pos, nonce: u64) -> Res<AuctionState> {
-    let now = run.live.claim_ms().await?;
-    let liq = liquidate_plan_nth(run, p4, nonce, now)?;
     let label = format!("engine: Liquidate P4 (chunk {nonce})");
-    run.live.run(&label, &liq).await?;
+    liquidate_timed(run, p4, nonce, &label).await?;
     auction_n(run, p4, nonce).await
 }
 
@@ -552,17 +596,13 @@ async fn health_cap_and_chunks(run: &mut Run) -> Res<()> {
     let now = wait_for_head(run, until, "the end of the grace").await?;
     println!("health cap: grace until {until}, head {now}");
 
-    let at = run.live.claim_ms().await?;
-    let set = sdk::plan_set_collateral_with(
-        &run.d,
-        run.s.collateral_def,
-        collateral_args(&run.timing),
-        health_chunk_risk_args(&run.timing),
-        at,
-    )?;
-    run.live
-        .run("engine: SetCollateral (health cap, chunks)", &set)
-        .await?;
+    let (d, collateral_def, timing) = (&run.d, run.s.collateral_def, &run.timing);
+    let set_at = |now_ms| {
+        let (collateral, risk) = (collateral_args(timing), health_chunk_risk_args(timing));
+        sdk::plan_set_collateral_with(d, collateral_def, collateral, risk, now_ms)
+    };
+    let label = "engine: SetCollateral (health cap, chunks)";
+    run.live.run_timed(label, run.slack_ms, set_at).await?;
     let stored = collateral(run).await?.ext.risk;
     if stored.health_slope_bps != 10_000
         || stored.health_floor_bps != HEALTH_FLOOR_BPS

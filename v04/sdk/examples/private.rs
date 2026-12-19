@@ -326,7 +326,7 @@ async fn main() -> Res<()> {
     for (label, sent) in ["shield native", "shield stable"].iter().zip(&shields) {
         print_private(label, sent);
     }
-    let nonce = setup::liquidate(&mut live, &setup, &d, &owner, position).await?;
+    let nonce = setup::liquidate(&mut live, &setup, &d, &owner, position, slack_ms).await?;
 
     let one_time = OneTime::generate();
     let f = one_time.account;

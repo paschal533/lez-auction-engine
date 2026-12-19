@@ -144,10 +144,12 @@ async fn engine_up(live: &mut Live, s: &Setup, taker: AccountId, slack_ms: u64) 
     let config = engine_core::actors::config_actor(s.p.engine, admin.account, SALT);
     let snapshot = live.snapshot(&[config.account_id]).await?;
     let d = Deployment::load(&snapshot, s.p.engine, config.account_id)?;
-    let now = live.claim_ms().await?;
-    let collateral = CollateralArgs::defaults_for_tests();
-    let set = sdk::plan_set_collateral(&d, s.collateral_def, collateral, now)?;
-    live.run("engine: SetCollateral", &set).await?;
+    let set_at = |now_ms| {
+        let collateral = CollateralArgs::defaults_for_tests();
+        sdk::plan_set_collateral(&d, s.collateral_def, collateral, now_ms)
+    };
+    live.run_timed("engine: SetCollateral", slack_ms, set_at)
+        .await?;
     s.bind(live, d.config).await?;
     Ok(d)
 }
@@ -158,21 +160,25 @@ async fn accounting(live: &Live, d: &Deployment) -> Res<AccountingState> {
 }
 
 /// The lot-3 position liquidated and settled empty; returns the shortfall `U` booked.
-async fn book_shortfall(live: &mut Live, s: &Setup, d: &Deployment) -> Res<u128> {
+async fn book_shortfall(live: &mut Live, s: &Setup, d: &Deployment, slack_ms: u64) -> Res<u128> {
     let owner = live.signer("owner");
     let position = s
         .open_position(live, &owner, SHORTFALL_COLLATERAL, SHORTFALL_DEBT)
         .await?;
     let keeper = live.signer("keeper");
-    let args = LiquidateArgs {
-        keeper: keeper.account,
-        collateral_def: s.collateral_def,
-        position,
-        nonce: 0,
-        now_ms: live.claim_ms().await?,
+    let host_actors = s.seized_actors(owner.account);
+    let liquidate_at = |now_ms| {
+        let args = LiquidateArgs {
+            keeper: keeper.account,
+            collateral_def: s.collateral_def,
+            position,
+            nonce: 0,
+            now_ms,
+        };
+        sdk::plan_liquidate(d, &args, &host_actors)
     };
-    let liq = sdk::plan_liquidate(d, &args, &s.seized_actors(owner.account))?;
-    live.run("engine: Liquidate (lot 3)", &liq).await?;
+    live.run_timed("engine: Liquidate (lot 3)", slack_ms, liquidate_at)
+        .await?;
     let settle = sdk::plan_settle_empty(d, s.collateral_def, position, 0)?;
     live.run("engine: SettleEmpty", &settle).await?;
     let unbacked = accounting(live, d).await?.unbacked_debt;
@@ -181,60 +187,102 @@ async fn book_shortfall(live: &mut Live, s: &Setup, d: &Deployment) -> Res<u128>
 }
 
 /// `StartDebt 0` on the absent buffer holding, then `taker` takes the whole lot.
-async fn debt_auction(live: &mut Live, d: &Deployment, taker: AccountId) -> Res<()> {
+async fn debt_auction(live: &mut Live, d: &Deployment, taker: AccountId, slack_ms: u64) -> Res<()> {
     let source = system_source(live, d).await?;
     if sdk::buffer_evidence(&source, d).len() != 1 {
         return Err("the buffer holding exists before any credit".into());
     }
     println!("buffer holding absent: StartDebt carries its Pda evidence");
-    let start = sdk::plan_start_debt(&source, d, 0, live.claim_ms().await?)?;
-    live.run("engine: StartDebt", &start).await?;
+    let start_at = |now_ms| sdk::plan_start_debt(&source, d, 0, now_ms);
+    live.run_timed("engine: StartDebt", slack_ms, start_at)
+        .await?;
     let auction = live
         .state(d.debt(0), "debt auction", DebtAuctionState::decode)
         .await?;
-    let take = TakeArgs {
-        taker,
-        nonce: 0,
-        amount_coin: auction.lot_left,
-        limit: auction.start_amount,
-        now_ms: live.claim_ms().await?,
+    let take_at = |now_ms| {
+        let take = TakeArgs {
+            taker,
+            nonce: 0,
+            amount_coin: auction.lot_left,
+            limit: auction.start_amount,
+            now_ms,
+        };
+        sdk::plan_take_debt(d, take)
     };
-    live.run("engine: TakeDebt (whole)", &sdk::plan_take_debt(d, take)?)
-        .await
+    live.run_timed("engine: TakeDebt (whole)", slack_ms, take_at)
+        .await?;
+    Ok(())
 }
 
 /// `StartSurplus 0`, then `taker` takes the whole lot, paying at most its protocol balance.
-async fn surplus_auction(live: &mut Live, d: &Deployment, taker: AccountId) -> Res<()> {
+async fn surplus_auction(
+    live: &mut Live,
+    d: &Deployment,
+    taker: AccountId,
+    slack_ms: u64,
+) -> Res<()> {
     let source = system_source(live, d).await?;
-    let start = sdk::plan_start_surplus(&source, d, 0, live.claim_ms().await?)?;
-    live.run("engine: StartSurplus", &start).await?;
+    let start_at = |now_ms| sdk::plan_start_surplus(&source, d, 0, now_ms);
+    live.run_timed("engine: StartSurplus", slack_ms, start_at)
+        .await?;
     let auction = live
         .state(d.surplus(0), "surplus auction", SurplusAuctionState::decode)
         .await?;
-    let take = TakeArgs {
-        taker,
-        nonce: 0,
-        amount_coin: auction.lot_left,
-        limit: live.balance(d.holding_of(taker, d.protocol_def)).await?,
-        now_ms: live.claim_ms().await?,
+    let limit = live.balance(d.holding_of(taker, d.protocol_def)).await?;
+    let take_at = |now_ms| {
+        let take = TakeArgs {
+            taker,
+            nonce: 0,
+            amount_coin: auction.lot_left,
+            limit,
+            now_ms,
+        };
+        sdk::plan_take_surplus(d, take)
     };
-    live.run(
-        "engine: TakeSurplus (whole)",
-        &sdk::plan_take_surplus(d, take)?,
-    )
-    .await
+    live.run_timed("engine: TakeSurplus (whole)", slack_ms, take_at)
+        .await?;
+    Ok(())
+}
+
+/// `CheckSolvency`, predicted `Healthy` by the engine's own computation before the send and
+/// again at the claim of the send that applied.
+async fn check_solvency(live: &mut Live, d: &Deployment, slack_ms: u64) -> Res<()> {
+    let source = system_source(live, d).await?;
+    let decision = predicted_solvency(&source, d, live.claim_ms().await?)?;
+    if decision != SolvencyDecision::Healthy {
+        return Err(format!("CheckSolvency would decide {decision:?}, expected Healthy").into());
+    }
+    println!("CheckSolvency predicted Healthy");
+    let check_at = |now_ms| sdk::plan_check_solvency(&source, d, now_ms);
+    let applied_at = live
+        .run_timed("engine: CheckSolvency", slack_ms, check_at)
+        .await?;
+    let decision = predicted_solvency(&source, d, applied_at)?;
+    if decision != SolvencyDecision::Healthy {
+        return Err(format!(
+            "CheckSolvency applied at the claim {applied_at} ms, where the prediction is {decision:?}, expected Healthy"
+        )
+        .into());
+    }
+    Ok(())
 }
 
 /// The whole system scenario; asserts the end state.
-async fn system(live: &mut Live, s: &Setup, d: &Deployment, taker: &Signer) -> Res<()> {
-    let shortfall = book_shortfall(live, s, d).await?;
+async fn system(
+    live: &mut Live,
+    s: &Setup,
+    d: &Deployment,
+    taker: &Signer,
+    slack_ms: u64,
+) -> Res<()> {
+    let shortfall = book_shortfall(live, s, d, slack_ms).await?;
     let lot = EngineParamsArgs::defaults_for_tests().debt_lot;
     let settle_donation = shortfall
         .checked_sub(lot)
         .filter(|amount| *amount > 0 && amount.saturating_add(SURPLUS_DONATION) <= DONOR_FUNDS)
         .ok_or_else(|| format!("unexpected shortfall {shortfall}"))?;
     s.open_position(live, taker, lot, lot).await?;
-    debt_auction(live, d, taker.account).await?;
+    debt_auction(live, d, taker.account, slack_ms).await?;
 
     let donor = live.signer("donor");
     s.open_position(live, &donor, DONOR_FUNDS, DONOR_FUNDS)
@@ -248,17 +296,8 @@ async fn system(live: &mut Live, s: &Setup, d: &Deployment, taker: &Signer) -> R
         return Err(format!("unbacked {} after the settle", settled.unbacked_debt).into());
     }
     donate(live, s, d, &donor, SURPLUS_DONATION).await?;
-    surplus_auction(live, d, taker.account).await?;
-
-    let source = system_source(live, d).await?;
-    let now_ms = live.claim_ms().await?;
-    let decision = predicted_solvency(&source, d, now_ms)?;
-    if decision != SolvencyDecision::Healthy {
-        return Err(format!("CheckSolvency would decide {decision:?}, expected Healthy").into());
-    }
-    println!("CheckSolvency predicted Healthy");
-    let check = sdk::plan_check_solvency(&source, d, now_ms)?;
-    live.run("engine: CheckSolvency", &check).await?;
+    surplus_auction(live, d, taker.account, slack_ms).await?;
+    check_solvency(live, d, slack_ms).await?;
     check_end_state(live, s, d, taker.account).await
 }
 
@@ -363,7 +402,7 @@ async fn main() -> Res<()> {
     let setup = Setup::deploy(&mut live, programs, ("oracle: price 0.5", PRICE_RAY)).await?;
     let taker = live.signer("taker");
     let outcome = match engine_up(&mut live, &setup, taker.account, slack_ms).await {
-        Ok(d) => match system(&mut live, &setup, &d, &taker).await {
+        Ok(d) => match system(&mut live, &setup, &d, &taker, slack_ms).await {
             Ok(()) => scan_check(&live, &d).await,
             Err(err) => Err(err),
         },

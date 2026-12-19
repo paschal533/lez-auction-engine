@@ -2511,6 +2511,8 @@ The 0.4 SDK session was written against a standalone sequencer: one block produc
 - The script's own tests (`v04/scripts/tests/testnet_test.sh`, stub wallet and cargo): the depth default, its check, its change on a resume, and the resend setting passed to the stage.
 - Not run: any wait at depth or any resend against a sequencer, local or public. Nothing was sent to the public testnet after 2026-12-15 14:26Z.
 
+Added 2026-12-19, after the decision: (1) the assumption that a transaction in block B reads the clock block B-1 wrote was checked on the public testnet, read-only (`v04/scripts/clock-check.py`): the clock account holds the head block's id and header timestamp, and in blocks 18430 and 18441 the clock write is the last transaction, after ours. (2) The resend loop runs against a scripted chain in unit tests (`sdk/src/session/timed.rs`, 8 tests). (3) Three transactions were sent to the public testnet with `CONFIRM_DEPTH=16` to finish the auction of 2026-12-15 (blocks 22813, 22831, 22848); each waited its 16 blocks and none was replaced or reverted, so the wait at depth ran live on its ordinary path and the resend has still not been exercised on a chain.
+
 **Status**
 Proposed 2026-12-19 (Plan 15, after the 2026-12-15 run). The session settings, slack and resume rules are as ruled in Plan 15 (R15-2 to R15-5); confirmation at depth and the resend rule await the owner's review.
 

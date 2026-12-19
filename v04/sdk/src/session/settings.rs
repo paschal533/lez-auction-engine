@@ -25,6 +25,7 @@ const MAX_INCLUSION_TIMEOUT_S: u64 = 3_600;
 const DEPTH_VAR: &str = "CONFIRM_DEPTH";
 const DEFAULT_CONFIRM_DEPTH: u64 = 0;
 const RESENDS_VAR: &str = "TIMED_RESENDS";
+const FLOOR_VAR: &str = "PAYER_FLOOR";
 const DEFAULT_TIMED_RESENDS: u32 = 0;
 const SECRET_HEX_LEN: usize = 64;
 
@@ -124,6 +125,26 @@ fn is_loopback(url: &str) -> Res<bool> {
         return Err(not_http().into());
     }
     Ok(["127.0.0.1", "localhost", "[::1]"].contains(&host.to_ascii_lowercase().as_str()))
+}
+
+/// The balance the payer must keep, from `PAYER_FLOOR`; `None` while it is unset.
+///
+/// # Errors
+/// If the variable is set to anything but a whole number.
+pub fn payer_floor() -> Res<Option<u128>> {
+    match env::var(FLOOR_VAR) {
+        Ok(raw) => floor_from(Some(&raw)),
+        Err(VarError::NotPresent) => floor_from(None),
+        Err(VarError::NotUnicode(_)) => Err(format!("{FLOOR_VAR} is not valid UTF-8").into()),
+    }
+}
+
+fn floor_from(raw: Option<&str>) -> Res<Option<u128>> {
+    raw.map(|raw| {
+        raw.parse::<u128>()
+            .map_err(|_| format!("{FLOOR_VAR}={raw:?} must be a whole number (digits only)").into())
+    })
+    .transpose()
 }
 
 /// The whole number of milliseconds in the environment variable `name`, else `default` when it
@@ -229,10 +250,24 @@ mod tests {
     use std::{ffi::OsString, fs, path::PathBuf, time::Duration};
 
     use super::{
-        MAX_CONFIRM_DEPTH, MAX_TIMED_RESENDS, depth_from, derive_key_with, ms_from, resends_from,
-        secret_from, timeout_from,
+        MAX_CONFIRM_DEPTH, MAX_TIMED_RESENDS, depth_from, derive_key_with, floor_from, ms_from,
+        resends_from, secret_from, timeout_from,
     };
     use crate::session::derive_key;
+
+    #[test]
+    fn the_payer_floor_is_absent_unless_set_and_refuses_what_is_not_a_number() {
+        assert_eq!(floor_from(None).expect("unset"), None);
+        assert_eq!(
+            floor_from(Some("620000000")).expect("set"),
+            Some(620_000_000)
+        );
+        assert_eq!(floor_from(Some("0")).expect("zero"), Some(0));
+        for bad in ["", "620e6", "-1", " 5", "5 "] {
+            let err = floor_from(Some(bad)).expect_err(bad).to_string();
+            assert!(err.contains("PAYER_FLOOR"), "{err}");
+        }
+    }
 
     fn key_bytes(secret: Option<&[u8; 32]>, tag: &str, label: &str) -> [u8; 32] {
         *derive_key_with(secret, tag, label).value()

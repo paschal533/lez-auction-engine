@@ -63,17 +63,19 @@ async fn switch_delay_on(run: &mut Run) -> Res<()> {
         loosen_delay_ms: DELAY_MS,
         ..current.ext.engine
     };
-    let args = SetEngineParamsArgs {
-        salt: SALT,
-        params: auction_engine_params::args::EngineParamsArgs::defaults_for_tests(),
-        ref_oracle: current.protocol_token_oracle,
-        ext,
-        now_ms: run.live.claim_ms().await?,
+    let (engine, ref_oracle) = (run.s.p.engine, current.protocol_token_oracle);
+    let set_at = |now_ms| {
+        let args = SetEngineParamsArgs {
+            salt: SALT,
+            params: auction_engine_params::args::EngineParamsArgs::defaults_for_tests(),
+            ref_oracle,
+            ext,
+            now_ms,
+        };
+        sdk::plan_set_engine_params(&snapshot, engine, admin, args)
     };
-    let plan = sdk::plan_set_engine_params(&snapshot, run.s.p.engine, admin, args)?;
-    run.live
-        .run("engine: SetEngineParams (loosen delay on)", &plan)
-        .await?;
+    let label = "engine: SetEngineParams (loosen delay on)";
+    run.live.run_timed(label, run.slack_ms, set_at).await?;
     let stored = config(run).await?;
     if stored.ext.engine.loosen_delay_ms != DELAY_MS || stored.ext.pending_change.is_some() {
         return Err(format!(
@@ -88,10 +90,12 @@ async fn switch_delay_on(run: &mut Run) -> Res<()> {
 /// Step 2: the lowering queues. Returns its eta, ms.
 async fn queue_lowering(run: &mut Run) -> Res<u64> {
     set_level(run, 1).await?;
-    let now = run.live.claim_ms().await?;
-    let plan = sdk::plan_set_pause_level(&run.d, run.s.collateral_def, 0, now)?;
-    run.live
-        .run("engine: SetPauseLevel 0 (queued)", &plan)
+    let (d, collateral_def) = (&run.d, run.s.collateral_def);
+    let lower_at = |now_ms| sdk::plan_set_pause_level(d, collateral_def, 0, now_ms);
+    // The claim of the send that applied: the eta is counted from it.
+    let now = run
+        .live
+        .run_timed("engine: SetPauseLevel 0 (queued)", run.slack_ms, lower_at)
         .await?;
     let slot = queued(run).await?;
     let levels = levels(run).await?;

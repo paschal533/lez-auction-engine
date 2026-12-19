@@ -47,6 +47,8 @@ pub enum SdkError {
     WouldRevert(String),
     /// The fitted gas exceeds the per-transaction cap.
     GasAboveCap { gas: u64, cap: u64 },
+    /// The fee ceiling a send would declare is above what the caller allows it; nothing was sent.
+    FeeAboveBudget { max_fee: u128, budget: u128 },
     /// A message or transaction does not encode.
     Encode(String),
     /// State the plan needs is absent or does not decode.
@@ -91,6 +93,10 @@ impl fmt::Display for SdkError {
         match self {
             Self::WouldRevert(reason) => write!(f, "the transaction would revert: {reason}"),
             Self::GasAboveCap { gas, cap } => write!(f, "gas {gas} exceeds the cap {cap}"),
+            Self::FeeAboveBudget { max_fee, budget } => write!(
+                f,
+                "not sent: it could be charged up to {max_fee}, and {budget} is all that may be spent"
+            ),
             Self::Encode(reason) => write!(f, "encoding failed: {reason}"),
             Self::MissingState(reason) => write!(f, "missing state: {reason}"),
             Self::Rpc(reason) => write!(f, "sequencer: {reason}"),

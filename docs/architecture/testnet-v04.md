@@ -235,8 +235,28 @@ From the plan (Plan 15):
   claim does not explain ends the stage as before. The script sets `TIMED_RESENDS=2` (session default 0, at most 4).
   Each resend is simulated first, is a new transaction with its own fee, and the reverted one was charged its whole
   gas limit. The summary lists reverted transactions with their fees, so its total is what the payer was charged.
-  Not covered: the timed instructions of the system and tier2 stages and the private bid, which still stop on a
-  revert. Not run against a chain: the decision and the settings are unit-tested; no resend has been sent anywhere.
+  The system and tier2 stages and the private example's setup resend the same way (`Live::run_timed`, which returns
+  the claim of the send that applied, for a caller that reasons from it). Not resent, each because a later fresh claim
+  would change what the step proves: tier2's live partial bid, `ApplyPending` at its eta, every simulate-only refusal,
+  and the private bid's own send path. The loop is unit-tested against a scripted chain (`session/timed.rs`).
+  The rule rests on a transaction in block B reading the clock that block B-1 wrote. Checked on the public testnet on
+  2026-12-19 (`scripts/clock-check.py`, read-only): the clock account holds the head block's id and header timestamp,
+  and in blocks 18430 and 18441 the clock write is the last transaction, after our own.
+- **Finishing an open auction.** `scripts/finish-auction.sh RUN_DIR SLICE_TAG [--send]` (`examples/finish.rs`) works on
+  the accounts of an earlier slice stage: it publishes the slice's price again if the bid would be refused on a stale
+  feed (the oracle's maximum age is one hour), bids for the rest of the auction and claims any leftover. Without
+  `--send` it simulates each step at the head and sends nothing. With `--send` it needs `PAYER_FLOOR`: a send whose
+  `max_fee` could take the payer below that balance is refused before it is sent (`send_signed_within`), and
+  `TIMED_RESENDS` defaults to 0.
+  Run on the public testnet on 2026-12-19 against the slice auction the 2026-12-15 replacement had left open
+  (`debt_raised` 100,000, collateral left 448,299). The dry run showed the bid refused with `PriceFeedStale` (the price
+  was four days old), which cost nothing. Sent with `CONFIRM_DEPTH=16` and a floor of 620,000,000: `oracle: price 0.5`
+  `ecf2c089…` block 22813 fee 180,464; `engine: Bid (final)` `33a20314…` block 22831 fee 5,276,784; `engine:
+  ClaimLeftover` `6197dc78…` block 22848 fee 1,213,368; total 6,670,616. End state: `Settled`, `debt_raised` 600,000,
+  leftover 137,188 claimed by the owner, auction vault 0. Payer 630,500,139 before, 623,829,523 after. No transaction
+  reverted and no block under them was replaced, so neither the resend nor a restarted depth wait was exercised.
+- **Watching for replacements.** `scripts/replacement-watch.py LOG` (read-only) logs every block that changes after it
+  was served, with its depth, and marks one at depth 10 or more as `ALERT`.
 - **R15-4 (slack and timing).** `SLACK_MS` is the largest block gap in the probe's sample plus 60,000, capped at
   300,000; the script refuses to send if that largest gap is above 240,000 (override `--allow-slow-blocks`). Tier 2
   timing comes from the environment, with the example's local values as defaults.

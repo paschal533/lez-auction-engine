@@ -2479,3 +2479,39 @@ All with dev-mode proofs, in-process (`RISC0_DEV_MODE=1`): the circuit and the g
 Accepted 2026-12-07 (Plan 14). Closes D13-1. Amends ADR-079 and ADR-083.
 
 ---
+
+## ADR-088: On a Public Chain a Transaction Lands at Depth, and a Timed Instruction Is Resent Only When Its Claim Explains the Revert
+
+**Context**
+The 0.4 SDK session was written against a standalone sequencer: one block producer, 15 s blocks, keys derived from a run tag, and the first block that lists a transaction taken as its block. Plan 15 runs the same examples on the public LEZ v0.4.1 testnet, where none of that holds. Blocks are about 60 s apart with gaps of several minutes (S12), anyone can read the chain, and on 2026-12-15 the endpoint served block 18432 with our final `Bid` applied, later replaced that block by an empty one, and included the bid again in block 18441, where it reverted: its time claim, read about 14:13Z, was by then older than the 300,000 ms slack. The `ClaimLeftover` sent on the strength of the first sighting reverted in the same block. Both were charged their whole gas limit (refund 0). The example had reported the bid as applied and a total fee that was not what the payer was charged. A receipt holds only success and the fee, so the reason for a revert is not on chain.
+
+**Options**
+- (A) Keep the first sighting and repair by hand after each run. Rejected: the example acts on what it believes (it sent `ClaimLeftover`), so a wrong sighting costs a second fee and leaves a wrong record.
+- (B) Wait for the node's own finality (`bedrock_status`). Rejected for a run in progress: on 2026-12-18 every block from the head to 300 behind was `Pending` and only blocks about 1,000 behind were `Finalized`, hours behind the head. It is usable afterwards to check a finished run.
+- (C) Wait until the transaction's block is a set number of blocks behind the head and still the same. Chosen.
+- For a timed instruction that reverts: (R1) never resend, the owner decides; (R2) resend whenever a fresh simulation passes; (R3) resend only when the chain shows the claim was refused. R3 chosen. R2 would repeat a revert whose cause the simulation does not see, and each repeat is charged.
+
+**Decision**
+- **Session settings for a public chain (R15-2, R15-3).** On a non-loopback sequencer signer keys are `sha256(secret || "{tag}/{label}")` with a 32-byte secret from the file `SESSION_SECRET_FILE` names; the tag alone is refused there, and loopback keeps the earlier derivation. `INCLUSION_TIMEOUT_S` sets the wait for inclusion (default 180; the testnet script sets 900).
+- **Slack and timing (R15-4, R4-1).** The script takes `SLACK_MS` from the largest block gap its probe sampled plus 60,000, capped at the engine's 300,000, and refuses to send above a 240,000 gap unless `--allow-slow-blocks` is given (the owner's decision of 2026-12-12 for the public run). Tier 2 timing scales with the median gap.
+- **Resume (R15-5).** A deploy is recorded as soon as it lands and is never repeated; a stage that failed is run again under a new tag, as a fresh engine instance on the same programs.
+- **Confirmation at depth.** A sent transaction counts as landed when its block is `CONFIRM_DEPTH` blocks behind the head and the read that finds it so deep shows the same block, block hash and outcome as the read before (`sdk::depth`, `sdk::landing`). A changed sighting starts the wait again, at most 8 times. During the wait a failed read, or an index naming a block the node does not return, is a look that showed nothing. `INCLUSION_TIMEOUT_S` then bounds each stretch without progress, where progress is the sighting changing or the head rising above every head read since. The session default is 0 (a standalone sequencer; local e2e unchanged), the script sets 16, the most allowed is 64.
+- **Resending a timed instruction.** When a `Liquidate` or `Bid` settles as reverted, the session reads the time of the block before the one that reverted it, which is what the engine read as the clock, and applies the engine's own `check_claim` to the claim it sent. Only if that refuses the claim is the instruction built again with a fresh claim and sent, at most `TIMED_RESENDS` times (default 0, script 2, most 4). The resend is simulated first like every send. Every transaction sent is recorded with the fee charged, reverted ones included (`sdk::resend`, `Live::run_timed`).
+
+**Trade-offs**
+- Every transaction of a public run waits 16 more blocks, about 16 minutes each at 60 s blocks. A slice of 20 transactions takes hours.
+- 16 is a margin, not a bound. It is above the longest stretch of empty blocks seen on 2026-12-15 (13), on the reading that a replacement happens when one producer's stretch gives way to the next. That reading is not established, and how deep a replacement can reach was not measured: a read-only watch of the newest 40 blocks on 2026-12-19 saw four blocks replaced in its first 40 minutes, at depths 0 and 1. A replacement deeper than the setting would still be taken as landed.
+- A resend costs a second fee on top of the reverted transaction's whole gas limit. A revert that the claim does not explain still stops the stage.
+- The block before the reverting one is taken as the engine's reading from the LEZ source (the sequencer ends each block with a clock transaction carrying the block's time); it was not checked against a recorded revert on chain.
+- Resending covers the slice stage only. The timed instructions of the system and tier2 stages and the private bid stop on a revert as before.
+
+**Evidence**
+- The 2026-12-15 run read back from the chain on 2026-12-18 and again on 2026-12-19 (`getTransactionReceipt`): `Bid` (final) `4ddd547a...` and `ClaimLeftover` `a374ac8f...` both `success=false` in block 18441; `Bid` (partial) `d1928132...` applied in block 18430.
+- Unit tests of the decisions, without a sequencer: `sdk::depth`, `sdk::landing` (a scripted chain and paused time), `sdk::resend`, and the settings in `sdk::session::settings`.
+- The script's own tests (`v04/scripts/tests/testnet_test.sh`, stub wallet and cargo): the depth default, its check, its change on a resume, and the resend setting passed to the stage.
+- Not run: any wait at depth or any resend against a sequencer, local or public. Nothing was sent to the public testnet after 2026-12-15 14:26Z.
+
+**Status**
+Proposed 2026-12-19 (Plan 15, after the 2026-12-15 run). The session settings, slack and resume rules are as ruled in Plan 15 (R15-2 to R15-5); confirmation at depth and the resend rule await the owner's review.
+
+---

@@ -43,7 +43,7 @@ Options: `--stages deploy,slice,system,tier2` (any subset, always run in that or
    `wallet account new public`. Before each send the header id is written to `pending.env`; when the wallet exits 0
    the id moves to `programs.env`. Only the wallet's own output goes to `deploy.log`.
 4. **The stages.** Each runs its example with the node URL, `PAYER`, the five program ids, a run tag,
-   `SESSION_SECRET_FILE` (the path, never the secret), `INCLUSION_TIMEOUT_S=900`, `SLACK_MS`,
+   `SESSION_SECRET_FILE` (the path, never the secret), `INCLUSION_TIMEOUT_S=900`, `CONFIRM_DEPTH` (16 unless set), `SLACK_MS`,
    `CLOCK_GRANULARITY_MS=1000`, `RISC0_DEV_MODE=1` (these stages send public transactions and make no proof) and, for
    tier2, the `TIER2_*` values. It requires the completion lines `e2e.sh` requires (`slice complete`;
    `system complete` and `scan ok:`; `tier2 complete`, `health_cap ok:`, `chunks ok:`, `delay ok:`) and then writes
@@ -217,6 +217,26 @@ From the plan (Plan 15):
   `SESSION_SECRET_FILE` on loopback too.)
 - **R15-3 (timeouts).** `INCLUSION_TIMEOUT_S` sets the session's inclusion timeout (default 180); the script sets 900.
   A timeout stops the stage; nothing is re-sent automatically.
+- **Confirmation depth (added after the 2026-12-15 run).** On that day the public endpoint served block 18432 with our
+  final bid applied; the block was later replaced by an empty one and the bid was included again in block 18441, where
+  it reverted (its clock claim was by then older than the slack), and the `ClaimLeftover` sent on the strength of the
+  first sighting reverted with it. A transaction therefore counts as landed only when its block is `CONFIRM_DEPTH`
+  blocks behind the head and a fresh read still shows the same block, block hash and outcome (`sdk::depth`,
+  `sdk::confirm`); a block that is replaced starts the wait again. (One read is enough only for a transaction first
+  seen when its block is already that deep.) During such a wait a failed read, or an index that names a block the
+  node does not return, is a look that showed nothing, not an error. The session default is 0 (a standalone sequencer
+  never replaces a block, so local e2e is unchanged); the script sets 16, above the longest stretch of empty blocks
+  seen that day (13), and a `--resume` may set another value. Here `INCLUSION_TIMEOUT_S` bounds each wait without
+  progress (the transaction appearing, then the head advancing), not the whole wait. Depth itself does not retry anything.
+- **Resending a timed instruction (added with the depth).** A `Liquidate` or `Bid` of the slice stage that settles as
+  reverted is sent again with a fresh time claim only when the claim explains the revert: the block before the one
+  that reverted it is stamped at a time the engine's clock check refuses for that claim (`sdk::resend`, the engine's
+  own `check_claim`). A receipt carries no revert reason, so this is worked out from the block times; a revert the
+  claim does not explain ends the stage as before. The script sets `TIMED_RESENDS=2` (session default 0, at most 4).
+  Each resend is simulated first, is a new transaction with its own fee, and the reverted one was charged its whole
+  gas limit. The summary lists reverted transactions with their fees, so its total is what the payer was charged.
+  Not covered: the timed instructions of the system and tier2 stages and the private bid, which still stop on a
+  revert. Not run against a chain: the decision and the settings are unit-tested; no resend has been sent anywhere.
 - **R15-4 (slack and timing).** `SLACK_MS` is the largest block gap in the probe's sample plus 60,000, capped at
   300,000; the script refuses to send if that largest gap is above 240,000 (override `--allow-slow-blocks`). Tier 2
   timing comes from the environment, with the example's local values as defaults.
@@ -326,8 +346,9 @@ wait for each transaction's inclusion should grow about four times.
 
 ## What was not run
 
-- Anything on `https://testnet.lez.logos.co` beyond S12's read-only probe: no wallet command, no transaction, no
-  deploy, no `--preflight-only` of this script, no `--verify`.
+- (As of the rehearsal, 2026-12-12.) Anything on `https://testnet.lez.logos.co` beyond S12's read-only probe: no
+  wallet command, no transaction, no deploy, no `--preflight-only` of this script, no `--verify`. The public run
+  began on 2026-12-14 and is not finished; its record is not in this document yet.
 - The private-bid stage (R15-1).
 - The script with a password-protected wallet, and with a wallet created by hand on the public network.
 - Blocks 60 s apart: the rehearsal's chain had 15 s blocks. The slow-chain settings were exercised for their waiting

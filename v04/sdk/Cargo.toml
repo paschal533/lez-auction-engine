@@ -31,7 +31,7 @@ sha2 = { workspace = true, optional = true }
 
 [dev-dependencies]
 harness.workspace = true
-tokio = { workspace = true, features = ["rt-multi-thread", "macros", "time"] }
+tokio = { workspace = true, features = ["rt-multi-thread", "macros", "time", "test-util"] }
 
 [features]
 default = []

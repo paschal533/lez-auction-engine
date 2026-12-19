@@ -9,8 +9,10 @@
 //! - `TOKEN_PROGRAM`, `ORACLE_PROGRAM`, `HOST_PROGRAM`, `RELAY_PROGRAM`, `ENGINE_PROGRAM`: the
 //!   deployed program accounts (the loader's header accounts);
 //! - `PAYER`: the fee payer, whose key the wallet (`LEE_WALLET_HOME_DIR`) holds;
-//! - optional `RUN_TAG` (fresh actor keys per tag), `SLACK_MS` (the config's clock slack) and
-//!   `CLOCK_GRANULARITY_MS` (the config's clock granularity, default 1 000 ms).
+//! - optional `RUN_TAG` (fresh actor keys per tag), `SLACK_MS` (the config's clock slack),
+//!   `CLOCK_GRANULARITY_MS` (the config's clock granularity, default 1 000 ms) and
+//!   `TIMED_RESENDS` (how often `Liquidate` or a `Bid` that reverted on its time claim is sent
+//!   again with a fresh claim, default 0).
 //!
 //! Every other actor (admin, host params, token definitions, owners, keeper, bidder) signs with a
 //! key derived from `RUN_TAG` and its label; only the payer pays fees.
@@ -139,7 +141,7 @@ async fn auction_state(
 }
 
 /// Liquidate, two bids and the leftover claim; asserts the end state.
-async fn auction(live: &mut Live, s: &Setup, d: &Deployment) -> Res<()> {
+async fn auction(live: &mut Live, s: &Setup, d: &Deployment, slack_ms: u64) -> Res<()> {
     let owner = live.signer("owner");
     let position = s.open_position(live, &owner, COLLATERAL, DEBT).await?;
     let unsafe_price = unsafe_price(COLLATERAL, DEBT)?;
@@ -149,16 +151,19 @@ async fn auction(live: &mut Live, s: &Setup, d: &Deployment) -> Res<()> {
 
     let keeper = live.signer("keeper");
     let nonce = next_nonce(live, d, position).await?;
-    let args = LiquidateArgs {
-        keeper: keeper.account,
-        collateral_def: s.collateral_def,
-        position,
-        nonce,
-        now_ms: live.claim_ms().await?,
-    };
     let host_actors = s.seized_actors(owner.account);
-    let liq = sdk::plan_liquidate(d, &args, &host_actors)?;
-    live.run("engine: Liquidate", &liq).await?;
+    let liquidate_at = |now_ms| {
+        let args = LiquidateArgs {
+            keeper: keeper.account,
+            collateral_def: s.collateral_def,
+            position,
+            nonce,
+            now_ms,
+        };
+        sdk::plan_liquidate(d, &args, &host_actors)
+    };
+    live.run_timed("engine: Liquidate", slack_ms, liquidate_at)
+        .await?;
 
     let bidder = live.signer("bidder");
     s.open_position(live, &bidder, FUNDS, FUNDS).await?;
@@ -166,17 +171,19 @@ async fn auction(live: &mut Live, s: &Setup, d: &Deployment) -> Res<()> {
         ("engine: Bid (partial)", PARTIAL),
         ("engine: Bid (final)", TARGET),
     ] {
-        let args = BidArgs {
-            bidder: bidder.account,
-            collateral_def: s.collateral_def,
-            position,
-            nonce,
-            max_debt_in,
-            min_collateral_out: 0,
-            now_ms: live.claim_ms().await?,
+        let bid_at = |now_ms| {
+            let args = BidArgs {
+                bidder: bidder.account,
+                collateral_def: s.collateral_def,
+                position,
+                nonce,
+                max_debt_in,
+                min_collateral_out: 0,
+                now_ms,
+            };
+            sdk::plan_bid(d, &args)
         };
-        let bid = sdk::plan_bid(d, &args)?;
-        live.run(label, &bid).await?;
+        live.run_timed(label, slack_ms, bid_at).await?;
     }
     let settled = auction_state(live, d, position, nonce).await?;
     if settled.phase != AuctionPhase::Settled {
@@ -233,7 +240,7 @@ async fn main() -> Res<()> {
     let first_price = ("oracle: safe price", SAFE_PRICE_RAY);
     let setup = Setup::deploy(&mut live, programs, first_price).await?;
     let d = engine_up(&mut live, &setup, slack_ms).await?;
-    let outcome = auction(&mut live, &setup, &d).await;
+    let outcome = auction(&mut live, &setup, &d, slack_ms).await;
     print_summary(&live.rows);
     outcome?;
     println!("slice complete");

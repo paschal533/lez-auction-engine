@@ -9,19 +9,16 @@
 //! inclusion cannot push the fee reserve above `max_fee`. The payer is billed the actual fee
 //! (cycles used, not the limit), never `max_fee`.
 
-use std::{
-    collections::{BTreeMap, BTreeSet},
-    time::{Duration, Instant},
-};
+use std::collections::{BTreeMap, BTreeSet};
 
-use common::{HashType, transaction::LeeTransaction};
+use common::transaction::LeeTransaction;
 use lee::{
     Account, AccountId, FeeDeclaration, PublicTransaction,
     privacy_preserving_transaction::circuit::{Dependency, ProgramCatalog, ProgramKind},
     public_transaction::WitnessSet,
     signature::{PublicAccountSecret, Signer, public_account_id},
 };
-use lee_core::{BlockId, account::Nonce, signing_key::KeyType};
+use lee_core::{account::Nonce, signing_key::KeyType};
 use sequencer_service_rpc::{FeeStateQuote, RpcClient as _, SequencerClient};
 use wallet::{WalletCore, program_facades::program_loader::ProgramLoader};
 
@@ -287,64 +284,6 @@ pub async fn send_signed(
         gas_limit,
         max_fee,
     })
-}
-
-/// Waits until the transaction `hash` is in a block (polling `getTransaction` every `poll`, at
-/// most `timeout`), then reads its outcome from the block's receipts (`is_reverted`). Returns the
-/// block id.
-///
-/// A reverted transaction is still included and charged (S8), so inclusion alone does not mean
-/// it applied.
-///
-/// # Errors
-/// [`SdkError::Reverted`] if the block marks it reverted; [`SdkError::Rpc`] if the sequencer
-/// fails or the transaction is not included within `timeout`.
-pub async fn confirm(
-    client: &SequencerClient,
-    hash: [u8; 32],
-    poll: Duration,
-    timeout: Duration,
-) -> Result<BlockId, SdkError> {
-    let started = Instant::now();
-    let block_id = loop {
-        let found = client
-            .get_transaction(HashType(hash))
-            .await
-            .map_err(|err| SdkError::Rpc(format!("getTransaction: {err}")))?;
-        if let Some((_, block_id)) = found {
-            break block_id;
-        }
-        if started.elapsed() >= timeout {
-            return Err(SdkError::Rpc(format!(
-                "transaction {} not included within {timeout:?}",
-                HashType(hash)
-            )));
-        }
-        tokio::time::sleep(poll).await;
-    };
-    let block = client
-        .get_block(block_id)
-        .await
-        .map_err(|err| SdkError::Rpc(format!("getBlock {block_id}: {err}")))?
-        .ok_or_else(|| SdkError::Rpc(format!("block {block_id} not found")))?;
-    let position = block
-        .body
-        .transactions
-        .iter()
-        .position(|tx| tx.hash().0 == hash)
-        .ok_or_else(|| {
-            SdkError::Rpc(format!(
-                "block {block_id} does not list transaction {}",
-                HashType(hash)
-            ))
-        })?;
-    if block.body.is_reverted(position) {
-        return Err(SdkError::Reverted(format!(
-            "transaction {} reverted in block {block_id}",
-            HashType(hash)
-        )));
-    }
-    Ok(block_id)
 }
 
 /// The payer and the plan's signers, deduplicated and ordered: the accounts a send signs for.

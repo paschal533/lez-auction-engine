@@ -145,7 +145,7 @@ The design note for the 0.4 engine, with the full instruction-by-instruction map
 |---|---|
 | **0.4 engine** (`v04/`, LEZ v0.4.1) | Liquidation, bids, leftover claims, surplus and debt auctions, `settle_debt`, `check_solvency` with the host freeze, and the admin setters. Runs against our own token and oracle actors and a mock host that implements the F7 host interface. |
 | **0.4 SDK** (`v04/sdk`) | A plan per instruction, simulate then send with a fitted gas limit, block-level confirmation and a scanner. |
-| **Private bid** (`v04`, on a branch, not merged) | Private token holdings (ADR-086) and an SDK flow: deshield from the bidder's private holdings to a one-time public account, an ordinary public bid from that account, then reshield everything it holds (ADR-087). Shown in-process with dev-mode proofs; the live stage is built and has not been run. Amounts and timing stay public ([PRIVACY.md](docs/PRIVACY.md)). |
+| **Private bid** (`v04`, merged to `main` in PR #18) | Private token holdings (ADR-086) and an SDK flow: deshield from the bidder's private holdings to a one-time public account, an ordinary public bid from that account, then reshield everything it holds (ADR-087). Shown in-process with dev-mode proofs; its live `private` stage has run locally and on hosted CI, with dev-mode proofs. Amounts and timing stay public ([PRIVACY.md](docs/PRIVACY.md)). |
 | **v0.2.4 engine** (root workspace) | The `auction_engine` program (17 instructions) and three hooks for the upstream stablecoin, exported as a patch series. Ran on the public v0.2.4 legacy testnet on 2026-10-17. |
 | **CLI** (`cli/`) | `auction-cli`, on the v0.2.4 engine. |
 | **Basecamp app** (`apps/auctions`, `modules/auction_engine`) | A `ui_qml` app and its core module, on the v0.2.4 engine. A scripted run drives the whole demo as 172 UI steps. |
@@ -154,7 +154,7 @@ Costs on LEZ v0.4.1: the most expensive measured instruction, `Liquidate`, uses 
 
 **Not built yet, or waiting on upstream:**
 
-- **Private operations beyond the bid, and a live private bid.** The private bid is built on a branch (above): it is shown in-process with dev-mode proofs (no real proof made), its live `private` e2e stage has not been run, and no proving time has been measured for it. An observer still sees every amount and when it moved, so a deshield can be matched to a bid; what is hidden is which private owner funded the bid and who holds the collateral afterwards ([PRIVACY.md](docs/PRIVACY.md)). Private liquidation, settlement and system auctions are not built.
+- **Real proofs of the private bid, and private operations beyond the bid.** The private bid is on `main` (above): it is shown in-process and its live `private` e2e stage has run locally and on hosted CI, both with dev-mode proofs. No real proof of it has been made, `E2E_PROOFS=real` has not been run, and no proving time has been measured for it. An observer still sees every amount and when it moved, so a deshield can be matched to a bid; what is hidden is which private owner funded the bid and who holds the collateral afterwards ([PRIVACY.md](docs/PRIVACY.md)). Private liquidation, settlement and system auctions are not built.
 - **The real host on 0.4.** The upstream stablecoin has no 0.4 branch, so the 0.4 engine runs against a mock host.
 - **IDL and SPEL entrypoint on 0.4.** SPEL does not support 0.4 yet.
 - **CLI and Basecamp app on 0.4.** They move once `lez_core` 0.6.0 is released.
@@ -201,7 +201,7 @@ Counted from the source by `scripts/count-tests.py`, one row per area. CI fails 
 <!-- test-counts:begin -->
 | Area | Tests |
 |---|---:|
-| 0.4 engine (v04/) | 744 |
+| 0.4 engine (v04/) | 774 |
 | v0.2.4 programs | 851 |
 | Shared crates | 344 |
 | CLI | 85 |
@@ -209,7 +209,7 @@ Counted from the source by `scripts/count-tests.py`, one row per area. CI fails 
 | Basecamp QML | 162 |
 | Core module C++ | 51 |
 | Python tooling | 118 |
-| **Total** | 2363 |
+| **Total** | 2393 |
 <!-- test-counts:end -->
 
 Counts include `#[ignore]`d tests, which named CI jobs run. The eight Kani harnesses (two in `crates/auction_core`, six in `v04/risk_core`) are written but have never been run: no Kani toolchain is installed and no CI job runs them (ADR-015).
@@ -219,7 +219,7 @@ Counts include `#[ignore]`d tests, which named CI jobs run. The eight Kani harne
 | What | Where |
 |---|---|
 | Every RFP-014 requirement mapped to a test, document or CI job | [REQUIREMENTS.md](REQUIREMENTS.md), checked in CI by `scripts/check-requirements.py` |
-| 0.4 engine on hosted CI, LEZ v0.4.1 | `v04` run 46934293572 and `v04-e2e` run 46934293721 (82 minutes, `RISC0_DEV_MODE=0`), both on `main` at `e2923e3`. On the Plan 14 branch the e2e defaults to `E2E_PROOFS=dev`, which starts the sequencer with `RISC0_DEV_MODE=1` for the whole run, hosted job included; no hosted run of it exists yet |
+| 0.4 engine on hosted CI, LEZ v0.4.1 | `v04` run 46934293572 and `v04-e2e` run 46934293721 (82 minutes, `RISC0_DEV_MODE=0`), both on `main` at `e2923e3`. The private bid (PR #18) failed its first hosted runs; PR #19 fixed them, and on `main` at `0696bad` the hosted runs are green: `v04` run 48506480167 and `v04-e2e` run 48506480214, whose `private` stage proves in dev mode (`e2e.sh` defaults to `E2E_PROOFS=dev`, which starts the sequencer with `RISC0_DEV_MODE=1` for the whole run, hosted job included); no real proof of the private bid has been made |
 | v0.2.4 engine on hosted CI | Program tests, IDL drift, hook patches, cycle gate, coverage gate, reproducible guests, the end-to-end demo and a real proof of `settle_debt` ([ci.md](docs/architecture/ci.md), [real-proofs.md](docs/architecture/real-proofs.md)) |
 | Public testnet run (v0.2.4 legacy, 2026-10-17) | [testnet-legacy.md](docs/architecture/testnet-legacy.md) |
 | Basecamp app, scripted run | Passed in Basecamp `e09962f5` and in master `c154375` (2026-11-06), every figure checked against `auction-cli` ([basecamp-app.md](docs/architecture/basecamp-app.md)) |

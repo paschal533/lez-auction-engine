@@ -242,7 +242,7 @@ stays under 3 % of the cap.
   CI run on v0.4.1 yet. Cycles are re-measured in `CYCLES.md` ("Plan 13 re-measure"): `SetPauseLevel`'s
   budget rose from 400,000 to 470,000, and the other budgets hold.
 
-## What Plan 14 adds (the private bid, on a branch)
+## What Plan 14 adds (the private bid)
 
 - **Private holdings of the token** (ADR-086). `TokenMsg::TransferHeld` and `DebitAction::TransferTo` let a
   balance sit on the token program's private PDA bound to the existing holding seed. Two checks are wider (a
@@ -258,9 +258,12 @@ stays under 3 % of the cap.
 - **Evidence scope.** In-process with dev-mode proofs (`RISC0_DEV_MODE=1`: the circuit and the guests execute
   and settlement runs, no real proof is made): `harness/tests/private_probe.rs`, `private_holdings.rs`,
   `private_holdings_guards.rs`, `sdk/tests/private_plans/` and `sdk/tests/private_bid/` (the whole flow
-  against a liquidated position). Built, not yet run: the `private` e2e stage above. Not yet shown: a real
-  proof and its proving time, fees, tips and refunds on a sequencer, and the wallet rescan. The full
-  workspace test has not been run for Plan 14. What stays public, and what the bidder must keep secret:
+  against a liquidated position). Run locally and on hosted CI, also with dev-mode proofs: the `private` e2e
+  stage above (`v04-e2e` run 48506480214 on `main` at `0696bad`), which checks how each transaction paid its
+  fee, that F paid its own bid and ends empty, and that the wallet's rescan finds the reshielded notes. Not
+  yet shown: a real proof and its proving time (`E2E_PROOFS=real` has not been run), and the amounts of tips
+  and refunds on a sequencer (printed, not checked). The full workspace test runs in the hosted `v04` job
+  (run 48506480167 at `0696bad`). What stays public, and what the bidder must keep secret:
   [`docs/PRIVACY.md`](../docs/PRIVACY.md).
 
 ## Deferred

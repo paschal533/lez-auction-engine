@@ -58,11 +58,11 @@ Most of the on-chain work already runs, on two engines that share one pure Rust 
 
 Every hard requirement maps to evidence, a milestone or a stated gap in
 [`REQUIREMENTS.md`](https://github.com/paschal533/lez-auction-engine/blob/main/REQUIREMENTS.md), and CI fails if
-any cited test, script or document goes missing. Eight rows are partial on `main`, and five more on the Plan 14
-branch (the private bid); each names the milestone that closes it (see "Requirements status").
+any cited test, script or document goes missing. Thirteen rows are partial on `main`, five of them for the private
+bid (Plan 14, merged in PR #18); each names the milestone that closes it (see "Requirements status").
 
 What is not built, and what the grant funds: the private-account path for liquidate and settle, and a live,
-real-proof run of the private bid built on a branch; the core
+real-proof run of the private bid (its live stage has run with dev-mode proofs only); the core
 module, CLI and mini-app on the 0.4 engine (they drive the v0.2.4 engine today); a reference liquidator bot; the
 deployment on public testnet 0.4 once it exists, against upstream's host, token and oracle programs; the remaining
 hardening tests; and an external audit. Each milestone states both parts separately: a "Built before the grant"
@@ -203,9 +203,10 @@ means nothing in the repository pins a version.
   proving time, 938 s for a bid on the v0.2.4 engine, used as a stand-in (none is measured on 0.4). So a private
   bid is three steps around a one-time public account: a
   deshield from the bidder's private holdings, an ordinary public bid from that account, and a reshield of
-  everything it holds; no proof reads the clock (ADR-087, which decides ADR-083's open question). It is built on
-  a branch, with private token holdings (ADR-086), and shown in-process with dev-mode proofs (no real proof
-  made); its live stage is built and has not been run, and its real proving time is not measured. Amounts and
+  everything it holds; no proof reads the clock (ADR-087, which decides ADR-083's open question). It is merged
+  to `main` (PR #18), with private token holdings (ADR-086), and shown in-process and by its live stage on a
+  standalone sequencer, locally and on hosted CI, all with dev-mode proofs (no real proof made); its real
+  proving time is not measured. Amounts and
   timing stay public, so an observer can match a deshield to a bid; what is hidden is which private owner
   funded the bid and who holds the collateral afterwards
   ([`PRIVACY.md`](https://github.com/paschal533/lez-auction-engine/blob/main/docs/PRIVACY.md)). Under #229 this
@@ -242,19 +243,19 @@ Every row marked `PoC (partial)` in `REQUIREMENTS.md`, and the milestone that cl
 | SOFT3 | Liquidator bot | At-risk scan and the bot | M4 |
 | PEND4 | Privacy document | Full document | M6 |
 
-On the Plan 14 branch (not merged), five more rows are partial, each shown for the bid in-process with dev-mode
-proofs:
+Five more rows are partial for the private bid (Plan 14, merged to `main` in PR #18), each shown for the bid
+in-process with dev-mode proofs; the live `private` stage has run with dev-mode proofs only:
 
 | ID | Requirement | Missing today | Closed in |
 |---|---|---|---|
-| PRIV1 | Public and deshield-interact-reshield paths; reshield not skippable | Liquidate and settle; a live run | M4 |
-| PRIV2 | Reshield target must be private; explicit error otherwise | A live run | M4 |
-| PRIV3 | Fresh ephemeral account per operation | Other operations; a live run | M4 |
+| PRIV1 | Public and deshield-interact-reshield paths; reshield not skippable | Liquidate and settle; a real-proof live run | M4 |
+| PRIV2 | Reshield target must be private; explicit error otherwise | A real-proof live run | M4 |
+| PRIV3 | Fresh ephemeral account per operation | Other operations; a real-proof live run | M4 |
 | PA1 | Private flow for liquidate, bid, settle | Liquidate and settle; a live, real-proof run of the bid | M4 |
-| PA3 | Outputs reshielded; account never reused | A live run with a sequencer's fees | M4 |
+| PA3 | Outputs reshielded; account never reused | A real-proof live run | M4 |
 
-Rows with no evidence yet: multi-oracle redundancy (SOFT1, M2); on `main`, also the Privacy rows (M4). On the
-branch, PA2 (atomic deshield of token and gas) has evidence that the deshield is two transactions, not one, and
+Rows with no evidence yet: multi-oracle redundancy (SOFT1, M2). PA2 (atomic deshield of token and gas) has
+evidence that the deshield is two transactions, not one, and
 stays M4; PA4 stays M4 and points at `docs/PRIVACY.md`. Rows shown on the
 v0.2.4 engine only: U2–U5 (M5), R3 and P2 (M6), R4 on chain (M1).
 
@@ -326,11 +327,11 @@ Duration: 3 weeks
 scanner; [`v04/sdk`](https://github.com/paschal533/lez-auction-engine/tree/main/v04/sdk)); the stairstep preset
 (a price that holds still between a deshield and the bid); UI designs for the private path
 ([`docs/design/ui`](https://github.com/paschal533/lez-auction-engine/tree/main/docs/design/ui)).
-**Built on a branch, not yet merged (Plan 14, 2026-12-09):** private token holdings (ADR-086) and the private
+**Built and merged to `main` (Plan 14, PR #18):** private token holdings (ADR-086) and the private
 bid as three steps around a one-time public account (ADR-087), which settles how a private bidder meets the
 time-claim rule: no proof reads the clock. Shown in-process with dev-mode proofs (no real proof made); the live
-`private` stage of the e2e is built and has not been run; no real proving time is measured; the full workspace
-test is owed. What stays public is in `docs/PRIVACY.md`.
+`private` stage of the e2e has run locally and on hosted CI, also with dev-mode proofs; no real proof has been
+made and no real proving time is measured. What stays public is in `docs/PRIVACY.md`.
 Deliverables: the private bid above run on a standalone sequencer, with a real-proof deshield and reshield
 timed, as the documented path for the bid (Privacy 2: the reason, the path used instead and what it records in
 public state); liquidate and settle performed directly from the user's private account where LEZ allows it,
@@ -341,7 +342,7 @@ at-risk position scan and a reference liquidator bot with a break-even estimator
 fork and run (SOFT3); a preview of what an operation makes public before it is sent.
 If the reopened RFP keeps the deshield-interact-reshield pattern instead, this milestone delivers that pattern:
 an unskippable reshield, a shielded-target check with an explicit error, and a fresh account per operation
-(built for the bid on the branch above; liquidate and settle remain).
+(built for the bid, above; liquidate and settle remain).
 
 Milestone 5 — Core module, CLI and mini-app on the 0.4 engine
 Payout: $4,000
@@ -459,3 +460,10 @@ figure above that changed.
   dev-mode proofs (no real proof made). Test counts on the branch: 2344 (0.4 engine 725). On the branch the e2e
   starts its sequencer in risc0 dev mode by default (`E2E_PROOFS=dev`). Still owed: the full workspace test, the
   live end-to-end run including the new `private` stage, and a real-proof timing of a deshield and a reshield.
+- 2026-12-19: Plan 14 (the private bid) is on `main`: merged in PR #18 (`ce13f81`). Its first hosted runs on
+  `main` failed; PR #19 fixed them, and on `main` at `0696bad` the hosted runs are green: `v04` 48506480167 (the
+  full workspace test and the SDK's session tests) and `v04-e2e` 48506480214, including the new `private` stage.
+  That stage has now run locally and on hosted CI, each time with dev-mode proofs: `e2e.sh` defaults to
+  `E2E_PROOFS=dev`, which starts the sequencer with `RISC0_DEV_MODE=1` for the whole run, hosted job included.
+  Still owed: a real proof of the private bid (`E2E_PROOFS=real` has not been run) and a real-proof timing of a
+  deshield and a reshield.

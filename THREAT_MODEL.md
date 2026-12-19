@@ -82,15 +82,16 @@ The 0.4 engine (ADR-056 to ADR-061) replaces the v0.2.4 authentication above wit
 - **Accepted (Plan 6).** An unsigned or underfunded surplus or debt take fails with the token's error (as R-9c for bids). A donation to a surplus vault after its auction ended stays there (close needs a live auction); a donation before the start is returned and booked (`donation_to_a_future_surplus_vault_is_returned_and_booked`). SDK plans declare the actors a run *may* touch (ruling R-8b), so a 1-unit buffer donation cannot make a keeper's `CheckSolvency` or `Start*` revert at full gas (`check_solvency_plan_survives_a_donation_to_the_buffer`); one race remains: a plan built while `unbacked_debt` is 0 omits the buffer's burn pair, so a shortfall booked together with a buffer credit before inclusion reverts it at its gas limit (ADR-061), and the keeper re-plans.
 - **Accepted (Plan 12, ADR-081): the admin reference price has no bound in time.** With `loosen_delay_ms > 0` an admin change that loosens waits at least the delay, but `protocol_token_ref_price` is exempt in both directions so that it can track the market. Each `SetEngineParams` may move it within [old / 2, 2 · old] (ADR-031). That bound is per transaction: a price-only message reads no clock, so N consecutive transactions move the price by up to 2^N with no wait, and after a few steps the reference-oracle reading is outside its sanity window and the system auctions price from the admin's number. A holder of the admin key can therefore set the price basis of the surplus and debt auctions at once. What limits the damage is `max_mint_per_auction` per debt auction, the mint bucket when it is on (`EngineExtArgs::recommended()` leaves it off; `recommended_for` turns it on) and `surplus_lot` per surplus auction. The engine does not bound the drift; deployments that issue a protocol token should turn the mint bucket on. Details: `docs/architecture/security-checklist.md`, "Admin key (ADR-081)".
 
-## Private bid (Plan 14, `v04/`, ADR-086, ADR-087; built on a branch)
+## Private bid (Plan 14, `v04/`, ADR-086, ADR-087; merged to `main` in PR #18)
 
 A private bid is three steps around a one-time public account `F`: deshields from the bidder's private holdings to
 `F` (two transactions), an ordinary public bid signed and paid by `F`, and reshields of everything `F` holds to fresh
 aliases of the bidder's key set. The engine's logic did not change; the token gained private holdings. What is public
 and what the bidder must do is in [`docs/PRIVACY.md`](docs/PRIVACY.md). Evidence levels: the tests below run
 in-process with dev-mode proofs (`RISC0_DEV_MODE=1`: the circuit and the guests execute and settlement runs, but no
-real proof is made or verified). The live `private` stage of `v04/scripts/e2e.sh` is built and has not been run, so
-nothing here is shown on a sequencer, with real proofs, or with a sequencer's fees.
+real proof is made or verified). The live `private` stage of `v04/scripts/e2e.sh` has run locally and on hosted CI
+(`v04-e2e` run 48506480214 on `main` at `0696bad`), on a sequencer started with `RISC0_DEV_MODE=1`, so also with
+dev-mode proofs. Nothing here is shown with real proofs: no real proof of the private bid has been made or verified.
 
 | # | Threat | Mitigation here | Test |
 |---|---|---|---|

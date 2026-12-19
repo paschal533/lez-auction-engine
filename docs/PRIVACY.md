@@ -18,7 +18,7 @@ private `Liquidate`, private settlement, private system auctions and private lef
 
 ## A private bid (0.4 engine; ADR-086, ADR-087)
 
-Built on a branch and not yet merged. How far each part is shown:
+Merged to `main` in PR #18. How far each part is shown:
 
 - **Shown in-process with dev-mode proofs** (`RISC0_DEV_MODE=1`: the privacy circuit and the guests execute
   and settlement runs, but no real proof is made or verified): the token's private holdings and the guards on
@@ -26,12 +26,19 @@ Built on a branch and not yet merged. How far each part is shown:
   whole flow against a liquidated position (`v04/sdk/tests/private_bid/`).
 - **Shown by SDK tests that make no proof at all:** the plans and the state machine
   (`v04/sdk/tests/private_plans/`).
-- **Built, not yet run:** the live `private` stage (`v04/scripts/e2e.sh private`, example `private`): real
-  proofs and their proving time, fee pricing, tips and refunds on a sequencer, the sequencer's fee
-  classifier, and the wallet rescan finding the reshielded notes. No proving time has been measured for this
-  flow. Resume is shown for the state machine (SDK tests) and, in-process, for the bid; the live driver does
-  not resume: its prover keeps the notes in memory only and it refuses the confirmation a resumed flow asks
-  for, so a stopped live run cannot be continued. Its state file is a backup of `F`'s key and the receipts.
+- **Run on a standalone sequencer, locally and on hosted CI, with dev-mode proofs only:** the live `private`
+  stage (`v04/scripts/e2e.sh private`, example `private`; hosted `v04-e2e` run 48506480214 on `main` at
+  `0696bad`). The example checks that the deshields and the native reshield each pay their fee inside their
+  proof, that the token reshields declare a fee paid by `F`, that each of them has a receipt, that the bid's
+  fee payer is `F` and its fee is within the bid's `max_fee`, that `F` ends empty, that each reshield receipt
+  matches its note and the note's commitment is in state, and that a rescan of the wallet's key chain from
+  genesis finds every reshielded note. The sequencer accepted each of these fee shapes; no refusal by its fee
+  classifier is exercised. The example prints each receipt's tip and refund and checks neither.
+- **Not yet shown:** a real proof of this flow, made or verified (`E2E_PROOFS=real` has not been run), and the
+  amounts of tips and refunds on a sequencer. No proving time has been measured for this flow. Resume is shown
+  for the state machine (SDK tests) and, in-process, for the bid; the live driver does not resume: its prover
+  keeps the notes in memory only and it refuses the confirmation a resumed flow asks for, so a stopped live
+  run cannot be continued. Its state file is a backup of `F`'s key and the receipts.
 
 ### The flow
 
@@ -127,7 +134,7 @@ the slack has passed, the bid is refused for its clock claim (6078, `ClockClaim`
   of moving it is future work.
 - **Fees paid inside a proof keep their surplus as a tip.** The plans set no refund target, so whatever the
   in-proof fee pays above what the block charges is not returned (from the LEZ source, not run). Price the fee
-  tightly: the live driver (built, not yet run) measures the plan and prices it at the next block's ceiling
+  tightly: the live driver (run with dev-mode proofs only) measures the plan and prices it at the next block's ceiling
   with the SDK's margin.
   `F`'s own public transactions declare their fee and are refunded the unused part within the same
   transaction (from the LEZ source, not run).

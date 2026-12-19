@@ -2517,3 +2517,43 @@ Added 2026-12-19, after the decision: (1) the assumption that a transaction in b
 Proposed 2026-12-19 (Plan 15, after the 2026-12-15 run). The session settings, slack and resume rules are as ruled in Plan 15 (R15-2 to R15-5); confirmation at depth and the resend rule await the owner's review.
 
 ---
+
+## ADR-089: On the Upstream 0.4 Stablecoin the Auction Engine Uses Upstream's Token and Prices From Upstream's Oracle (Amends ADR-028, ADR-070 to ADR-072 and ADR-074 on That Host)
+
+**Context**
+Plan 16 runs the 0.4 auction engine against a patched instance of the upstream LEZ 0.4 stablecoin (`logos-blockchain/lez-programs`, pinned in `patches/stablecoin-v04/UPSTREAM`) in place of the mock host. Spike S13 found that the hooks are the small part: the auction engine is built on our token and our oracle, and upstream's stablecoin on upstream's token and a time-weighted (TWAP) oracle. Spike S14 measured the token moves on upstream's token and read what upstream's oracle can supply. Two decisions were left to the owner: which token the auction engine uses (D16-7) and which oracle and health rule decide a liquidation (D16-8).
+
+**Options**
+- Token: (a) the auction engine speaks upstream's token; (b) keep our token and bridge through a wrapped-asset program, one more hop per transfer and a new trust point; (c) patch the stablecoin onto our token, which changes every token call upstream makes.
+- Auction price: (P1) read the oracle the stablecoin is configured with; (P2) keep our own oracle for the auction price next to upstream's, which keeps the Tier 2 defences and gives the host and the engine two different prices for one asset.
+- Health (may a position be seized): (H1) upstream's own rule; (H2) the mock host's rule on a market price.
+
+**Decision**
+The owner decided on 2026-12-19: (a), P1 and H1.
+- **Token.** Custody, bids, payouts and burns use upstream's token messages. A holding is one account's whole token state, is paid at its own address, and must be initialised before it is credited.
+- **Auction price.** The engine reads `ReadPrice` at the oracle actor named in the stablecoin's parameters (`market_price_oracle_id`, `market_price_oracle_program_id`) and converts the Q64.64 reply to RAY. This keeps ADR-028's rule, one oracle for the host and the engine, with upstream's oracle in place of ours.
+- **Health.** The stablecoin decides whether a position may be seized, by its own invariant inverted: a seizure is refused while `collateral x ONE^3 >= normalized_debt x accumulator x redemption_price x minimum_ratio`, with the accumulator and the redemption price projected to the clock's time.
+
+**What is lost on this host, stated plainly**
+- **The confidence check (ADR-071).** Upstream's `confidence_interval` is set to 0 when the price account is created and is never written. The engine's confidence bound and its high-edge valuation still run and can never refuse or change anything. A wide or uncertain market is not detected.
+- **The spot-against-average breaker and `min(spot, TWAP)` (ADR-072).** `ReadPrice` returns a price that is already a time-weighted average; the spot tick cannot be read by another program. The breaker has nothing to compare, and a bid is anchored to one number only. A sudden move is seen only as fast as upstream's averaging window lets it through.
+- **The engine's own price window (ADR-070, ADR-074).** The 8-slot ring would average values that are already averages, and its window, spacing and minimum-observation rules would repeat upstream's. On this host the ring is not a second, independent defence. What protects the price is upstream's averaging and its tick clamp, which we do not control and have not tested.
+- **What "stale" means.** The timestamp is the clock time of the last `PublishPrice`, not of a trade. A fresh timestamp can carry an old price if the source has not moved, and a stale one means nobody published. Publishing is a root-only message, so the engine cannot refresh the price inside its own transaction; a keeper must publish in an earlier one. Max age, the pause clock and the grace period (ADR-075) keep working on that timestamp.
+- **The redemption price lags the market.** Upstream's health rule does not use the market price at all. It uses the redemption price, which moves toward the market only through the controller's rate (`run_controller_tick`), slowly by design. After a fast fall in the collateral's price, a position can be under water at the market price while the stablecoin still counts it as healthy and refuses its seizure. Liquidations on this host therefore start later than they would under the mock host's market-price rule, and when they start, the auction prices the collateral from the market oracle, which may already be far below what the redemption price implied. The gap is a loss the system carries. A second, smaller lag: the stored `redemption_price_at_last_update` is only correct after projection to the current time, so the hook must project it and the engine must not use the stored number as it stands.
+
+**Trade-offs**
+- One oracle and one health rule, both the stablecoin's own: the engine cannot seize a position the stablecoin considers healthy, and cannot price from a market the stablecoin does not trust.
+- Three Tier 2 defences are inert on this host. They remain in the code and work on a host whose oracle reports a spot price and a confidence value (the mock host and our oracle, where their tests run).
+- Every cycle budget is measured again. The private bid (ADR-086, ADR-087) changes: one account per asset, each private target initialised first (which shows the asset publicly), and two transactions per reshielded asset. ADR-086's widened checks are not needed on upstream's token.
+- The engine's image changes, so every deployed instance and recorded image id of the 0.4 engine is replaced.
+
+**Evidence**
+- S13 (`docs/spikes/S13.md`): the health rule and the vault, read in upstream's source at the pin; a throwaway seizure measured at 141,506 cycles.
+- S14 (`docs/spikes/S14.md`): two transfers on upstream's token in 78,856 cycles; a credit visible later in the same transaction; a payment burnt in the transaction it arrived in. One dev-mode test, no chain.
+- The health rule and the controller were read again on 2026-12-19 at the pin (`programs/stablecoin/core/src/collateralization.rs`, `core/src/controller.rs`, `src/oracle.rs`).
+- Not run: everything about the oracle (S14 part 3 is reading only), any private transfer on upstream's token, the engine built against either, anything on a sequencer.
+
+**Status**
+Accepted 2026-12-19 (owner's decision; closes D16-7 and D16-8). A note raising the confidence value, a readable spot price and the lag with upstream is drafted, kept outside this repository, and has not been sent.
+
+---

@@ -75,7 +75,7 @@ if [[ "$ex" == probe ]]; then
   fi
   exit 0
 fi
-echo "example $ex RUN_TAG=${RUN_TAG:-} SLACK_MS=${SLACK_MS:-} GRAN=${CLOCK_GRANULARITY_MS:-} TIMEOUT=${INCLUSION_TIMEOUT_S:-} DEV=${RISC0_DEV_MODE:-} URL=${SEQUENCER_URL:-} SECRET_FILE=${SESSION_SECRET_FILE:-} PAYER=${PAYER:-} TOKEN=${TOKEN_PROGRAM:-} ORACLE=${ORACLE_PROGRAM:-} HOST=${HOST_PROGRAM:-} RELAY=${RELAY_PROGRAM:-} ENGINE=${ENGINE_PROGRAM:-} T2=${TIER2_MAX_AGE_MS:-}/${TIER2_SPACING_MS:-}/${TIER2_GRACE_MS:-}/${TIER2_GRACE_MIN_GAP_MS:-}/${TIER2_WAIT_LIMIT_S:-} W=${TIER2_TWAP_WINDOW_MS:-} S=${TIER2_STALE_BID_MAX_AGE_MS:-}" >> "$STUB_LOG"
+echo "example $ex RUN_TAG=${RUN_TAG:-} SLACK_MS=${SLACK_MS:-} GRAN=${CLOCK_GRANULARITY_MS:-} TIMEOUT=${INCLUSION_TIMEOUT_S:-} DEPTH=${CONFIRM_DEPTH:-} RESENDS=${TIMED_RESENDS:-} DEV=${RISC0_DEV_MODE:-} URL=${SEQUENCER_URL:-} SECRET_FILE=${SESSION_SECRET_FILE:-} PAYER=${PAYER:-} TOKEN=${TOKEN_PROGRAM:-} ORACLE=${ORACLE_PROGRAM:-} HOST=${HOST_PROGRAM:-} RELAY=${RELAY_PROGRAM:-} ENGINE=${ENGINE_PROGRAM:-} T2=${TIER2_MAX_AGE_MS:-}/${TIER2_SPACING_MS:-}/${TIER2_GRACE_MS:-}/${TIER2_GRACE_MIN_GAP_MS:-}/${TIER2_WAIT_LIMIT_S:-} W=${TIER2_TWAP_WINDOW_MS:-} S=${TIER2_STALE_BID_MAX_AGE_MS:-}" >> "$STUB_LOG"
 [[ -f "$STUB_DIR/leak" ]] && cat "${SESSION_SECRET_FILE:-/dev/null}"
 n="$(( $(cat "$STUB_DIR/n_block" 2>/dev/null || echo 100) + 1 ))"; echo "$n" > "$STUB_DIR/n_block"
 echo "first step                 tx aa$n block $n cycles 1 gas_limit 1 max_fee 9 fee        10"
@@ -336,6 +336,60 @@ a_slack_override_is_used_checked_and_kept_on_resume() {
   run_ts --preflight-only
   expect_rc 0
   expect_out "SLACK_MS=1000 "
+}
+
+# The confirmation depth: a default, an environment value that is checked, and (unlike the slack,
+# which is on chain) one a resume may change, since it only sets how long this side waits.
+the_confirm_depth_defaults_is_checked_and_may_change_on_resume() {
+  local run v
+  touch "$STUB/fail.slice"
+  run_ts --send
+  expect_rc 1
+  expect_out "CONFIRM_DEPTH=16"
+  expect_log "^example slice .* DEPTH=16 "
+  expect_log "^example slice .* RESENDS=2 "
+  run="$(run_dir)"
+  expect_file_has "$run/run.env" "CONFIRM_DEPTH=16"
+  rm "$STUB/fail.slice"; stub_reset
+  CASE_ENV=(CONFIRM_DEPTH=24)
+  run_ts --resume "$run" --stages slice
+  expect_rc 0
+  expect_out "confirmation depth from CONFIRM_DEPTH: 24"
+  expect_log "^example slice .* DEPTH=24 "
+  expect_file_has "$run/run.env" "CONFIRM_DEPTH=24"
+  for v in 65 abc 1.5 " 5" -1 007; do
+    CASE_ENV=("CONFIRM_DEPTH=$v"); stub_reset
+    run_ts --send
+    expect_rc 2
+    expect_out "CONFIRM_DEPTH must be a whole number from 0 to 64"
+    expect_no_log "account new"
+  done
+  CASE_ENV=(CONFIRM_DEPTH=0)
+  run_ts --preflight-only
+  expect_rc 0
+  expect_out "CONFIRM_DEPTH=0"
+}
+
+# A run directory made before the setting existed has no CONFIRM_DEPTH line: a resume records the
+# default there and uses it.
+a_run_from_before_the_depth_setting_resumes_at_the_default() {
+  local run
+  touch "$STUB/fail.slice"
+  run_ts --send
+  expect_rc 1
+  run="$(run_dir)"
+  sed -i '/^CONFIRM_DEPTH=/d' "$run/run.env"
+  rm "$STUB/fail.slice"; stub_reset
+  run_ts --resume "$run" --stages slice
+  expect_rc 0
+  expect_log "^example slice .* DEPTH=16 "
+  expect_file_has "$run/run.env" "CONFIRM_DEPTH=16"
+  # A recorded value that is not a block count is refused before the stage is built.
+  echo "CONFIRM_DEPTH=0100" >> "$run/run.env"; stub_reset
+  run_ts --resume "$run" --stages slice
+  expect_rc 2
+  expect_out "CONFIRM_DEPTH must be a whole number from 0 to 64 (got '0100' from run.env)"
+  expect_no_log "^example "
 }
 
 wrong_wallet_settings_are_refused() {
@@ -756,6 +810,8 @@ TESTS=(
   unusable_tier2_timing_is_refused_before_anything_is_sent a_resume_against_another_block_1_exits_10
   the_wallet_password_is_not_passed_to_the_probe_or_the_build resume_with_a_low_balance_says_what_to_do
   the_state_dir_lock_stops_a_second_run a_slack_override_is_used_checked_and_kept_on_resume
+  the_confirm_depth_defaults_is_checked_and_may_change_on_resume
+  a_run_from_before_the_depth_setting_resumes_at_the_default
   verify_passes_when_all_five_match verify_needs_no_wallet_payer_or_guests verify_reports_a_mismatch
   verify_reports_a_missing_or_unreadable_program verify_refuses_an_incomplete_run_and_a_wrong_chain
 )

@@ -10,13 +10,20 @@
 //! session tag and its label (and, when `SESSION_SECRET_FILE` names a file, the secret in it:
 //! required unless the sequencer is on a loopback host, see [`session_secret`]);
 //! `INCLUSION_TIMEOUT_S` sets how long a sent transaction is waited for ([`inclusion_timeout`]);
+//! `CONFIRM_DEPTH` sets how many later blocks it needs before it counts as landed
+//! ([`confirm_depth`], default 0); `TIMED_RESENDS` sets how many times a timed instruction that
+//! reverted on its time claim is sent again with a fresh one ([`timed_resends`], default 0);
 //! only the payer pays fees, except in the private bid ([`private`], `examples/private.rs`), where
 //! the accounts that sign pay for themselves.
 
 pub mod private;
+mod sending;
 mod settings;
+mod timed;
 
-pub use settings::{derive_key_with, env_ms, inclusion_timeout, session_secret};
+pub use settings::{
+    confirm_depth, derive_key_with, env_ms, inclusion_timeout, session_secret, timed_resends,
+};
 
 use std::{collections::BTreeMap, env, error::Error, str::FromStr, time::Duration};
 
@@ -30,10 +37,10 @@ use lee::{
 use lee_core::signing_key::SigningKeyState;
 use mock_host_core::{HostMsg, position_id, vault_id};
 use oracle_core::OracleMsg;
-use sequencer_service_rpc::{RpcClient as _, SequencerClient, SequencerClientBuilder};
+use sequencer_service_rpc::{SequencerClient, SequencerClientBuilder};
 use token_core::{Holding, TokenMsg, holding_actor};
 
-use crate::{Plan, Sent, Snapshot, StateSource, live::Wallet, rounded_claim_ms};
+use crate::{Plan, Sent, Snapshot, StateSource, landing::reverted, live::Wallet, rounded_claim_ms};
 
 /// The examples' error type.
 pub type Res<T> = Result<T, Box<dyn Error + Send + Sync>>;
@@ -381,39 +388,14 @@ impl Live {
     /// # Errors
     /// As [`Live::run`], or if the payer's balance fell by less than `moved`.
     pub async fn run_moving(&mut self, label: &str, plan: &Plan, moved: u128) -> Res<()> {
-        // Read before anything is sent, so a bad setting cannot lose a sent hash.
-        let timeout = inclusion_timeout()?;
-        let before = self.client.get_account_balance(self.payer).await?;
-        let keys: Vec<&PublicAccountSecret> = self.keys.values().collect();
-        let sent = crate::send_signed(&self.client, &self.wallet, plan, self.payer, &keys)
-            .await
-            .map_err(|err| format!("{label}: {err}"))?;
-        let block = crate::confirm(&self.client, sent.hash, POLL, timeout)
-            .await
-            .map_err(|err| format!("{label}: {err}"))?;
-        let after = self.client.get_account_balance(self.payer).await?;
-        let fee = before
-            .checked_sub(after)
-            .ok_or_else(|| format!("{label}: the payer's balance rose"))?
-            .checked_sub(moved)
-            .ok_or_else(|| format!("{label}: the payer's balance fell by less than {moved}"))?;
-        if fee > sent.max_fee {
-            return Err(format!("{label}: charged {fee} above max_fee {}", sent.max_fee).into());
+        let attempt = self.attempt(label, plan, moved).await?;
+        if attempt.sighting.reverted {
+            let err = reverted(attempt.sent.hash, attempt.sighting.block);
+            // The revert is the error to report, whatever the fee read said.
+            let _fee_read = self.record(format!("{label} (reverted)"), attempt);
+            return Err(format!("{label}: {err}").into());
         }
-        println!(
-            "{label:<26} tx {} block {block:>4} cycles {:>9} gas_limit {:>9} max_fee {:>9} fee {fee:>9}",
-            HashType(sent.hash),
-            sent.cycles,
-            sent.gas_limit,
-            sent.max_fee,
-        );
-        self.rows.push(Row {
-            label: label.to_owned(),
-            sent,
-            block,
-            fee,
-        });
-        Ok(())
+        self.record(label.to_owned(), attempt)
     }
 }
 

@@ -6,9 +6,12 @@
 
 pub mod builder;
 pub mod decode;
+pub mod depth;
+pub mod landing;
 pub mod live;
 pub mod pending;
 pub mod private;
+pub mod resend;
 pub mod scan;
 #[cfg(feature = "session")]
 pub mod session;
@@ -24,7 +27,8 @@ pub use builder::{
     recommended_risk_for, rounded_claim_ms,
 };
 pub use engine_core::pending::PendingTarget;
-pub use live::{Sent, Snapshot, confirm, max_fee, send, send_signed, simulate};
+pub use landing::{confirm, settle};
+pub use live::{Sent, Snapshot, max_fee, send, send_signed, simulate};
 pub use pending::{mint_bucket_room, plan_apply_pending, plan_cancel_pending};
 pub use risk_core::EngineExtArgs;
 pub use risk_core::args::RiskArgs;

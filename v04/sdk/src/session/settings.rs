@@ -1,5 +1,5 @@
 //! Session settings a public chain needs: the secret that signer keys derive from on a remote
-//! sequencer, and the inclusion timeout.
+//! sequencer, the inclusion timeout, the confirmation depth and the resends of a timed instruction.
 //!
 //! Nothing here prints the secret or a key: errors name the file and the variable, never what is
 //! in them.
@@ -16,11 +16,16 @@ use lee::signature::PublicAccountSecret;
 use sha2::{Digest as _, Sha256};
 
 use super::Res;
+use crate::{depth::MAX_CONFIRM_DEPTH, resend::MAX_TIMED_RESENDS};
 
 const SECRET_FILE_VAR: &str = "SESSION_SECRET_FILE";
 const TIMEOUT_VAR: &str = "INCLUSION_TIMEOUT_S";
 const DEFAULT_INCLUSION_TIMEOUT_S: u64 = 180;
 const MAX_INCLUSION_TIMEOUT_S: u64 = 3_600;
+const DEPTH_VAR: &str = "CONFIRM_DEPTH";
+const DEFAULT_CONFIRM_DEPTH: u64 = 0;
+const RESENDS_VAR: &str = "TIMED_RESENDS";
+const DEFAULT_TIMED_RESENDS: u32 = 0;
 const SECRET_HEX_LEN: usize = 64;
 
 /// The account secret: SHA-256 of the 32 secret bytes (if any) followed by `tag/label` as UTF-8.
@@ -169,11 +174,64 @@ fn timeout_from(raw: Option<&str>) -> Res<Duration> {
     }
 }
 
+/// How many blocks past its own a sent transaction's block must be before the transaction counts
+/// as landed ([`crate::depth`]): `CONFIRM_DEPTH`, default 0 (the first block that lists it, right
+/// for a standalone sequencer), at most [`MAX_CONFIRM_DEPTH`].
+///
+/// # Errors
+/// If the variable is set to anything else.
+pub fn confirm_depth() -> Res<u64> {
+    match env::var(DEPTH_VAR) {
+        Ok(raw) => depth_from(Some(&raw)),
+        Err(VarError::NotPresent) => depth_from(None),
+        Err(VarError::NotUnicode(_)) => Err(format!("{DEPTH_VAR} is not valid UTF-8").into()),
+    }
+}
+
+fn depth_from(raw: Option<&str>) -> Res<u64> {
+    count_from(DEPTH_VAR, raw, DEFAULT_CONFIRM_DEPTH, MAX_CONFIRM_DEPTH)
+}
+
+/// How many times a timed instruction that reverted on its time claim is sent again with a fresh
+/// claim ([`crate::resend`], [`super::Live::run_timed`]): `TIMED_RESENDS`, default 0 (never: a
+/// revert ends the run, as it always did), at most [`MAX_TIMED_RESENDS`]. Each resend is a new
+/// transaction with its own fee, and the reverted one was charged too.
+///
+/// # Errors
+/// If the variable is set to anything else.
+pub fn timed_resends() -> Res<u32> {
+    match env::var(RESENDS_VAR) {
+        Ok(raw) => resends_from(Some(&raw)),
+        Err(VarError::NotPresent) => resends_from(None),
+        Err(VarError::NotUnicode(_)) => Err(format!("{RESENDS_VAR} is not valid UTF-8").into()),
+    }
+}
+
+fn resends_from(raw: Option<&str>) -> Res<u32> {
+    let max = u64::from(MAX_TIMED_RESENDS);
+    let count = count_from(RESENDS_VAR, raw, u64::from(DEFAULT_TIMED_RESENDS), max)?;
+    Ok(u32::try_from(count)?)
+}
+
+/// A whole number from 0 to `max` in the setting `var`; unset, `default`.
+fn count_from(var: &str, raw: Option<&str>, default: u64, max: u64) -> Res<u64> {
+    let Some(raw) = raw else {
+        return Ok(default);
+    };
+    match raw.parse::<u64>() {
+        Ok(count) if count <= max && !raw.starts_with('+') => Ok(count),
+        _ => Err(format!("{var}={raw:?} must be a whole number from 0 to {max}").into()),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use std::{ffi::OsString, fs, path::PathBuf, time::Duration};
 
-    use super::{derive_key_with, ms_from, secret_from, timeout_from};
+    use super::{
+        MAX_CONFIRM_DEPTH, MAX_TIMED_RESENDS, depth_from, derive_key_with, ms_from, resends_from,
+        secret_from, timeout_from,
+    };
     use crate::session::derive_key;
 
     fn key_bytes(secret: Option<&[u8; 32]>, tag: &str, label: &str) -> [u8; 32] {
@@ -315,6 +373,33 @@ mod tests {
                 panic!("{bad:?} must be refused");
             };
             assert!(err.to_string().contains("INCLUSION_TIMEOUT_S"), "{bad:?}");
+        }
+    }
+
+    #[test]
+    fn the_confirmation_depth_defaults_to_0_and_refuses_what_is_not_a_block_count() {
+        assert_eq!(depth_from(None).expect("default"), 0);
+        assert_eq!(depth_from(Some("0")).expect("0"), 0);
+        assert_eq!(depth_from(Some("16")).expect("16"), 16);
+        assert_eq!(depth_from(Some("64")).expect("64"), MAX_CONFIRM_DEPTH);
+        for bad in ["65", "x", "", "-1", "1.5", " 5", "+5"] {
+            let Err(err) = depth_from(Some(bad)) else {
+                panic!("{bad:?} must be refused");
+            };
+            assert!(err.to_string().contains("CONFIRM_DEPTH"), "{bad:?}");
+        }
+    }
+
+    #[test]
+    fn timed_resends_default_to_0_and_refuse_what_is_not_a_count() {
+        assert_eq!(resends_from(None).expect("default"), 0);
+        assert_eq!(resends_from(Some("2")).expect("2"), 2);
+        assert_eq!(resends_from(Some("4")).expect("4"), MAX_TIMED_RESENDS);
+        for bad in ["5", "x", "", "-1", "1.5", " 1", "+1"] {
+            let Err(err) = resends_from(Some(bad)) else {
+                panic!("{bad:?} must be refused");
+            };
+            assert!(err.to_string().contains("TIMED_RESENDS"), "{bad:?}");
         }
     }
 

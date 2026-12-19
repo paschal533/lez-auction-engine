@@ -43,7 +43,7 @@ Options: `--stages deploy,slice,system,tier2` (any subset, always run in that or
    `wallet account new public`. Before each send the header id is written to `pending.env`; when the wallet exits 0
    the id moves to `programs.env`. Only the wallet's own output goes to `deploy.log`.
 4. **The stages.** Each runs its example with the node URL, `PAYER`, the five program ids, a run tag,
-   `SESSION_SECRET_FILE` (the path, never the secret), `INCLUSION_TIMEOUT_S=900`, `SLACK_MS`,
+   `SESSION_SECRET_FILE` (the path, never the secret), `INCLUSION_TIMEOUT_S=900`, `CONFIRM_DEPTH` (16 unless set), `SLACK_MS`,
    `CLOCK_GRANULARITY_MS=1000`, `RISC0_DEV_MODE=1` (these stages send public transactions and make no proof) and, for
    tier2, the `TIER2_*` values. It requires the completion lines `e2e.sh` requires (`slice complete`;
    `system complete` and `scan ok:`; `tier2 complete`, `health_cap ok:`, `chunks ok:`, `delay ok:`) and then writes
@@ -71,15 +71,24 @@ state directory under `/mnt`.
    ```json
    {
        "sequencer": { "sequencer_addr": "https://testnet.lez.logos.co" },
-       "seq_poll_timeout": "12s",
-       "seq_tx_poll_max_blocks": 20,
-       "seq_poll_max_retries": 50
+       "seq_poll_timeout": "30s",
+       "seq_tx_poll_max_blocks": 121,
+       "seq_poll_max_retries": 10
    }
    ```
 
    The rehearsal's wallet config (v0.4.1's debug config, copied by `e2e.sh up`) had the layout above: the address at
    `sequencer.sequencer_addr`, the three poll keys at the top level, and, as shipped, `"30s"`, `15` and `10`. The
    rehearsal changed exactly those three values to `"12s"`, `20` and `50` and nothing else.
+
+   The values above replaced the rehearsal's after the first public attempts. The wallet's poller is time-based
+   (`lez/wallet/src/poller.rs`): `seq_tx_poll_max_blocks - 1` rounds, each of `seq_poll_max_retries + 1` lookups and
+   one sleep of `seq_poll_timeout`. With `"12s"`, `20` and `50` the wallet gave up about 7 minutes after sending (observed). On the public
+   testnet a program segment was included 6 min 50 s after it was sent (2026-12-14) and another about 28 minutes
+   after (2026-12-15, read from the node afterwards), and each time the wallet had given up and the deploy stopped. Six 1-unit transfers on
+   2026-12-15 were included 12 to 58 s after sending. Why segments wait longer was not established. `"30s"`, `121`
+   and `10` give 120 rounds of 11 lookups and 30 s, a little over an hour. A run with these values has not been
+   done yet.
 4. **Fund the payer.** Choose or create one public account in that wallet, fund it by whatever means the
    testnet offers (not examined here), and export it as `PAYER=Public/<account id>`. The estimate for the whole run at base
    fee 8 is 619,738,283 native (S12, answer b); `MIN_NATIVE` defaults to 620,000,000. The rehearsal's measured use is
@@ -208,6 +217,26 @@ From the plan (Plan 15):
   `SESSION_SECRET_FILE` on loopback too.)
 - **R15-3 (timeouts).** `INCLUSION_TIMEOUT_S` sets the session's inclusion timeout (default 180); the script sets 900.
   A timeout stops the stage; nothing is re-sent automatically.
+- **Confirmation depth (added after the 2026-12-15 run).** On that day the public endpoint served block 18432 with our
+  final bid applied; the block was later replaced by an empty one and the bid was included again in block 18441, where
+  it reverted (its clock claim was by then older than the slack), and the `ClaimLeftover` sent on the strength of the
+  first sighting reverted with it. A transaction therefore counts as landed only when its block is `CONFIRM_DEPTH`
+  blocks behind the head and a fresh read still shows the same block, block hash and outcome (`sdk::depth`,
+  `sdk::confirm`); a block that is replaced starts the wait again. (One read is enough only for a transaction first
+  seen when its block is already that deep.) During such a wait a failed read, or an index that names a block the
+  node does not return, is a look that showed nothing, not an error. The session default is 0 (a standalone sequencer
+  never replaces a block, so local e2e is unchanged); the script sets 16, above the longest stretch of empty blocks
+  seen that day (13), and a `--resume` may set another value. Here `INCLUSION_TIMEOUT_S` bounds each wait without
+  progress (the transaction appearing, then the head advancing), not the whole wait. Depth itself does not retry anything.
+- **Resending a timed instruction (added with the depth).** A `Liquidate` or `Bid` of the slice stage that settles as
+  reverted is sent again with a fresh time claim only when the claim explains the revert: the block before the one
+  that reverted it is stamped at a time the engine's clock check refuses for that claim (`sdk::resend`, the engine's
+  own `check_claim`). A receipt carries no revert reason, so this is worked out from the block times; a revert the
+  claim does not explain ends the stage as before. The script sets `TIMED_RESENDS=2` (session default 0, at most 4).
+  Each resend is simulated first, is a new transaction with its own fee, and the reverted one was charged its whole
+  gas limit. The summary lists reverted transactions with their fees, so its total is what the payer was charged.
+  Not covered: the timed instructions of the system and tier2 stages and the private bid, which still stop on a
+  revert. Not run against a chain: the decision and the settings are unit-tested; no resend has been sent anywhere.
 - **R15-4 (slack and timing).** `SLACK_MS` is the largest block gap in the probe's sample plus 60,000, capped at
   300,000; the script refuses to send if that largest gap is above 240,000 (override `--allow-slow-blocks`). Tier 2
   timing comes from the environment, with the example's local values as defaults.
@@ -264,7 +293,7 @@ Later rulings that changed what the script does:
 ## The rehearsal
 
 All of it ran against a local standalone sequencer (LEZ v0.4.1, 15 s blocks, `RISC0_DEV_MODE=1`), with the wallet
-`e2e.sh up` creates and its poll settings changed as in step 3. Two sessions: 2026-12-10 (one chain) and 2026-12-12 (a
+`e2e.sh up` creates and its poll settings changed to `"12s"`, `20` and `50` (see step 3). Two sessions: 2026-12-10 (one chain) and 2026-12-12 (a
 fresh chain). `SLACK_MS=300000` was set in every send.
 
 2026-12-10:
@@ -317,8 +346,9 @@ wait for each transaction's inclusion should grow about four times.
 
 ## What was not run
 
-- Anything on `https://testnet.lez.logos.co` beyond S12's read-only probe: no wallet command, no transaction, no
-  deploy, no `--preflight-only` of this script, no `--verify`.
+- (As of the rehearsal, 2026-12-12.) Anything on `https://testnet.lez.logos.co` beyond S12's read-only probe: no
+  wallet command, no transaction, no deploy, no `--preflight-only` of this script, no `--verify`. The public run
+  began on 2026-12-14 and is not finished; its record is not in this document yet.
 - The private-bid stage (R15-1).
 - The script with a password-protected wallet, and with a wallet created by hand on the public network.
 - Blocks 60 s apart: the rehearsal's chain had 15 s blocks. The slow-chain settings were exercised for their waiting

@@ -38,6 +38,15 @@
 #   SLACK_MS             the engine's clock slack for the run, a whole number in 1000..=300000 (300000 is
 #                        the engine's maximum). Unset: the probe's largest gap + 60000, capped at 300000.
 #                        Fixed in run.env when the run starts and reused unchanged by --resume.
+#   CONFIRM_DEPTH        how many later blocks a sent transaction's block needs before the examples
+#                        count the transaction as landed, a whole number in 0..=64 (default 16). The
+#                        public testnet has replaced blocks it had already served, so the first block
+#                        that lists a transaction is not yet its block there. Kept in run.env; a
+#                        --resume uses the run's value unless the environment sets another, which
+#                        is then recorded (it changes only how long this side waits, nothing on chain).
+#
+# Not read from the environment: TIMED_RESENDS. The script passes 2 to every stage (a constant
+# below); only the slice example's Liquidate and Bid use it.
 #
 # A run directory <state dir>/run-<UTC timestamp> (mode 700, files 600) holds session.secret (32
 # random bytes as hex, created once, passed to the examples as SESSION_SECRET_FILE and never printed),
@@ -84,15 +93,27 @@ SLACK_MIN_MS=1000
 BASE_GAP_MS=15000
 CLOCK_GRANULARITY_MS=1000
 INCLUSION_TIMEOUT_S=900
+# Blocks a transaction's block must have after it before the examples take its outcome. On
+# 2026-12-15 the public testnet replaced a block it had served (18432) with an empty one, and the
+# stretches of empty blocks seen that day were up to 13 blocks long.
+DEFAULT_CONFIRM_DEPTH=16
+CONFIRM_DEPTH_MAX=64
+# How many times an example sends a Liquidate or a Bid again with a fresh time claim after it
+# reverted on its claim alone (the block before its own is stamped past the slack). Each resend is
+# a new transaction and a new fee; a revert the claim does not explain is never sent again.
+TIMED_RESENDS=2
 WAIT_LIMIT_CAP_S=3600
 # lee/program_loader MAX_SEGMENT_DATA_LEN: the loader stores a user ELF in chunks of this size.
 SEGMENT_DATA_LEN=$((96 * 1024))
 GUEST_ORDER=(token oracle mock_host relay engine)
 STAGE_ORDER=(deploy slice system tier2)
-# The runbook's wallet settings for the public testnet.
-WALLET_POLL_TIMEOUT="12s"
-WALLET_POLL_MAX_BLOCKS=20
-WALLET_POLL_MAX_RETRIES=50
+# The runbook's wallet settings for the public testnet. The wallet's poller is time-based: it makes
+# (max blocks - 1) rounds of (max retries + 1) lookups and one sleep of the timeout, so these give
+# 120 x (11 lookups + 30 s), a little over an hour for one transaction. On 2026-12-14 and 2026-12-15
+# program segments waited 6 min 50 s and about 28 min for inclusion on the public testnet.
+WALLET_POLL_TIMEOUT="30s"
+WALLET_POLL_MAX_BLOCKS=121
+WALLET_POLL_MAX_RETRIES=10
 # The tier2 example's own timing rules (v04/sdk/examples/tier2/timing.rs: WINDOW_SPACINGS, TWAP_MIN_OBS,
 # WAIT_SPACINGS and Timing::check); keep in step with it.
 TIER2_WINDOW_SPACINGS=8
@@ -191,6 +212,7 @@ check_state_root() {
 }
 
 setup_new() {
+  derive_depth "$DEFAULT_CONFIRM_DEPTH"
   URL="${URL_ARG:-${TESTNET_URL:-$DEFAULT_URL}}"
   BLOCK1="${TESTNET_BLOCK1:-$DEFAULT_BLOCK1}"
   [[ -n "$URL_ARG" || -z "${TESTNET_URL:-}" ]] || echo "testnet: WARNING: node URL from TESTNET_URL: $URL" >&2
@@ -379,6 +401,20 @@ preflight() {
   check_payer
 }
 
+# CONFIRM_DEPTH from the environment; unset, the value given (the run's, or the default). Either
+# is checked: a run.env edited by hand is refused here, before the stage is built.
+derive_depth() {
+  local fallback="$1" from="run.env"
+  if [[ -n "${CONFIRM_DEPTH+set}" ]]; then
+    from="CONFIRM_DEPTH"
+    echo "testnet: confirmation depth from CONFIRM_DEPTH: $CONFIRM_DEPTH" >&2
+  else
+    CONFIRM_DEPTH="$fallback"
+  fi
+  [[ "$CONFIRM_DEPTH" =~ $WHOLE_NUMBER ]] && (( CONFIRM_DEPTH <= CONFIRM_DEPTH_MAX )) \
+    || die 2 "CONFIRM_DEPTH must be a whole number from 0 to $CONFIRM_DEPTH_MAX (got '$CONFIRM_DEPTH' from $from)"
+}
+
 # SLACK_MS and the tier2 timing, from the probe (R15-4, R4-1); an environment value wins per variable.
 derive_timing() {
   local k pair name base value measured
@@ -483,6 +519,7 @@ init_run() {
   printf 'stage\tpoint\tnative_balance\tutc\n' > "$RUN/balances.tsv"
   printf '%s=%s\n' URL "$URL" BLOCK1 "$BLOCK1" RUN_TAG "tn$ts" PAYER "$PAYER" \
     SLACK_MS "$SLACK_MS" CLOCK_GRANULARITY_MS "$CLOCK_GRANULARITY_MS" INCLUSION_TIMEOUT_S "$INCLUSION_TIMEOUT_S" \
+    CONFIRM_DEPTH "$CONFIRM_DEPTH" \
     TIER2_MAX_AGE_MS "$TIER2_MAX_AGE_MS" TIER2_SPACING_MS "$TIER2_SPACING_MS" TIER2_GRACE_MS "$TIER2_GRACE_MS" \
     TIER2_GRACE_MIN_GAP_MS "$TIER2_GRACE_MIN_GAP_MS" TIER2_TWAP_WINDOW_MS "$TIER2_TWAP_WINDOW_MS" \
     TIER2_STALE_BID_MAX_AGE_MS "$TIER2_STALE_BID_MAX_AGE_MS" TIER2_WAIT_LIMIT_S "$TIER2_WAIT_LIMIT_S" \
@@ -506,6 +543,11 @@ open_resume() {
   [[ -z "${TESTNET_BLOCK1:-}" || "$TESTNET_BLOCK1" == "$BLOCK1" ]] || die 10 "TESTNET_BLOCK1 differs from the run's block 1 $BLOCK1; another chain"
   [[ "$(env_get PAYER)" == "$PAYER" ]] || die 2 "PAYER differs from the run's payer $(env_get PAYER)"
   SLACK_MS="$(env_get SLACK_MS)"
+  # The depth is this side's patience, not a chain setting: the environment may change it on a
+  # resume, and a run directory from before the setting gets the default. Either is recorded.
+  local recorded; recorded="$(env_get CONFIRM_DEPTH)"
+  derive_depth "${recorded:-$DEFAULT_CONFIRM_DEPTH}"
+  [[ "$CONFIRM_DEPTH" == "$recorded" ]] || printf 'CONFIRM_DEPTH=%s\n' "$CONFIRM_DEPTH" >> "$RUN/run.env"
 }
 
 # PENDING: the stages still to run. RETRY: those to re-run under a new tag (resume with --stages only).
@@ -598,7 +640,7 @@ deploy_all() {
 build_stage_env() {
   local s="$1" key
   STAGE_ENV=("SEQUENCER_URL=$URL" "PAYER=$PAYER" "RUN_TAG=$(stage_tag "$s")" "SESSION_SECRET_FILE=$RUN/session.secret"
-    "INCLUSION_TIMEOUT_S=$(env_get INCLUSION_TIMEOUT_S)" "SLACK_MS=$(env_get SLACK_MS)"
+    "INCLUSION_TIMEOUT_S=$(env_get INCLUSION_TIMEOUT_S)" "CONFIRM_DEPTH=$(env_get CONFIRM_DEPTH)" "TIMED_RESENDS=$TIMED_RESENDS" "SLACK_MS=$(env_get SLACK_MS)"
     "CLOCK_GRANULARITY_MS=$(env_get CLOCK_GRANULARITY_MS)" "RISC0_DEV_MODE=1" "LEE_WALLET_HOME_DIR=$LEE_WALLET_HOME_DIR")
   mapfile -t -O "${#STAGE_ENV[@]}" STAGE_ENV < "$RUN/programs.env"
   [[ "$s" == tier2 ]] || return 0
@@ -769,6 +811,7 @@ main() {
   preflight
   if [[ "$MODE" != resume ]]; then
     derive_timing
+    note "CONFIRM_DEPTH=$CONFIRM_DEPTH"
     note "SLACK_MS=$SLACK_MS TIER2_SPACING_MS=$TIER2_SPACING_MS TIER2_MAX_AGE_MS=$TIER2_MAX_AGE_MS TIER2_WAIT_LIMIT_S=$TIER2_WAIT_LIMIT_S"
   fi
   if [[ "$MODE" == preflight ]]; then note "preflight ok (read-only; nothing was sent)"; exit 0; fi

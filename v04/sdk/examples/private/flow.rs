@@ -25,7 +25,7 @@ use sdk::{
     },
     send_signed,
     session::{
-        Live, Res, inclusion_timeout,
+        Live, Res, confirm_depth, inclusion_timeout,
         private::{POLL, PrivateSent, Prover, error_code, fee_inbox},
     },
 };
@@ -392,6 +392,7 @@ impl<'a> Driver<'a> {
             return Err("the bid is signed by another account than F".into());
         }
         let timeout = inclusion_timeout()?;
+        let depth = confirm_depth()?;
         let key = self.state.one_time.key().clone();
         let before = self.held().await?;
         let (client, wallet) = (&self.live.client, self.live.wallet());
@@ -403,7 +404,7 @@ impl<'a> Driver<'a> {
             }
             Err(err) => return Err(format!("the bid: {err}").into()),
         };
-        let landed = confirm(client, sent.hash, POLL, timeout).await;
+        let landed = confirm(client, sent.hash, POLL, timeout, depth).await;
         let block = match landed {
             Ok(block) => block,
             Err(SdkError::Reverted(reason)) => {

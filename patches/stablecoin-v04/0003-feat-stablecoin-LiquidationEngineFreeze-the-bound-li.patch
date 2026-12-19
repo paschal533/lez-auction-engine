@@ -1,0 +1,233 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: paschal533 <okwuosahpaschal@gmail.com>
+Date: Sun, 20 Dec 2026 00:27:37 +0100
+Subject: [PATCH 3/4] feat(stablecoin): LiquidationEngineFreeze, the bound
+ liquidation engine freezes new debt
+
+Idempotent. Only the freeze authority unfreezes.
+---
+ artifacts/stablecoin-idl.json                 |  5 ++
+ .../tests/stablecoin/harness.rs               | 19 +++++
+ .../tests/stablecoin/liquidation.rs           | 16 +++++
+ programs/stablecoin/core/src/lib.rs           |  4 ++
+ programs/stablecoin/src/lib.rs                |  1 +
+ programs/stablecoin/src/liquidate.rs          | 22 ++++++
+ programs/stablecoin/src/liquidate/tests.rs    | 71 ++++++++++++++++++-
+ 7 files changed, 137 insertions(+), 1 deletion(-)
+
+diff --git a/artifacts/stablecoin-idl.json b/artifacts/stablecoin-idl.json
+index c6e7665..2a60b55 100644
+--- a/artifacts/stablecoin-idl.json
++++ b/artifacts/stablecoin-idl.json
+@@ -313,6 +313,11 @@
+           "type": "u128"
+         }
+       ]
++    },
++    {
++      "name": "LiquidationEngineFreeze",
++      "tag": 23,
++      "docs": "Freeze new debt. Idempotent. Only the freeze authority unfreezes."
+     }
+   ],
+   "state_types": [
+diff --git a/programs/integration_tests/tests/stablecoin/harness.rs b/programs/integration_tests/tests/stablecoin/harness.rs
+index e4791a0..5d96b5c 100644
+--- a/programs/integration_tests/tests/stablecoin/harness.rs
++++ b/programs/integration_tests/tests/stablecoin/harness.rs
+@@ -886,3 +886,22 @@ pub fn liquidator_inbox(world: &World) -> Vec<u8> {
+         .actor_state(SOURCE)
+         .to_vec()
+ }
++
++/// The stand-in sends `message` to the stablecoin's engine actor.
++pub fn liquidator_to_engine(
++    world: &mut World,
++    message: &Message,
++) -> Result<Vec<TransactionEvent>, LeeError> {
++    let engine = stablecoin(world, engine_id(world));
++    send(
++        world,
++        source_actor(),
++        &[engine],
++        &[&source_key()],
++        &SourceMessage::Forward {
++            to: engine,
++            message: borsh::to_vec(message).expect("the message encodes"),
++            seeds: vec![],
++        },
++    )
++}
+diff --git a/programs/integration_tests/tests/stablecoin/liquidation.rs b/programs/integration_tests/tests/stablecoin/liquidation.rs
+index da3796b..1c616e7 100755
+--- a/programs/integration_tests/tests/stablecoin/liquidation.rs
++++ b/programs/integration_tests/tests/stablecoin/liquidation.rs
+@@ -179,3 +179,19 @@ fn a_frozen_protocol_still_liquidates() {
+         .expect("the position is seized while frozen");
+     assert_eq!(holding_balance(&scene.world, scene.custody), COLLATERAL);
+ }
++
++#[test]
++fn the_bound_liquidation_engine_freezes_new_debt_and_cannot_be_impersonated() {
++    let mut scene = scene();
++    assert!(
++        liquidator_to_engine(&mut scene.world, &Message::LiquidationEngineFreeze).is_err(),
++        "nothing is bound yet"
++    );
++    assert!(!engine(&scene.world).parameters.is_frozen);
++    bind_liquidator(&mut scene.world).expect("the admin binds the stand-in");
++    liquidator_to_engine(&mut scene.world, &Message::LiquidationEngineFreeze)
++        .expect("the bound liquidation engine freezes");
++    assert!(engine(&scene.world).parameters.is_frozen);
++    unfreeze(&mut scene.world);
++    assert!(!engine(&scene.world).parameters.is_frozen);
++}
+diff --git a/programs/stablecoin/core/src/lib.rs b/programs/stablecoin/core/src/lib.rs
+index 6af1f50..de70890 100644
+--- a/programs/stablecoin/core/src/lib.rs
++++ b/programs/stablecoin/core/src/lib.rs
+@@ -214,6 +214,10 @@ pub enum Message {
+         max_debt: u128,
+         min_remainder: u128,
+     },
++
++    // At the engine, from the bound liquidation engine, never a root message.
++    /// Freeze new debt. Idempotent. Only the freeze authority unfreezes.
++    LiquidationEngineFreeze,
+ }
+ 
+ /// Everything `Initialize` sets up: the fields of `Message::Initialize`.
+diff --git a/programs/stablecoin/src/lib.rs b/programs/stablecoin/src/lib.rs
+index c56e04a..4c9b768 100644
+--- a/programs/stablecoin/src/lib.rs
++++ b/programs/stablecoin/src/lib.rs
+@@ -294,6 +294,7 @@ fn handle_public(input: &ReceiveInput) -> Response {
+             max_debt,
+             min_remainder,
+         ),
++        Message::LiquidationEngineFreeze => liquidate::freeze(input),
+     }
+ }
+ 
+diff --git a/programs/stablecoin/src/liquidate.rs b/programs/stablecoin/src/liquidate.rs
+index c833703..17abe0e 100755
+--- a/programs/stablecoin/src/liquidate.rs
++++ b/programs/stablecoin/src/liquidate.rs
+@@ -19,6 +19,7 @@ use stablecoin_core::{
+     collateralization::collateralization_values,
+     compute_position_vault_pda, compute_position_vault_pda_seed,
+     debt_limits::meets_debt_floor,
++    event::{FrozenChanged, StablecoinEvent as _},
+     liquidation::{
+         nominal_debt_rounded_up, seize_parts, seized_report, SeizeOrder, SeizeParts, SeizeRequest,
+     },
+@@ -233,5 +234,26 @@ pub(crate) fn seized(input: &ReceiveInput, order: SeizeOrder) -> Response {
+     })
+ }
+ 
++/// At the engine, from the bound liquidation engine: freeze new debt. A liquidation engine
++/// that finds the system insolvent stops it from growing; it cannot unfreeze.
++///
++/// # Panics
++/// - `"this actor is not the engine"` when the receiver holds no engine state.
++/// - `"no liquidation engine is bound"` before the admin binds one.
++/// - `"only the bound liquidation engine may freeze"` for any other sender, a root
++///   message included.
++pub(crate) fn freeze(input: &ReceiveInput) -> Response {
++    let mut engine = engine_state(input);
++    let bound = engine
++        .liquidation_engine
++        .expect("no liquidation engine is bound");
++    assert!(
++        input.from == Some(bound.actor()),
++        "only the bound liquidation engine may freeze"
++    );
++    engine.parameters.is_frozen = true;
++    save_engine(engine).event(FrozenChanged { is_frozen: true }.to_program_event())
++}
++
+ #[cfg(test)]
+ mod tests;
+diff --git a/programs/stablecoin/src/liquidate/tests.rs b/programs/stablecoin/src/liquidate/tests.rs
+index 111a50b..9887d11 100644
+--- a/programs/stablecoin/src/liquidate/tests.rs
++++ b/programs/stablecoin/src/liquidate/tests.rs
+@@ -1,4 +1,8 @@
+-use stablecoin_core::{liquidation::SEIZED_REPORT_INDEX, LiquidationEngine};
++use stablecoin_core::{
++    event::{FrozenChanged, StablecoinEvent as _},
++    liquidation::SEIZED_REPORT_INDEX,
++    LiquidationEngine,
++};
+ 
+ use super::*;
+ use crate::test_utils::*;
+@@ -443,3 +447,68 @@ fn the_surplus_mint_goes_before_the_order() {
+     assert_eq!(response.sync_messages[0].to, token(definition_id()));
+     assert_eq!(response.sync_messages[1].to, stablecoin(OWNER));
+ }
++
++// --- the freeze ---
++
++fn freeze_from(from: Option<Actor>, engine: Engine) -> Response {
++    run(
++        self::engine(),
++        from,
++        false,
++        Some(&StablecoinState::Engine(engine)),
++        &Message::LiquidationEngineFreeze,
++    )
++}
++
++#[test]
++fn the_bound_liquidation_engine_freezes_and_nothing_else_changes() {
++    let response = freeze_from(Some(liquidator()), bound_engine());
++    let mut expected = bound_engine();
++    expected.parameters.is_frozen = true;
++    assert_eq!(saved_engine(&response), expected);
++    assert_eq!(
++        response.events,
++        vec![FrozenChanged { is_frozen: true }.to_program_event()]
++    );
++    assert!(response.sync_messages.is_empty());
++}
++
++#[test]
++fn a_second_freeze_leaves_it_frozen() {
++    let mut frozen = bound_engine();
++    frozen.parameters.is_frozen = true;
++    let response = freeze_from(Some(liquidator()), frozen.clone());
++    assert_eq!(saved_engine(&response), frozen);
++}
++
++#[test]
++#[should_panic(expected = "only the bound liquidation engine may freeze")]
++fn a_freeze_from_another_actor_panics() {
++    let _ = freeze_from(Some(outsider(RECIPIENT)), bound_engine());
++}
++
++#[test]
++#[should_panic(expected = "only the bound liquidation engine may freeze")]
++fn a_root_freeze_panics() {
++    let _ = freeze_from(None, bound_engine());
++}
++
++#[test]
++#[should_panic(expected = "no liquidation engine is bound")]
++fn a_freeze_before_a_binding_panics() {
++    let mut engine = bound_engine();
++    engine.liquidation_engine = None;
++    let _ = freeze_from(Some(liquidator()), engine);
++}
++
++#[test]
++#[should_panic(expected = "this actor is not the engine")]
++fn a_freeze_at_a_position_panics() {
++    let _ = run(
++        stablecoin(OWNER),
++        Some(liquidator()),
++        false,
++        Some(&position(140, 100)),
++        &Message::LiquidationEngineFreeze,
++    );
++}

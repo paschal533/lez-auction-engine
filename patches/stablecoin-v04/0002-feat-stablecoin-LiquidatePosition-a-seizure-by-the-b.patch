@@ -1,0 +1,1596 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: paschal533 <okwuosahpaschal@gmail.com>
+Date: Sun, 20 Dec 2026 00:27:20 +0100
+Subject: [PATCH 2/4] feat(stablecoin): LiquidatePosition, a seizure by the
+ bound liquidation engine
+
+The liquidation engine sends LiquidatePosition to a position. The position
+asks the engine, which checks the caller against the binding, reads the
+clock, accrues, refuses a position that is still collateralized at the
+projected redemption price, and orders the part to give up; the position
+transfers the collateral to the custody holding and reports.
+---
+ artifacts/stablecoin-idl.json                 |  89 ++++
+ .../integration_tests/tests/stablecoin.rs     |   2 +
+ .../tests/stablecoin/harness.rs               |  68 +++
+ .../tests/stablecoin/liquidation.rs           | 181 +++++++
+ .../tests/stablecoin_cycles.rs                |  58 +++
+ programs/stablecoin/core/src/engine.rs        |   9 +-
+ programs/stablecoin/core/src/lib.rs           |  20 +-
+ programs/stablecoin/core/src/liquidation.rs   | 225 +++++++++
+ programs/stablecoin/src/admin.rs              |  13 +
+ programs/stablecoin/src/clock.rs              |   7 +-
+ programs/stablecoin/src/lib.rs                |  16 +
+ programs/stablecoin/src/liquidate.rs          | 237 ++++++++++
+ programs/stablecoin/src/liquidate/tests.rs    | 445 ++++++++++++++++++
+ 13 files changed, 1363 insertions(+), 7 deletions(-)
+ create mode 100755 programs/integration_tests/tests/stablecoin/liquidation.rs
+ create mode 100755 programs/stablecoin/core/src/liquidation.rs
+ create mode 100755 programs/stablecoin/src/liquidate.rs
+ create mode 100644 programs/stablecoin/src/liquidate/tests.rs
+
+diff --git a/artifacts/stablecoin-idl.json b/artifacts/stablecoin-idl.json
+index b9a16a6..c6e7665 100644
+--- a/artifacts/stablecoin-idl.json
++++ b/artifacts/stablecoin-idl.json
+@@ -286,6 +286,33 @@
+           "type": "account_id"
+         }
+       ]
++    },
++    {
++      "name": "LiquidatePosition",
++      "tag": 22,
++      "docs": "Seize an undercollateralized position, or `max_debt` of its normalized debt with the\nproportional collateral, into `custody`; the report goes to the reply-to actor.",
++      "fields": [
++        {
++          "name": "custody",
++          "type": "account_id"
++        },
++        {
++          "name": "reply_to_account_id",
++          "type": "account_id"
++        },
++        {
++          "name": "reply_to_program_id",
++          "type": "account_id"
++        },
++        {
++          "name": "max_debt",
++          "type": "u128"
++        },
++        {
++          "name": "min_remainder",
++          "type": "u128"
++        }
++      ]
+     }
+   ],
+   "state_types": [
+@@ -648,6 +675,21 @@
+               "type": "bool"
+             }
+           ]
++        },
++        {
++          "name": "Liquidate",
++          "fields": [
++            {
++              "name": "position",
++              "type": "account_id"
++            },
++            {
++              "name": "request",
++              "type": {
++                "defined": "SeizeRequest"
++              }
++            }
++          ]
+         }
+       ]
+     },
+@@ -842,6 +884,53 @@
+         }
+       ]
+     },
++    {
++      "name": "SeizeRequest",
++      "kind": "struct",
++      "fields": [
++        {
++          "name": "caller_account_id",
++          "type": "account_id",
++          "docs": "The sender of `LiquidatePosition`, checked by the engine against the bound actor."
++        },
++        {
++          "name": "caller_program_id",
++          "type": "account_id"
++        },
++        {
++          "name": "custody",
++          "type": "account_id",
++          "docs": "The collateral holding the seized collateral is transferred to."
++        },
++        {
++          "name": "reply_to_account_id",
++          "type": "account_id",
++          "docs": "The actor that receives the report."
++        },
++        {
++          "name": "reply_to_program_id",
++          "type": "account_id"
++        },
++        {
++          "name": "max_debt",
++          "type": "u128",
++          "docs": "The most normalized debt to seize; non-zero. `u128::MAX` seizes the whole position."
++        },
++        {
++          "name": "min_remainder",
++          "type": "u128",
++          "docs": "The smallest normalized debt the position may keep; a smaller remainder is seized too."
++        },
++        {
++          "name": "collateral_amount",
++          "type": "u128"
++        },
++        {
++          "name": "normalized_debt_amount",
++          "type": "u128"
++        }
++      ]
++    },
+     {
+       "name": "StabilityFeeAccrued",
+       "kind": "struct",
+diff --git a/programs/integration_tests/tests/stablecoin.rs b/programs/integration_tests/tests/stablecoin.rs
+index d94bbd2..e2588d0 100644
+--- a/programs/integration_tests/tests/stablecoin.rs
++++ b/programs/integration_tests/tests/stablecoin.rs
+@@ -6,6 +6,8 @@
+ 
+ #[path = "stablecoin/harness.rs"]
+ mod harness;
++#[path = "stablecoin/liquidation.rs"]
++mod liquidation;
+ #[path = "stablecoin/module.rs"]
+ mod module;
+ 
+diff --git a/programs/integration_tests/tests/stablecoin/harness.rs b/programs/integration_tests/tests/stablecoin/harness.rs
+index 037783b..e4791a0 100644
+--- a/programs/integration_tests/tests/stablecoin/harness.rs
++++ b/programs/integration_tests/tests/stablecoin/harness.rs
+@@ -818,3 +818,71 @@ pub fn events_of<E: StablecoinEvent + BorshDeserialize>(events: &[TransactionEve
+         .map(|record| borsh::from_slice(&record.event.data).expect("the event decodes"))
+         .collect()
+ }
++
++// ── Liquidation ──────────────────────────────────────────────────────────────────
++
++/// The account of the price source's actor, which stands in for the liquidation engine: it
++/// forwards a message and stores the last message it is sent.
++pub fn liquidator_account() -> AccountId {
++    source_actor().account_id
++}
++
++/// The admin binds the stand-in as the liquidation engine.
++pub fn bind_liquidator(world: &mut World) -> Result<Vec<TransactionEvent>, LeeError> {
++    admin(
++        world,
++        &Message::SetLiquidationEngine {
++            liquidation_engine_account_id: liquidator_account(),
++            liquidation_engine_program_id: SOURCE,
++        },
++    )
++}
++
++/// The stand-in asks `owner`'s position to be liquidated into `custody`, the report coming back
++/// to the stand-in itself.
++pub fn liquidate(
++    world: &mut World,
++    owner: AccountId,
++    custody: AccountId,
++    max_debt: u128,
++    min_remainder: u128,
++) -> Result<Vec<TransactionEvent>, LeeError> {
++    let position = stablecoin(world, owner);
++    let past_root = [
++        position,
++        stablecoin(world, engine_id(world)),
++        clock_actor(),
++        token(world, definition_id(world)),
++        token(world, surplus_id(world)),
++        token(world, vault_id(world, owner)),
++        token(world, custody),
++    ];
++    let message = Message::LiquidatePosition {
++        custody,
++        reply_to_account_id: liquidator_account(),
++        reply_to_program_id: SOURCE,
++        max_debt,
++        min_remainder,
++    };
++    send(
++        world,
++        source_actor(),
++        &past_root,
++        &[&source_key()],
++        &SourceMessage::Forward {
++            to: position,
++            message: borsh::to_vec(&message).expect("the message encodes"),
++            seeds: vec![],
++        },
++    )
++}
++
++/// The last message another actor sent the stand-in.
++pub fn liquidator_inbox(world: &World) -> Vec<u8> {
++    world
++        .state
++        .get_account_by_id(liquidator_account())
++        .data
++        .actor_state(SOURCE)
++        .to_vec()
++}
+diff --git a/programs/integration_tests/tests/stablecoin/liquidation.rs b/programs/integration_tests/tests/stablecoin/liquidation.rs
+new file mode 100755
+index 0000000..da3796b
+--- /dev/null
++++ b/programs/integration_tests/tests/stablecoin/liquidation.rs
+@@ -0,0 +1,181 @@
++//! Liquidation by a bound liquidation engine, as whole transactions: the price source's actor
++//! stands in for the liquidation engine (it forwards a message and stores what it is sent).
++
++use integration_tests::{account, key, tick};
++use lee_core::account::AccountId;
++use stablecoin_core::{
++    liquidation::{nominal_debt_rounded_up, seized_report, SeizeOrder},
++    Message, FIXED_POINT_ONE,
++};
++
++use crate::harness::*;
++
++const COLLATERAL: u128 = 300_000_000;
++const DEBT: u128 = 100_000_000;
++const SIX_DAYS: u64 = 6 * 24 * 60 * 60 * 1_000;
++
++struct Scene {
++    world: World,
++    owner: AccountId,
++    custody: AccountId,
++}
++
++/// A position of 300 collateral and 100 debt at a ratio of 1.5 (healthy), a custody holding for
++/// the collateral, and the stand-in admitted by LEZ.
++fn scene() -> Scene {
++    let mut world = world();
++    initialize(&mut world);
++    let user = user(&mut world, 30, 600_000_000);
++    open_position(&mut world, &user, COLLATERAL).expect("the position opens");
++    generate(&mut world, &user, DEBT).expect("the debt is generated");
++    let custody_key = key(40);
++    let collateral_definition = world.collateral_definition;
++    initialize_holding(&mut world, &custody_key, collateral_definition);
++    make_silent_oracle(&mut world);
++    Scene {
++        owner: user.id(),
++        custody: account(&custody_key),
++        world,
++    }
++}
++
++/// Raises the ratio to 4.0: the position then needs 400 collateral and holds 300.
++fn make_unhealthy(world: &mut World) {
++    admin(
++        world,
++        &Message::SetMinimumCollateralizationRatio {
++            new_ratio: FIXED_POINT_ONE * 4,
++        },
++    )
++    .expect("the admin raises the ratio");
++}
++
++fn order(scene: &Scene, collateral: u128, normalized_debt: u128, nominal: u128) -> SeizeOrder {
++    SeizeOrder {
++        custody: scene.custody,
++        reply_to_account_id: liquidator_account(),
++        reply_to_program_id: SOURCE,
++        collateral_amount: collateral,
++        normalized_debt_amount: normalized_debt,
++        nominal_debt_amount: nominal,
++    }
++}
++
++#[test]
++fn a_liquidation_is_refused_until_the_admin_binds_the_caller() {
++    let mut scene = scene();
++    make_unhealthy(&mut scene.world);
++    let before = position(&scene.world, scene.owner);
++    assert!(liquidate(&mut scene.world, scene.owner, scene.custody, 40_000_000, 1).is_err());
++    assert_eq!(position(&scene.world, scene.owner), before);
++    assert_eq!(holding_balance(&scene.world, scene.custody), 0);
++}
++
++#[test]
++fn a_liquidation_from_an_actor_other_than_the_bound_one_is_refused() {
++    let mut scene = scene();
++    make_unhealthy(&mut scene.world);
++    admin(
++        &mut scene.world,
++        &Message::SetLiquidationEngine {
++            liquidation_engine_account_id: scene.custody,
++            liquidation_engine_program_id: SOURCE,
++        },
++    )
++    .expect("the admin binds another account");
++    let before = position(&scene.world, scene.owner);
++    assert!(liquidate(&mut scene.world, scene.owner, scene.custody, 40_000_000, 1).is_err());
++    assert_eq!(position(&scene.world, scene.owner), before);
++}
++
++#[test]
++fn a_healthy_position_is_not_liquidated() {
++    let mut scene = scene();
++    bind_liquidator(&mut scene.world).expect("the admin binds the stand-in");
++    let before = position(&scene.world, scene.owner);
++    assert!(liquidate(&mut scene.world, scene.owner, scene.custody, 40_000_000, 1).is_err());
++    assert_eq!(position(&scene.world, scene.owner), before);
++    assert_eq!(engine(&scene.world).fee.total_normalized_debt, DEBT);
++}
++
++#[test]
++fn a_part_then_the_rest_of_an_unhealthy_position_is_seized_and_reported() {
++    let mut scene = scene();
++    bind_liquidator(&mut scene.world).expect("the admin binds the stand-in");
++    make_unhealthy(&mut scene.world);
++    let vault = vault_id(&scene.world, scene.owner);
++
++    liquidate(&mut scene.world, scene.owner, scene.custody, 40_000_000, 1)
++        .expect("the part is seized");
++    let after = position(&scene.world, scene.owner).expect("a position");
++    assert_eq!(after.collateral_amount, 180_000_000);
++    assert_eq!(after.normalized_debt_amount, 60_000_000);
++    assert_eq!(holding_balance(&scene.world, scene.custody), 120_000_000);
++    assert_eq!(holding_balance(&scene.world, vault), 180_000_000);
++    assert_eq!(engine(&scene.world).fee.total_normalized_debt, 60_000_000);
++    assert_eq!(
++        liquidator_inbox(&scene.world),
++        seized_report(
++            scene.owner,
++            scene.owner,
++            &order(&scene, 120_000_000, 40_000_000, 40_000_000)
++        )
++    );
++
++    liquidate(&mut scene.world, scene.owner, scene.custody, u128::MAX, 1)
++        .expect("the rest is seized");
++    let emptied = position(&scene.world, scene.owner).expect("a position");
++    assert_eq!(emptied.collateral_amount, 0);
++    assert_eq!(emptied.normalized_debt_amount, 0);
++    assert_eq!(holding_balance(&scene.world, scene.custody), COLLATERAL);
++    assert_eq!(holding_balance(&scene.world, vault), 0);
++    assert_eq!(engine(&scene.world).fee.total_normalized_debt, 0);
++    assert_eq!(
++        liquidator_inbox(&scene.world),
++        seized_report(
++            scene.owner,
++            scene.owner,
++            &order(&scene, 180_000_000, 60_000_000, 60_000_000)
++        )
++    );
++}
++
++#[test]
++fn after_time_passes_the_fees_accrue_first_and_the_report_carries_the_nominal_debt() {
++    let mut scene = scene();
++    bind_liquidator(&mut scene.world).expect("the admin binds the stand-in");
++    make_unhealthy(&mut scene.world);
++    let surplus_before = holding_balance(&scene.world, surplus_id(&scene.world));
++    tick(&mut scene.world.state, T0 + SIX_DAYS);
++
++    liquidate(&mut scene.world, scene.owner, scene.custody, 40_000_000, 1)
++        .expect("the part is seized");
++    let accumulator = engine(&scene.world).fee.accumulated_rate_at_last_accrual;
++    assert!(accumulator > FIXED_POINT_ONE, "six days of fees accrued");
++    assert!(
++        holding_balance(&scene.world, surplus_id(&scene.world)) > surplus_before,
++        "the accrued fees were minted to the surplus"
++    );
++    let nominal = nominal_debt_rounded_up(40_000_000, accumulator);
++    assert!(nominal > 40_000_000);
++    assert_eq!(
++        liquidator_inbox(&scene.world),
++        seized_report(
++            scene.owner,
++            scene.owner,
++            &order(&scene, 120_000_000, 40_000_000, nominal)
++        )
++    );
++    assert_eq!(engine(&scene.world).fee.total_normalized_debt, 60_000_000);
++}
++
++#[test]
++fn a_frozen_protocol_still_liquidates() {
++    let mut scene = scene();
++    bind_liquidator(&mut scene.world).expect("the admin binds the stand-in");
++    make_unhealthy(&mut scene.world);
++    freeze(&mut scene.world);
++    liquidate(&mut scene.world, scene.owner, scene.custody, u128::MAX, 1)
++        .expect("the position is seized while frozen");
++    assert_eq!(holding_balance(&scene.world, scene.custody), COLLATERAL);
++}
+diff --git a/programs/integration_tests/tests/stablecoin_cycles.rs b/programs/integration_tests/tests/stablecoin_cycles.rs
+index e3a4b52..75a0b12 100644
+--- a/programs/integration_tests/tests/stablecoin_cycles.rs
++++ b/programs/integration_tests/tests/stablecoin_cycles.rs
+@@ -163,3 +163,61 @@ fn stablecoin_transactions_fit_the_cycle_budget() {
+         );
+     }
+ }
++
++/// What a liquidation by the bound liquidation engine is charged: a part, then the rest, each
++/// six days after the last accrual so that the fee accrues and the surplus is minted first.
++#[test]
++#[ignore = "cycle measurement; run explicitly with --ignored --nocapture"]
++fn liquidations_fit_the_cycle_budget() {
++    use stablecoin_core::{Message, FIXED_POINT_ONE};
++
++    let mut world = world();
++    let mut rows = Vec::new();
++    let mut now = T0;
++    try_initialize(&mut world).expect("initialize");
++    let user = user(&mut world, 30, 600_000_000);
++    open_position(&mut world, &user, 300_000_000).expect("open");
++    generate(&mut world, &user, 100_000_000).expect("generate");
++    let custody = integration_tests::key(40);
++    let custody_id = integration_tests::account(&custody);
++    let collateral_definition = world.collateral_definition;
++    initialize_holding(&mut world, &custody, collateral_definition);
++    make_silent_oracle(&mut world);
++    bind_liquidator(&mut world).expect("the stand-in is bound");
++    admin(
++        &mut world,
++        &Message::SetMinimumCollateralizationRatio {
++            new_ratio: FIXED_POINT_ONE * 4,
++        },
++    )
++    .expect("the ratio is raised");
++    world.observer = Some(record_charge);
++
++    now += SIX_DAYS;
++    tick(&mut world.state, now);
++    measure(
++        "LiquidatePosition (part, 6 days, surplus mint)",
++        &mut rows,
++        || liquidate(&mut world, user.id(), custody_id, 40_000_000, 1),
++    );
++    assert_eq!(holding_balance(&world, custody_id), 120_000_000);
++
++    now += SIX_DAYS;
++    tick(&mut world.state, now);
++    measure(
++        "LiquidatePosition (whole, 6 days, surplus mint)",
++        &mut rows,
++        || liquidate(&mut world, user.id(), custody_id, u128::MAX, 1),
++    );
++    assert_eq!(holding_balance(&world, custody_id), 300_000_000);
++
++    println!();
++    for (name, cycles) in &rows {
++        assert!(
++            *cycles <= WALLET_DEFAULT_GAS_LIMIT,
++            "{name} is charged {cycles} cycles, above the wallet's default gas limit"
++        );
++        println!("| {name:<50} | {cycles:>10} |");
++    }
++    println!();
++}
+diff --git a/programs/stablecoin/core/src/engine.rs b/programs/stablecoin/core/src/engine.rs
+index 1e367ed..3de4e84 100644
+--- a/programs/stablecoin/core/src/engine.rs
++++ b/programs/stablecoin/core/src/engine.rs
+@@ -5,7 +5,9 @@ use borsh::{BorshDeserialize, BorshSerialize};
+ use lee_core::account::{AccountId, Actor};
+ use serde::{Deserialize, Serialize};
+ 
+-use crate::{ProtocolParameters, RedemptionPriceState, StabilityFeeAccumulator};
++use crate::{
++    liquidation::SeizeRequest, ProtocolParameters, RedemptionPriceState, StabilityFeeAccumulator,
++};
+ 
+ /// The engine's state, on one PDA.
+ #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, BorshSerialize, BorshDeserialize)]
+@@ -75,4 +77,9 @@ pub enum Pending {
+         now: u64,
+         hard: bool,
+     },
++    // Waiting for the clock: a liquidation. Last, so the variants above keep their tags.
++    Liquidate {
++        position: AccountId,
++        request: SeizeRequest,
++    },
+ }
+diff --git a/programs/stablecoin/core/src/lib.rs b/programs/stablecoin/core/src/lib.rs
+index d428b80..6af1f50 100644
+--- a/programs/stablecoin/core/src/lib.rs
++++ b/programs/stablecoin/core/src/lib.rs
+@@ -28,6 +28,7 @@ pub mod controller;
+ pub mod debt_limits;
+ mod engine;
+ pub mod event;
++pub mod liquidation;
+ #[expect(
+     clippy::arithmetic_side_effects,
+     reason = "pure fixed-point math predating the workspace lints; see its tests"
+@@ -202,6 +203,17 @@ pub enum Message {
+         liquidation_engine_account_id: AccountId,
+         liquidation_engine_program_id: AccountId,
+     },
++
++    // At the position's account, from the bound liquidation engine, never a root message.
++    /// Seize an undercollateralized position, or `max_debt` of its normalized debt with the
++    /// proportional collateral, into `custody`; the report goes to the reply-to actor.
++    LiquidatePosition {
++        custody: AccountId,
++        reply_to_account_id: AccountId,
++        reply_to_program_id: AccountId,
++        max_debt: u128,
++        min_remainder: u128,
++    },
+ }
+ 
+ /// Everything `Initialize` sets up: the fields of `Message::Initialize`.
+@@ -312,10 +324,6 @@ pub enum AdminAction {
+ /// sender is the stablecoin program itself, so each is trusted because only stablecoin code
+ /// can have produced it.
+ #[derive(Debug, Clone, PartialEq, Eq, BorshSerialize, BorshDeserialize)]
+-#[expect(
+-    clippy::large_enum_variant,
+-    reason = "decoded once per message; boxing `InitializeArgs` would not change the wire format but adds noise"
+-)]
+ pub enum Internal {
+     // Program account to engine.
+     InitializeEngine(InitializeArgs),
+@@ -372,6 +380,10 @@ pub enum Internal {
+         collateral_holding: AccountId,
+         amount: u128,
+     },
++    // Position to engine: the liquidation engine asked for a seizure.
++    SeizeRequest(liquidation::SeizeRequest),
++    // Engine to position: give up this part and report.
++    Seize(liquidation::SeizeOrder),
+ }
+ 
+ // ──────────────────────────────────────────────────────────────────────────────
+diff --git a/programs/stablecoin/core/src/liquidation.rs b/programs/stablecoin/core/src/liquidation.rs
+new file mode 100755
+index 0000000..d41eeda
+--- /dev/null
++++ b/programs/stablecoin/core/src/liquidation.rs
+@@ -0,0 +1,225 @@
++//! Liquidation by a bound liquidation engine: what one seizure takes from a position, and the
++//! report the liquidation engine receives.
++//!
++//! The stablecoin decides whether a position may be seized, by its own collateralization
++//! invariant ([`crate::collateralization`]) at the clock's time. This module is the arithmetic
++//! of the part taken once that is settled.
++
++use borsh::{BorshDeserialize, BorshSerialize};
++use lee_core::account::{AccountId, Actor};
++use serde::{Deserialize, Serialize};
++
++use crate::math::{mul_div, mul_div_ceil, FIXED_POINT_ONE};
++
++/// The variant index the liquidation engine decodes the report under (its `Seized` message).
++pub const SEIZED_REPORT_INDEX: u8 = 5;
++
++/// A liquidation as the position forwards it to the engine: who asked, where the collateral
++/// goes, whom to report to, how much to take, and the position's own numbers.
++#[derive(
++    Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, BorshSerialize, BorshDeserialize,
++)]
++pub struct SeizeRequest {
++    /// The sender of `LiquidatePosition`, checked by the engine against the bound actor.
++    pub caller_account_id: AccountId,
++    pub caller_program_id: AccountId,
++    /// The collateral holding the seized collateral is transferred to.
++    pub custody: AccountId,
++    /// The actor that receives the report.
++    pub reply_to_account_id: AccountId,
++    pub reply_to_program_id: AccountId,
++    /// The most normalized debt to seize; non-zero. `u128::MAX` seizes the whole position.
++    pub max_debt: u128,
++    /// The smallest normalized debt the position may keep; a smaller remainder is seized too.
++    pub min_remainder: u128,
++    pub collateral_amount: u128,
++    pub normalized_debt_amount: u128,
++}
++
++impl SeizeRequest {
++    #[must_use]
++    pub const fn caller(&self) -> Actor {
++        Actor::new(self.caller_account_id, self.caller_program_id)
++    }
++}
++
++/// What the engine tells the position to give up.
++#[derive(Debug, Clone, Copy, PartialEq, Eq, BorshSerialize, BorshDeserialize)]
++pub struct SeizeOrder {
++    pub custody: AccountId,
++    pub reply_to_account_id: AccountId,
++    pub reply_to_program_id: AccountId,
++    pub collateral_amount: u128,
++    pub normalized_debt_amount: u128,
++    /// `normalized_debt_amount` at the accumulator of the clock's time, rounded up.
++    pub nominal_debt_amount: u128,
++}
++
++/// The part of a position one seizure takes.
++#[derive(Debug, Clone, Copy, PartialEq, Eq)]
++pub struct SeizeParts {
++    pub collateral: u128,
++    pub normalized_debt: u128,
++}
++
++/// What a seizure of at most `max_debt` takes from a position of `collateral` and
++/// `normalized_debt`: all of it when `normalized_debt <= max_debt` or the remainder would be
++/// below `min_remainder`; otherwise `max_debt` of the debt with the proportional collateral,
++/// rounded down. The owner keeps the rounding, so what is left is never less collateralized
++/// than the whole was. A part whose collateral floors to zero would be debt with no collateral,
++/// so that too takes the whole position.
++#[must_use]
++pub fn seize_parts(
++    collateral: u128,
++    normalized_debt: u128,
++    max_debt: u128,
++    min_remainder: u128,
++) -> SeizeParts {
++    let all = SeizeParts {
++        collateral,
++        normalized_debt,
++    };
++    let Some(remainder) = normalized_debt.checked_sub(max_debt) else {
++        return all;
++    };
++    if remainder == 0 || remainder < min_remainder {
++        return all;
++    }
++    // `max_debt < normalized_debt` here, so the quotient is below `collateral`.
++    let part = mul_div(collateral, max_debt, normalized_debt);
++    if part == 0 {
++        return all;
++    }
++    SeizeParts {
++        collateral: part,
++        normalized_debt: max_debt,
++    }
++}
++
++/// The nominal debt `normalized_debt` stands for at `accumulator`, rounded up: the debt side
++/// is never understated to the liquidation engine.
++///
++/// # Panics
++/// When the nominal debt does not fit `u128`.
++#[must_use]
++pub fn nominal_debt_rounded_up(normalized_debt: u128, accumulator: u128) -> u128 {
++    mul_div_ceil(normalized_debt, accumulator, FIXED_POINT_ONE)
++}
++
++/// The report's bytes: [`SEIZED_REPORT_INDEX`], then the position's account, its owner, the
++/// collateral seized, the normalized debt seized and its nominal value, Borsh-encoded.
++///
++/// # Panics
++/// Never in practice: writing fixed-size values to a `Vec` does not fail.
++#[must_use]
++pub fn seized_report(position: AccountId, owner: AccountId, order: &SeizeOrder) -> Vec<u8> {
++    let mut report = vec![SEIZED_REPORT_INDEX];
++    borsh::to_writer(
++        &mut report,
++        &(
++            position,
++            owner,
++            order.collateral_amount,
++            order.normalized_debt_amount,
++            order.nominal_debt_amount,
++        ),
++    )
++    .expect("the report encodes");
++    report
++}
++
++#[cfg(test)]
++mod tests {
++    use super::*;
++
++    fn parts(collateral: u128, normalized_debt: u128) -> SeizeParts {
++        SeizeParts {
++            collateral,
++            normalized_debt,
++        }
++    }
++
++    #[test]
++    fn a_cap_at_or_above_the_debt_takes_everything() {
++        assert_eq!(seize_parts(300, 100, 100, 1), parts(300, 100));
++        assert_eq!(seize_parts(300, 100, u128::MAX, 1), parts(300, 100));
++    }
++
++    #[test]
++    fn a_cap_below_the_debt_takes_the_proportional_collateral_rounded_down() {
++        assert_eq!(seize_parts(300, 100, 40, 1), parts(120, 40));
++        // 301 * 40 / 100 = 120.4: the owner keeps the fraction.
++        assert_eq!(seize_parts(301, 100, 40, 1), parts(120, 40));
++    }
++
++    #[test]
++    fn a_remainder_below_the_minimum_takes_everything() {
++        assert_eq!(seize_parts(300, 100, 95, 6), parts(300, 100));
++        assert_eq!(seize_parts(300, 100, 94, 6), parts(282, 94));
++    }
++
++    #[test]
++    fn a_part_with_no_collateral_takes_everything() {
++        assert_eq!(seize_parts(1, 100, 40, 1), parts(1, 100));
++    }
++
++    #[test]
++    fn a_zero_minimum_still_leaves_a_real_remainder() {
++        assert_eq!(seize_parts(300, 100, 99, 0), parts(297, 99));
++    }
++
++    #[test]
++    fn what_is_left_is_never_less_collateralized_than_the_whole() {
++        for (collateral, debt, cap) in [(301_u128, 100_u128, 40_u128), (7, 3, 2), (1_000, 999, 1)] {
++            let taken = seize_parts(collateral, debt, cap, 1);
++            let left_collateral = collateral - taken.collateral;
++            let left_debt = debt - taken.normalized_debt;
++            // left_collateral / left_debt >= collateral / debt, cross-multiplied.
++            assert!(left_collateral * debt >= collateral * left_debt);
++        }
++    }
++
++    #[test]
++    fn the_nominal_debt_rounds_up() {
++        assert_eq!(nominal_debt_rounded_up(40, FIXED_POINT_ONE), 40);
++        // 3 * 1.5 = 4.5
++        assert_eq!(nominal_debt_rounded_up(3, FIXED_POINT_ONE * 3 / 2), 5);
++        assert_eq!(nominal_debt_rounded_up(0, FIXED_POINT_ONE * 3 / 2), 0);
++    }
++
++    #[test]
++    fn the_report_does_not_decode_as_an_internal_message() {
++        let position = AccountId::new([1; 32]);
++        let order = SeizeOrder {
++            custody: AccountId::new([2; 32]),
++            reply_to_account_id: AccountId::new([3; 32]),
++            reply_to_program_id: AccountId::new([4; 32]),
++            collateral_amount: 120,
++            normalized_debt_amount: 40,
++            nominal_debt_amount: 41,
++        };
++        let report = seized_report(position, position, &order);
++        assert!(borsh::from_slice::<crate::Internal>(&report).is_err());
++    }
++
++    #[test]
++    fn the_report_is_the_index_then_the_five_fields() {
++        let position = AccountId::new([1; 32]);
++        let order = SeizeOrder {
++            custody: AccountId::new([2; 32]),
++            reply_to_account_id: AccountId::new([3; 32]),
++            reply_to_program_id: AccountId::new([4; 32]),
++            collateral_amount: 120,
++            normalized_debt_amount: 40,
++            nominal_debt_amount: 41,
++        };
++        let report = seized_report(position, position, &order);
++        assert_eq!(report.len(), 1 + 32 + 32 + 16 * 3);
++        assert_eq!(report[0], SEIZED_REPORT_INDEX);
++        assert_eq!(&report[1..33], &[1; 32]);
++        assert_eq!(&report[33..65], &[1; 32]);
++        assert_eq!(&report[65..81], &120_u128.to_le_bytes());
++        assert_eq!(&report[81..97], &40_u128.to_le_bytes());
++        assert_eq!(&report[97..113], &41_u128.to_le_bytes());
++    }
++}
+diff --git a/programs/stablecoin/src/admin.rs b/programs/stablecoin/src/admin.rs
+index d56422a..883b71c 100644
+--- a/programs/stablecoin/src/admin.rs
++++ b/programs/stablecoin/src/admin.rs
+@@ -124,6 +124,7 @@ pub(crate) fn apply(input: &ReceiveInput, from: Actor, action: AdminAction) -> R
+         } => bind_liquidation_engine(
+             engine,
+             signer,
++            crate::program_id(input),
+             LiquidationEngine {
+                 account_id: liquidation_engine_account_id,
+                 program_id: liquidation_engine_program_id,
+@@ -137,9 +138,15 @@ pub(crate) fn apply(input: &ReceiveInput, from: Actor, action: AdminAction) -> R
+ fn bind_liquidation_engine(
+     mut engine: Engine,
+     signer: AccountId,
++    own_program_id: AccountId,
+     liquidation_engine: LiquidationEngine,
+ ) -> Response {
+     assert_admin(&engine, signer);
++    // A stablecoin actor's messages are read as internal ones, so it could never liquidate.
++    assert_ne!(
++        liquidation_engine.program_id, own_program_id,
++        "Liquidation engine must be another program's actor"
++    );
+     assert_ne!(
+         liquidation_engine.program_id,
+         AccountId::new([0; 32]),
+@@ -794,6 +801,12 @@ mod tests {
+         let _ = apply_from(OWNER, bind(RECIPIENT, OTHER_PROGRAM));
+     }
+ 
++    #[test]
++    #[should_panic(expected = "Liquidation engine must be another program's actor")]
++    fn a_binding_to_a_stablecoin_actor_panics() {
++        let _ = apply_from(ADMIN, bind(RECIPIENT, STABLECOIN));
++    }
++
+     #[test]
+     #[should_panic(expected = "Liquidation engine program must not be the default owner")]
+     fn a_binding_to_the_zero_program_panics() {
+diff --git a/programs/stablecoin/src/clock.rs b/programs/stablecoin/src/clock.rs
+index bc0431a..c0b7a38 100644
+--- a/programs/stablecoin/src/clock.rs
++++ b/programs/stablecoin/src/clock.rs
+@@ -7,8 +7,8 @@ use lee_core::program::{ReceiveInput, Response};
+ use stablecoin_core::{Engine, Pending};
+ 
+ use crate::{
+-    accrue_stability_fee, admin, engine_state, generate_debt, initialize, refresh_globals,
+-    repay_debt, save_engine, update_redemption_rate, withdraw_collateral,
++    accrue_stability_fee, admin, engine_state, generate_debt, initialize, liquidate,
++    refresh_globals, repay_debt, save_engine, update_redemption_rate, withdraw_collateral,
+ };
+ 
+ /// Each read returns the previous block's timestamp in milliseconds, unrounded.
+@@ -95,6 +95,9 @@ pub(crate) fn on_reply(input: &ReceiveInput) -> Response {
+             normalized_debt_amount,
+             now,
+         ),
++        Pending::Liquidate { position, request } => {
++            liquidate::finish(input, engine, position, request, now)
++        }
+         Pending::Withdraw {
+             position,
+             amount,
+diff --git a/programs/stablecoin/src/lib.rs b/programs/stablecoin/src/lib.rs
+index 7aade27..c56e04a 100644
+--- a/programs/stablecoin/src/lib.rs
++++ b/programs/stablecoin/src/lib.rs
+@@ -31,6 +31,7 @@ mod close_position;
+ mod deposit_collateral;
+ mod generate_debt;
+ mod initialize;
++mod liquidate;
+ mod open_position;
+ mod oracle;
+ mod refresh_globals;
+@@ -121,6 +122,8 @@ fn handle_internal(input: &ReceiveInput) -> Response {
+             amount_to_burn,
+         } => repay_debt::repaid(input, normalized_debt_delta, amount_to_burn),
+         Internal::AssertOracleReplied => oracle::assert_replied(input),
++        Internal::SeizeRequest(request) => liquidate::request(input, sender(input), request),
++        Internal::Seize(order) => liquidate::seized(input, order),
+         Internal::WithdrawApproved { amount, to } => {
+             withdraw_collateral::approved(input, amount, to)
+         }
+@@ -278,6 +281,19 @@ fn handle_public(input: &ReceiveInput) -> Response {
+                 liquidation_engine_program_id,
+             },
+         ),
++        Message::LiquidatePosition {
++            custody,
++            reply_to_account_id,
++            reply_to_program_id,
++            max_debt,
++            min_remainder,
++        } => liquidate::liquidate_position(
++            input,
++            custody,
++            Actor::new(reply_to_account_id, reply_to_program_id),
++            max_debt,
++            min_remainder,
++        ),
+     }
+ }
+ 
+diff --git a/programs/stablecoin/src/liquidate.rs b/programs/stablecoin/src/liquidate.rs
+new file mode 100755
+index 0000000..c833703
+--- /dev/null
++++ b/programs/stablecoin/src/liquidate.rs
+@@ -0,0 +1,237 @@
++//! `LiquidatePosition`: the bound liquidation engine seizes an undercollateralized position,
++//! or part of it.
++//!
++//! The liquidation engine sends the message to the position's actor, which adds its own
++//! collateral and debt and asks the engine. The engine checks that the sender is the actor the
++//! admin bound, reads the clock, accrues to that time, and refuses a position that still
++//! satisfies the collateralization invariant at the projected redemption price. Otherwise it
++//! works out the part to take, lowers the total debt and tells the position, which lowers its
++//! own numbers, transfers the collateral from its vault to `custody` and reports to `reply_to`.
++//!
++//! The debt taken is not repaid here: the liquidation engine answers for it. A liquidation is
++//! allowed while the protocol is frozen; the freeze stops new debt, not the removal of bad debt.
++
++use lee_core::{
++    account::{AccountId, Actor},
++    program::{ReceiveInput, Response, SyncMessage},
++};
++use stablecoin_core::{
++    collateralization::collateralization_values,
++    compute_position_vault_pda, compute_position_vault_pda_seed,
++    debt_limits::meets_debt_floor,
++    liquidation::{
++        nominal_debt_rounded_up, seize_parts, seized_report, SeizeOrder, SeizeParts, SeizeRequest,
++    },
++    math::compute_current_redemption_price_wide,
++    Engine, Internal, Pending,
++};
++
++use crate::{
++    accrue_stability_fee::accrue, checks, clock, engine_actor, engine_state, position_state,
++    program_id, save_engine, save_position, stablecoin_actor,
++};
++
++/// At the position's actor, from the liquidation engine: add the position's numbers and ask the
++/// engine. The position is not changed in this run, and the sender is not judged here: the
++/// engine holds the binding.
++///
++/// # Panics
++/// - `"a liquidation is sent by the liquidation engine"` for a root message.
++/// - `"this account has no position"` when the receiver holds no position.
++/// - `"the report cannot go to a stablecoin actor"` when `reply_to` is one.
++pub(crate) fn liquidate_position(
++    input: &ReceiveInput,
++    custody: AccountId,
++    reply_to: Actor,
++    max_debt: u128,
++    min_remainder: u128,
++) -> Response {
++    let caller = input
++        .from
++        .expect("a liquidation is sent by the liquidation engine");
++    let position = position_state(input);
++    // A stablecoin actor would read the report as an internal message.
++    assert!(
++        reply_to.program_account_id != program_id(input),
++        "the report cannot go to a stablecoin actor"
++    );
++    Response::keep_state().send_sync(
++        engine_actor(input),
++        &Internal::SeizeRequest(SeizeRequest {
++            caller_account_id: caller.account_id,
++            caller_program_id: caller.program_account_id,
++            custody,
++            reply_to_account_id: reply_to.account_id,
++            reply_to_program_id: reply_to.program_account_id,
++            max_debt,
++            min_remainder,
++            collateral_amount: position.collateral_amount,
++            normalized_debt_amount: position.normalized_debt_amount,
++        }),
++    )
++}
++
++/// At the engine, from the position's actor: check the caller against the binding, park the
++/// request and ask the clock for the time.
++///
++/// # Panics
++/// - `"this actor is not the engine"` when the receiver holds no engine state.
++/// - `"no liquidation engine is bound"` before the admin binds one.
++/// - `"only the bound liquidation engine may liquidate"` for any other caller.
++/// - `"a liquidation seizes some debt"` when `max_debt` is zero.
++/// - `"Position has no debt"` when the position owes nothing.
++/// - `"the engine is already waiting for a reply"` when another operation is parked.
++pub(crate) fn request(input: &ReceiveInput, from: Actor, request: SeizeRequest) -> Response {
++    let engine = engine_state(input);
++    let bound = engine
++        .liquidation_engine
++        .expect("no liquidation engine is bound");
++    assert!(
++        request.caller() == bound.actor(),
++        "only the bound liquidation engine may liquidate"
++    );
++    assert!(request.max_debt != 0, "a liquidation seizes some debt");
++    assert!(request.normalized_debt_amount != 0, "Position has no debt");
++    clock::read_clock(
++        engine,
++        Pending::Liquidate {
++            position: from.account_id,
++            request,
++        },
++    )
++}
++
++/// At the engine, on the clock's reply: accrue to `now`, refuse a position that is still
++/// collateralized at the projected redemption price, take the part, and tell the position.
++/// The surplus mint (if any) goes first.
++///
++/// # Panics
++/// - `"Redemption price projected to zero"` when the projected price is zero.
++/// - `"Position is collateralized"` when the position satisfies the invariant.
++/// - `"Total normalized debt underflow"` when the part exceeds the total debt.
++pub(crate) fn finish(
++    input: &ReceiveInput,
++    mut engine: Engine,
++    position: AccountId,
++    request: SeizeRequest,
++    now: u64,
++) -> Response {
++    let accrued = accrue(input, &mut engine, now);
++    let accumulator = engine.fee.accumulated_rate_at_last_accrual;
++    let redemption_price = compute_current_redemption_price_wide(
++        engine.redemption.redemption_price_at_last_update,
++        engine.redemption.redemption_rate_per_millisecond,
++        engine.redemption.last_updated_at,
++        now,
++    );
++    // A price of zero would zero the required collateral: every position would look healthy and
++    // none could be liquidated. Fail loudly instead.
++    assert!(
++        !redemption_price.is_zero(),
++        "Redemption price projected to zero"
++    );
++    let values = collateralization_values(
++        request.collateral_amount,
++        request.normalized_debt_amount,
++        alloy_primitives::U512::from(accumulator),
++        redemption_price,
++        engine.parameters.minimum_collateralization_ratio,
++    );
++    assert!(!values.is_collateralized(), "Position is collateralized");
++    let parts = parts_above_the_floor(&engine, &request, accumulator);
++    engine.fee.total_normalized_debt = engine
++        .fee
++        .total_normalized_debt
++        .checked_sub(parts.normalized_debt)
++        .expect("Total normalized debt underflow");
++    let order = SeizeOrder {
++        custody: request.custody,
++        reply_to_account_id: request.reply_to_account_id,
++        reply_to_program_id: request.reply_to_program_id,
++        collateral_amount: parts.collateral,
++        normalized_debt_amount: parts.normalized_debt,
++        nominal_debt_amount: nominal_debt_rounded_up(parts.normalized_debt, accumulator),
++    };
++    accrued
++        .attach(save_engine(engine))
++        .send_sync(stablecoin_actor(input, position), &Internal::Seize(order))
++}
++
++/// The part to take: [`seize_parts`], widened to the whole position when what would be left is
++/// under the protocol's own debt floor (the same floor a repayment must respect).
++fn parts_above_the_floor(engine: &Engine, request: &SeizeRequest, accumulator: u128) -> SeizeParts {
++    let parts = seize_parts(
++        request.collateral_amount,
++        request.normalized_debt_amount,
++        request.max_debt,
++        request.min_remainder,
++    );
++    let left = request
++        .normalized_debt_amount
++        .checked_sub(parts.normalized_debt)
++        .expect("a seizure takes at most the position's debt");
++    if meets_debt_floor(left, accumulator, engine.parameters.minimum_debt_amount) {
++        parts
++    } else {
++        SeizeParts {
++            collateral: request.collateral_amount,
++            normalized_debt: request.normalized_debt_amount,
++        }
++    }
++}
++
++/// At the position's actor, from the engine: give up the collateral and the debt, transfer the
++/// collateral from the vault to `custody` (no transfer when it is zero), then report.
++///
++/// # Panics
++/// - `"only the engine may send this"` when the sender is anyone else.
++/// - `"this account has no position"` when the receiver holds no position.
++/// - `"Seized collateral exceeds position collateral"` and `"Seized debt exceeds position debt"`
++///   when the order does not fit the position.
++/// - `"Collateral cannot be seized into the position's own vault"` when `custody` is the vault.
++/// - `"a repayment is already waiting to be settled"` when `pending_burn` is set.
++pub(crate) fn seized(input: &ReceiveInput, order: SeizeOrder) -> Response {
++    checks::assert_from_engine(input);
++    let mut position = position_state(input);
++    assert!(
++        position.pending_burn.is_none(),
++        "a repayment is already waiting to be settled"
++    );
++    let owner = input.receiver.account_id;
++    let vault = compute_position_vault_pda(program_id(input), owner);
++    assert!(
++        order.collateral_amount == 0 || order.custody != vault,
++        "Collateral cannot be seized into the position's own vault"
++    );
++    position.collateral_amount = position
++        .collateral_amount
++        .checked_sub(order.collateral_amount)
++        .expect("Seized collateral exceeds position collateral");
++    position.normalized_debt_amount = position
++        .normalized_debt_amount
++        .checked_sub(order.normalized_debt_amount)
++        .expect("Seized debt exceeds position debt");
++    let token_program_id = position.token_program_id;
++    let mut response = save_position(position);
++    if order.collateral_amount != 0 {
++        response = response.send(
++            SyncMessage::new(
++                Actor::new(vault, token_program_id),
++                &token_core::Message::Transfer {
++                    to: order.custody,
++                    amount: order.collateral_amount,
++                },
++            )
++            .with_pda_seeds([compute_position_vault_pda_seed(owner)]),
++        );
++    }
++    response.send(SyncMessage {
++        to: Actor::new(order.reply_to_account_id, order.reply_to_program_id),
++        message: seized_report(owner, owner, &order),
++        pda_seeds: Default::default(),
++        grants: Default::default(),
++    })
++}
++
++#[cfg(test)]
++mod tests;
+diff --git a/programs/stablecoin/src/liquidate/tests.rs b/programs/stablecoin/src/liquidate/tests.rs
+new file mode 100644
+index 0000000..111a50b
+--- /dev/null
++++ b/programs/stablecoin/src/liquidate/tests.rs
+@@ -0,0 +1,445 @@
++use stablecoin_core::{liquidation::SEIZED_REPORT_INDEX, LiquidationEngine};
++
++use super::*;
++use crate::test_utils::*;
++
++const NOW: u64 = 1_000_000_000;
++/// The bound liquidation engine: an account under another program.
++const LIQUIDATOR: AccountId = AccountId::new([0x11; 32]);
++const CUSTODY: AccountId = AccountId::new([0x12; 32]);
++const INBOX: AccountId = AccountId::new([0x13; 32]);
++const TOTAL_DEBT: u128 = 500;
++
++fn liquidator() -> Actor {
++    outsider(LIQUIDATOR)
++}
++
++fn position(collateral_amount: u128, normalized_debt_amount: u128) -> StablecoinState {
++    StablecoinState::Position(Position {
++        token_program_id: TOKEN,
++        collateral_definition_id: COLLATERAL_DEFINITION,
++        collateral_amount,
++        normalized_debt_amount,
++        pending_burn: None,
++    })
++}
++
++/// Redemption price 1.0, accumulator 1.0, ratio 1.5, debt floor 10: a position needs collateral
++/// of 1.5 times its debt.
++fn bound_engine() -> Engine {
++    let mut engine = engine_at(NOW);
++    engine.fee.total_normalized_debt = TOTAL_DEBT;
++    engine.liquidation_engine = Some(LiquidationEngine {
++        account_id: LIQUIDATOR,
++        program_id: OTHER_PROGRAM,
++    });
++    engine
++}
++
++fn seize_request(
++    collateral_amount: u128,
++    normalized_debt_amount: u128,
++    max_debt: u128,
++    min_remainder: u128,
++) -> SeizeRequest {
++    SeizeRequest {
++        caller_account_id: LIQUIDATOR,
++        caller_program_id: OTHER_PROGRAM,
++        custody: CUSTODY,
++        reply_to_account_id: INBOX,
++        reply_to_program_id: OTHER_PROGRAM,
++        max_debt,
++        min_remainder,
++        collateral_amount,
++        normalized_debt_amount,
++    }
++}
++
++fn liquidate(from: Option<Actor>, pre: Option<&StablecoinState>) -> Response {
++    run(
++        stablecoin(OWNER),
++        from,
++        false,
++        pre,
++        &Message::LiquidatePosition {
++            custody: CUSTODY,
++            reply_to_account_id: INBOX,
++            reply_to_program_id: OTHER_PROGRAM,
++            max_debt: 40,
++            min_remainder: 1,
++        },
++    )
++}
++
++fn ask(engine: Engine, request: SeizeRequest) -> Response {
++    run(
++        self::engine(),
++        Some(stablecoin(OWNER)),
++        false,
++        Some(&StablecoinState::Engine(engine)),
++        &Internal::SeizeRequest(request),
++    )
++}
++
++fn finish_with(mut engine: Engine, request: SeizeRequest) -> Response {
++    engine.pending = Some(Pending::Liquidate {
++        position: OWNER,
++        request,
++    });
++    run(
++        self::engine(),
++        Some(clock()),
++        false,
++        Some(&StablecoinState::Engine(engine)),
++        &clock_reply(NOW),
++    )
++}
++
++fn order(collateral_amount: u128, normalized_debt_amount: u128, nominal: u128) -> SeizeOrder {
++    SeizeOrder {
++        custody: CUSTODY,
++        reply_to_account_id: INBOX,
++        reply_to_program_id: OTHER_PROGRAM,
++        collateral_amount,
++        normalized_debt_amount,
++        nominal_debt_amount: nominal,
++    }
++}
++
++fn seize_message(order: SeizeOrder) -> SyncMessage {
++    SyncMessage::new(stablecoin(OWNER), &Internal::Seize(order))
++}
++
++fn apply(from: Option<Actor>, pre: &StablecoinState, order: SeizeOrder) -> Response {
++    run(
++        stablecoin(OWNER),
++        from,
++        false,
++        Some(pre),
++        &Internal::Seize(order),
++    )
++}
++
++fn saved_position(response: &Response) -> Position {
++    let state = response.post_state.clone().expect("state is set");
++    match StablecoinState::decode(&state).expect("state decodes") {
++        StablecoinState::Position(position) => position,
++        StablecoinState::Engine(_) => panic!("the position stays a position"),
++    }
++}
++
++// --- position, from the liquidation engine ---
++
++#[test]
++fn position_forwards_the_request_with_its_numbers_and_keeps_its_state() {
++    let response = liquidate(Some(liquidator()), Some(&position(140, 100)));
++    assert_eq!(response.post_state, None);
++    assert_eq!(
++        response.sync_messages,
++        vec![SyncMessage::new(
++            engine(),
++            &Internal::SeizeRequest(seize_request(140, 100, 40, 1)),
++        )]
++    );
++}
++
++#[test]
++fn position_names_whoever_sent_the_message_as_the_caller() {
++    let response = liquidate(Some(outsider(RECIPIENT)), Some(&position(140, 100)));
++    let mut expected = seize_request(140, 100, 40, 1);
++    expected.caller_account_id = RECIPIENT;
++    assert_eq!(
++        response.sync_messages,
++        vec![SyncMessage::new(
++            engine(),
++            &Internal::SeizeRequest(expected)
++        )]
++    );
++}
++
++#[test]
++#[should_panic(expected = "a liquidation is sent by the liquidation engine")]
++fn position_refuses_a_root_liquidation() {
++    let _ = liquidate(None, Some(&position(140, 100)));
++}
++
++#[test]
++#[should_panic(expected = "this account has no position")]
++fn position_refuses_a_liquidation_without_a_position() {
++    let _ = liquidate(Some(liquidator()), None);
++}
++
++// --- engine, request ---
++
++#[test]
++fn engine_parks_the_request_and_asks_the_clock() {
++    let request = seize_request(140, 100, 40, 1);
++    let response = ask(bound_engine(), request);
++    let mut expected = bound_engine();
++    expected.pending = Some(Pending::Liquidate {
++        position: OWNER,
++        request,
++    });
++    assert_eq!(saved_engine(&response), expected);
++    assert_eq!(response.sync_messages.len(), 1);
++    assert_eq!(response.sync_messages[0].to, clock());
++}
++
++#[test]
++fn engine_parks_a_liquidation_while_frozen() {
++    let mut frozen = bound_engine();
++    frozen.parameters.is_frozen = true;
++    let response = ask(frozen, seize_request(140, 100, 40, 1));
++    assert!(saved_engine(&response).pending.is_some());
++}
++
++#[test]
++#[should_panic(expected = "no liquidation engine is bound")]
++fn engine_refuses_a_liquidation_before_a_binding() {
++    let mut engine = bound_engine();
++    engine.liquidation_engine = None;
++    let _ = ask(engine, seize_request(140, 100, 40, 1));
++}
++
++#[test]
++#[should_panic(expected = "only the bound liquidation engine may liquidate")]
++fn engine_refuses_another_account_of_the_bound_program() {
++    let mut request = seize_request(140, 100, 40, 1);
++    request.caller_account_id = RECIPIENT;
++    let _ = ask(bound_engine(), request);
++}
++
++#[test]
++#[should_panic(expected = "only the bound liquidation engine may liquidate")]
++fn engine_refuses_the_bound_account_under_another_program() {
++    let mut request = seize_request(140, 100, 40, 1);
++    request.caller_program_id = ORACLE_PROGRAM;
++    let _ = ask(bound_engine(), request);
++}
++
++#[test]
++#[should_panic(expected = "a liquidation seizes some debt")]
++fn engine_refuses_a_zero_cap() {
++    let _ = ask(bound_engine(), seize_request(140, 100, 0, 1));
++}
++
++#[test]
++#[should_panic(expected = "Position has no debt")]
++fn engine_refuses_a_position_without_debt() {
++    let _ = ask(bound_engine(), seize_request(140, 0, 40, 1));
++}
++
++#[test]
++#[should_panic(expected = "the engine is already waiting for a reply")]
++fn engine_refuses_a_liquidation_while_another_operation_is_parked() {
++    let mut engine = bound_engine();
++    engine.pending = Some(Pending::AccrueStabilityFee);
++    let _ = ask(engine, seize_request(140, 100, 40, 1));
++}
++
++// --- engine, on the clock's reply ---
++
++#[test]
++fn engine_takes_the_part_and_lowers_the_total_debt() {
++    let response = finish_with(bound_engine(), seize_request(140, 100, 40, 1));
++    let saved = saved_engine(&response);
++    assert_eq!(saved.pending, None);
++    assert_eq!(saved.fee.total_normalized_debt, TOTAL_DEBT - 40);
++    // 140 * 40 / 100 = 56
++    assert_eq!(
++        response.sync_messages,
++        vec![seize_message(order(56, 40, 40))]
++    );
++}
++
++#[test]
++fn engine_takes_everything_under_an_unbounded_cap() {
++    let response = finish_with(bound_engine(), seize_request(140, 100, u128::MAX, 1));
++    assert_eq!(
++        saved_engine(&response).fee.total_normalized_debt,
++        TOTAL_DEBT - 100
++    );
++    assert_eq!(
++        response.sync_messages,
++        vec![seize_message(order(140, 100, 100))]
++    );
++}
++
++#[test]
++fn engine_takes_everything_when_the_rest_would_be_under_the_debt_floor() {
++    // 95 of 100 would leave 5, under the floor of 10, although the caller's minimum is 1.
++    let response = finish_with(bound_engine(), seize_request(140, 100, 95, 1));
++    assert_eq!(
++        response.sync_messages,
++        vec![seize_message(order(140, 100, 100))]
++    );
++}
++
++#[test]
++fn engine_reports_the_nominal_debt_at_the_accumulator_rounded_up() {
++    let mut engine = bound_engine();
++    engine.fee.accumulated_rate_at_last_accrual = FIXED_POINT_ONE * 3 / 2;
++    // 101 * 1.5 * 1.5 = 227.25 required against 100 held; 33 * 1.5 = 49.5; 100 * 33 / 101 = 32.
++    let response = finish_with(engine, seize_request(100, 101, 33, 1));
++    assert_eq!(
++        response.sync_messages,
++        vec![seize_message(order(32, 33, 50))]
++    );
++}
++
++#[test]
++#[should_panic(expected = "Position is collateralized")]
++fn engine_refuses_a_position_exactly_at_the_ratio() {
++    let _ = finish_with(bound_engine(), seize_request(150, 100, 40, 1));
++}
++
++#[test]
++fn engine_takes_a_position_one_unit_under_the_ratio() {
++    let response = finish_with(bound_engine(), seize_request(149, 100, u128::MAX, 1));
++    assert_eq!(
++        response.sync_messages,
++        vec![seize_message(order(149, 100, 100))]
++    );
++}
++
++#[test]
++#[should_panic(expected = "Position is collateralized")]
++fn engine_judges_by_the_projected_redemption_price() {
++    // At a price of 0.5 the same position needs 75 and is healthy with 140.
++    let mut engine = bound_engine();
++    engine.redemption.redemption_price_at_last_update = FIXED_POINT_ONE / 2;
++    let _ = finish_with(engine, seize_request(140, 100, 40, 1));
++}
++
++#[test]
++#[should_panic(expected = "Total normalized debt underflow")]
++fn engine_refuses_a_part_above_the_total_debt() {
++    let mut engine = bound_engine();
++    engine.fee.total_normalized_debt = 39;
++    let _ = finish_with(engine, seize_request(140, 100, 40, 1));
++}
++
++// --- position, from the engine ---
++
++#[test]
++fn position_gives_up_the_part_transfers_it_and_reports() {
++    let response = apply(Some(engine()), &position(140, 100), order(56, 40, 40));
++    let saved = saved_position(&response);
++    assert_eq!(saved.collateral_amount, 84);
++    assert_eq!(saved.normalized_debt_amount, 60);
++    assert_eq!(response.sync_messages.len(), 2);
++    assert_eq!(
++        response.sync_messages[0],
++        SyncMessage::new(
++            token(vault_id(OWNER)),
++            &token_core::Message::Transfer {
++                to: CUSTODY,
++                amount: 56,
++            },
++        )
++        .with_pda_seeds([compute_position_vault_pda_seed(OWNER)])
++    );
++    let report = &response.sync_messages[1];
++    assert_eq!(report.to, outsider(INBOX));
++    assert_eq!(
++        report.message,
++        seized_report(OWNER, OWNER, &order(56, 40, 40))
++    );
++    assert_eq!(report.message[0], SEIZED_REPORT_INDEX);
++    assert!(report.pda_seeds.is_empty());
++    assert!(report.grants.is_empty());
++}
++
++#[test]
++fn position_reports_without_a_transfer_when_no_collateral_is_taken() {
++    let response = apply(Some(engine()), &position(0, 100), order(0, 100, 100));
++    assert_eq!(saved_position(&response).normalized_debt_amount, 0);
++    assert_eq!(response.sync_messages.len(), 1);
++    assert_eq!(response.sync_messages[0].to, outsider(INBOX));
++}
++
++#[test]
++#[should_panic(expected = "only the engine may send this")]
++fn position_refuses_an_order_from_another_stablecoin_actor() {
++    let _ = apply(
++        Some(stablecoin(RECIPIENT)),
++        &position(140, 100),
++        order(56, 40, 40),
++    );
++}
++
++#[test]
++#[should_panic(expected = "Seized collateral exceeds position collateral")]
++fn position_refuses_more_collateral_than_it_has() {
++    let _ = apply(Some(engine()), &position(55, 100), order(56, 40, 40));
++}
++
++#[test]
++#[should_panic(expected = "Seized debt exceeds position debt")]
++fn position_refuses_more_debt_than_it_has() {
++    let _ = apply(Some(engine()), &position(140, 39), order(56, 40, 40));
++}
++
++#[test]
++#[should_panic(expected = "Collateral cannot be seized into the position's own vault")]
++fn position_refuses_its_own_vault_as_custody() {
++    let mut to_vault = order(56, 40, 40);
++    to_vault.custody = vault_id(OWNER);
++    let _ = apply(Some(engine()), &position(140, 100), to_vault);
++}
++
++// --- after review ---
++
++#[test]
++#[should_panic(expected = "the report cannot go to a stablecoin actor")]
++fn position_refuses_a_report_to_a_stablecoin_actor() {
++    let _ = run(
++        stablecoin(OWNER),
++        Some(liquidator()),
++        false,
++        Some(&position(140, 100)),
++        &Message::LiquidatePosition {
++            custody: CUSTODY,
++            reply_to_account_id: INBOX,
++            reply_to_program_id: STABLECOIN,
++            max_debt: 40,
++            min_remainder: 1,
++        },
++    );
++}
++
++#[test]
++#[should_panic(expected = "a repayment is already waiting to be settled")]
++fn position_refuses_an_order_while_a_repayment_is_unsettled() {
++    let unsettled = StablecoinState::Position(Position {
++        token_program_id: TOKEN,
++        collateral_definition_id: COLLATERAL_DEFINITION,
++        collateral_amount: 140,
++        normalized_debt_amount: 100,
++        pending_burn: Some(1),
++    });
++    let _ = apply(Some(engine()), &unsettled, order(56, 40, 40));
++}
++
++#[test]
++#[should_panic(expected = "only the bound liquidation engine may liquidate")]
++fn engine_refuses_the_old_caller_after_a_rebinding() {
++    let mut engine = bound_engine();
++    engine.liquidation_engine = Some(LiquidationEngine {
++        account_id: RECIPIENT,
++        program_id: OTHER_PROGRAM,
++    });
++    let _ = ask(engine, seize_request(140, 100, 40, 1));
++}
++
++#[test]
++fn the_surplus_mint_goes_before_the_order() {
++    let mut engine = bound_engine();
++    engine.parameters.stability_fee_per_millisecond = FIXED_POINT_ONE + FIXED_POINT_ONE / 1_000_000;
++    engine.fee.last_accrued_at = NOW - 1_000;
++    engine.fee.total_normalized_debt = 1_000_000_000_000;
++    let response = finish_with(engine, seize_request(140, 100, 40, 1));
++    assert_eq!(response.sync_messages.len(), 2);
++    assert_eq!(response.sync_messages[0].to, token(definition_id()));
++    assert_eq!(response.sync_messages[1].to, stablecoin(OWNER));
++}

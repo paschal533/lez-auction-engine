@@ -7,7 +7,10 @@ the auction engine's hooks to the upstream LEZ 0.4 stablecoin (ADR-089). Spike S
 | File | What it is |
 |---|---|
 | `UPSTREAM` | The pin: repository, branch and full commit id. Read by the check, never sourced. |
-| `0001-*.patch` | Hook 1: `SetLiquidationEngine`. The admin binds the one actor allowed to seize; stored as the last field of `Engine`. Nothing reads it until hook 2. |
+| `0001-*.patch` | Hook 1: `SetLiquidationEngine`. The admin binds the one actor allowed to seize, stored as the last field of `Engine`. An actor of the stablecoin's own program is refused. |
+| `0002-*.patch` | Hook 2: `LiquidatePosition { custody, reply_to_account_id, reply_to_program_id, max_debt, min_remainder }`, sent to the position's actor by the bound actor. The position asks the engine; the engine checks the caller, reads the clock, accrues, refuses a position that is still collateralized at the projected redemption price, and orders the part; the position transfers the collateral to `custody` and sends the report (index 5, then position, owner, collateral, normalized debt, nominal debt rounded up). `max_debt` and `min_remainder` are normalized debt. A remainder under `minimum_debt_amount` is taken too. Allowed while frozen. |
+| `0003-*.patch` | Hook 3: `LiquidationEngineFreeze`, sent to the engine actor by the bound actor. Sets `is_frozen`; only the freeze authority unfreezes. |
+| `0004-*.patch` | Hook 4: `ReadState` at any stablecoin actor replies LEZ's `StateReply` to the sender. |
 
 Check it against a local clone (the script reads the clone and uses no network):
 
@@ -20,8 +23,23 @@ Exit 1 means a patch no longer applies to the pin. Exit 3 means upstream has com
 `programs/stablecoin`, `programs/token` or `programs/twap_oracle`: read them, then move the pin and re-export.
 The v0.2.4 series is separate: `patches/stablecoin/`, checked by `scripts/check-hook-patches.sh`.
 
-Run for 0001 on 2026-12-20, in a scratch clone at the pin: upstream's unit tests for `stablecoin_core` (90),
-`stablecoin_program` (291, five of them new) and `stablecoin_ffi` (47 and 1), clippy on those three with
-`-D warnings`, and `make idl PROGRAM=stablecoin` (the regenerated `artifacts/stablecoin-idl.json` is in the
-patch). Not run: the guests' build, upstream's integration tests, `make clippy-guest`. Upstream's own
-`docs/stablecoin/README.md` and the wallet module's C++ are not updated by the patch.
+What the series does not do: nothing on chain makes the liquidation engine pay for the debt a seizure removes.
+`total_normalized_debt` falls and the collateral moves on the strength of the admin's binding alone, so a wrongly
+bound or faulty liquidation engine can take collateral and erase debt. The accrual uses the 128-bit accumulator,
+as upstream's repay and generate do; a liquidation would fail where they fail.
+
+Run on 2026-12-20, in a scratch clone at the pin with all four applied (dev mode, in-process, no chain):
+
+- unit tests: `stablecoin_core` 99, `stablecoin_program` 332, `stablecoin_ffi` 47 and 1;
+- upstream's stablecoin integration suite on the real guests: 51 passed, 8 of them new (refused before a
+  binding, refused from another actor, refused on a healthy position, a part then the rest seized and reported,
+  fees accrued first, allowed while frozen, the freeze, the state read);
+- clippy with `-D warnings` on those crates, on `integration_tests` and on the stablecoin guest; `make idl`
+  (the regenerated `artifacts/stablecoin-idl.json` is in the patches);
+- cycles: `LiquidatePosition` 297,845 (part) and 297,828 (whole), each six days after the last accrual with a
+  surplus mint; upstream's own rows rose by 173 to 2,400 cycles against the unpatched pin.
+
+The integration suite, the cycle rows and the guest lint were run once, at the end state of the series; patches
+0002 to 0004 were each checked with unit tests and clippy only. One independent review of 0002 found no critical
+or high issue; its low findings are fixed in the series. Not run: upstream's other test targets, the wallet
+module's C++, anything on a sequencer, a real proof. Upstream's `docs/stablecoin/README.md` is not updated.

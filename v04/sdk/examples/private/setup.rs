@@ -56,14 +56,12 @@ pub async fn engine_up(live: &mut Live, s: &Setup, slack_ms: u64) -> Res<Deploym
     let config = config_actor(s.p.engine, admin.account, SALT);
     let snapshot = live.snapshot(&[config.account_id]).await?;
     let d = Deployment::load(&snapshot, s.p.engine, config.account_id)?;
-    let now = live.claim_ms().await?;
-    let set = sdk::plan_set_collateral(
-        &d,
-        s.collateral_def,
-        CollateralArgs::defaults_for_tests(),
-        now,
-    )?;
-    live.run("engine: SetCollateral", &set).await?;
+    let set_at = |now_ms| {
+        let collateral = CollateralArgs::defaults_for_tests();
+        sdk::plan_set_collateral(&d, s.collateral_def, collateral, now_ms)
+    };
+    live.run_timed("engine: SetCollateral", slack_ms, set_at)
+        .await?;
     s.bind(live, d.config).await?;
     Ok(d)
 }
@@ -83,6 +81,7 @@ pub async fn liquidate(
     d: &Deployment,
     owner: &Signer,
     position: AccountId,
+    slack_ms: u64,
 ) -> Res<u64> {
     // The slice's scenario price, `debt / collateral * 3/4`.
     let price = DEBT
@@ -106,15 +105,19 @@ pub async fn liquidate(
         }
     };
     let keeper = live.signer("keeper");
-    let args = LiquidateArgs {
-        keeper: keeper.account,
-        collateral_def: s.collateral_def,
-        position,
-        nonce,
-        now_ms: live.claim_ms().await?,
+    let host_actors = s.seized_actors(owner.account);
+    let liquidate_at = |now_ms| {
+        let args = LiquidateArgs {
+            keeper: keeper.account,
+            collateral_def: s.collateral_def,
+            position,
+            nonce,
+            now_ms,
+        };
+        sdk::plan_liquidate(d, &args, &host_actors)
     };
-    let liq = sdk::plan_liquidate(d, &args, &s.seized_actors(owner.account))?;
-    live.run("engine: Liquidate", &liq).await?;
+    live.run_timed("engine: Liquidate", slack_ms, liquidate_at)
+        .await?;
     Ok(nonce)
 }
 

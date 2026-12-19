@@ -40,8 +40,9 @@ pub(super) struct Rule<'a> {
 }
 
 /// Sends until the instruction applies, or reverts for a reason a fresh claim would not cure, or
-/// no resend is left. Any error from `chain` ends it: nothing is sent after an error.
-pub(super) async fn drive(chain: &mut impl Timed, rule: &Rule<'_>) -> Res<()> {
+/// no resend is left. Returns the claim of the send that applied. Any error from `chain` ends
+/// it: nothing is sent after an error.
+pub(super) async fn drive(chain: &mut impl Timed, rule: &Rule<'_>) -> Res<u64> {
     let Rule {
         label,
         slack_ms,
@@ -52,7 +53,7 @@ pub(super) async fn drive(chain: &mut impl Timed, rule: &Rule<'_>) -> Res<()> {
     loop {
         let claim = chain.claim().await?;
         let (block, error) = match chain.send(claim).await? {
-            Landed::Applied => return Ok(()),
+            Landed::Applied => return Ok(claim),
             Landed::Reverted { block, error } => (block, error),
         };
         // The clock a transaction reads is the one the block before its own wrote.
@@ -126,7 +127,9 @@ impl Live {
     /// (the config's slack) and the session's granularity, the instruction is built again with a
     /// fresh claim and sent again, at most [`timed_resends`] times ([`crate::resend`]). A revert
     /// the claim does not explain is never sent again. Every transaction sent is recorded with
-    /// the fee it was charged, the reverted ones too.
+    /// the fee it was charged, the reverted ones too. Returns the claim of the send that applied:
+    /// after a resend it is not the first claim read, so a caller that reasons from the claim
+    /// (an eta, a deadline) must use this one.
     ///
     /// # Errors
     /// As [`Live::run`]; or if the transaction reverted and is not sent again (the claim held,
@@ -136,7 +139,7 @@ impl Live {
         label: &str,
         slack_ms: u64,
         plan_at: impl Fn(u64) -> Result<Plan, SdkError>,
-    ) -> Res<()> {
+    ) -> Res<u64> {
         let rule = Rule {
             label,
             slack_ms,
@@ -214,7 +217,7 @@ mod tests {
         }
     }
 
-    async fn run(script: &mut Script, allowed: u32) -> Result<(), String> {
+    async fn run(script: &mut Script, allowed: u32) -> Result<u64, String> {
         drive(script, &rule(allowed))
             .await
             .map_err(|err| err.to_string())
@@ -228,7 +231,7 @@ mod tests {
             ..Script::default()
         };
 
-        assert_eq!(run(&mut script, 2).await, Ok(()));
+        assert_eq!(run(&mut script, 2).await, Ok(T0));
         assert_eq!(script.sent_with, [T0]);
         assert!(script.blocks_read.is_empty());
     }
@@ -243,7 +246,7 @@ mod tests {
             ..Script::default()
         };
 
-        assert_eq!(run(&mut script, 2).await, Ok(()));
+        assert_eq!(run(&mut script, 2).await, Ok(LATE));
         assert_eq!(script.sent_with, [T0, LATE]);
         assert_eq!(script.blocks_read, [18_440]);
     }

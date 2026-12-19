@@ -6,7 +6,7 @@ use lee::signature::PublicAccountSecret;
 use sequencer_service_rpc::RpcClient as _;
 
 use super::{Live, POLL, Res, Row, confirm_depth, inclusion_timeout};
-use crate::{Plan, Sent, depth::Sighting};
+use crate::{Plan, Sent, depth::Sighting, live::send_signed_within};
 
 impl Live {
     /// Sends `plan` and waits until it is settled, applied or reverted; the fee is what the
@@ -17,8 +17,10 @@ impl Live {
         let timeout = inclusion_timeout()?;
         let depth = confirm_depth()?;
         let before = self.client.get_account_balance(self.payer).await?;
+        let budget = self.payer_floor.map(|floor| before.saturating_sub(floor));
         let keys: Vec<&PublicAccountSecret> = self.keys.values().collect();
-        let sent = crate::send_signed(&self.client, &self.wallet, plan, self.payer, &keys)
+        let (client, wallet) = (&self.client, &self.wallet);
+        let sent = send_signed_within(client, wallet, plan, self.payer, &keys, budget)
             .await
             .map_err(|err| format!("{label}: {err}"))?;
         let sighting = crate::settle(&self.client, sent.hash, POLL, timeout, depth)
@@ -36,6 +38,14 @@ impl Live {
             sighting,
             fee,
         })
+    }
+
+    /// The cycles `plan` would use if it were sent now; nothing is sent.
+    ///
+    /// # Errors
+    /// If it would revert, or the sequencer fails.
+    pub async fn simulate(&self, plan: &Plan) -> Res<u64> {
+        Ok(crate::live::simulate(&self.client, &self.wallet, plan, self.payer).await?)
     }
 
     /// Prints one settled transaction and keeps it for the summary. A fee that could not be

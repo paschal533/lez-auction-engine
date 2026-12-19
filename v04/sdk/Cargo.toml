@@ -43,6 +43,10 @@ name = "slice"
 required-features = ["session"]
 
 [[example]]
+name = "finish"
+required-features = ["session"]
+
+[[example]]
 name = "system"
 required-features = ["session"]
 

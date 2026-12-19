@@ -214,6 +214,23 @@ pub async fn send_signed(
     payer: AccountId,
     keys: &[&PublicAccountSecret],
 ) -> Result<Sent, SdkError> {
+    send_signed_within(client, wallet, plan, payer, keys, None).await
+}
+
+/// [`send_signed`] that refuses, before anything is sent, a transaction whose declared `max_fee`
+/// is above `budget`: a transaction is never charged more than its `max_fee`, applied or
+/// reverted, so the payer cannot lose more than `budget` to it.
+///
+/// # Errors
+/// As [`send_signed`]; [`SdkError::FeeAboveBudget`] if the fee ceiling is above `budget`.
+pub async fn send_signed_within(
+    client: &SequencerClient,
+    wallet: &Wallet,
+    plan: &Plan,
+    payer: AccountId,
+    keys: &[&PublicAccountSecret],
+    budget: Option<u128>,
+) -> Result<Sent, SdkError> {
     let accounts = signing_accounts(plan, payer);
     let by_account: BTreeMap<AccountId, &PublicAccountSecret> = keys
         .iter()
@@ -273,6 +290,9 @@ pub async fn send_signed(
     let sized = signed(plan, &signing, fee(0), &zone)?;
     let wire_bytes = wire_size(&sized)?;
     let max_fee = max_fee(gas_limit, wire_bytes, &quote);
+    if let Some(budget) = budget.filter(|budget| max_fee > *budget) {
+        return Err(SdkError::FeeAboveBudget { max_fee, budget });
+    }
     let tx = signed(plan, &signing, fee(max_fee), &zone)?;
     let hash = client
         .send_transaction(LeeTransaction::Public(tx))

@@ -22,7 +22,8 @@ mod settings;
 mod timed;
 
 pub use settings::{
-    confirm_depth, derive_key_with, env_ms, inclusion_timeout, session_secret, timed_resends,
+    confirm_depth, derive_key_with, env_ms, inclusion_timeout, payer_floor, session_secret,
+    timed_resends,
 };
 
 use std::{collections::BTreeMap, env, error::Error, str::FromStr, time::Duration};
@@ -218,6 +219,9 @@ pub struct Live {
     /// The granularity the session's engine config reads the clock in, ms: what
     /// [`Live::claim_ms`] rounds to.
     pub clock_granularity_ms: u64,
+    /// The balance the payer must keep, from `PAYER_FLOOR` (none if unset): a send whose fee
+    /// ceiling could take the payer below it is refused before it is sent.
+    pub payer_floor: Option<u128>,
     wallet: Wallet,
     tag: String,
     /// The session secret signer keys derive with; never printed.
@@ -250,6 +254,7 @@ impl Live {
             payer,
             rows: Vec::new(),
             clock_granularity_ms,
+            payer_floor: payer_floor()?,
             wallet,
             tag,
             secret,
@@ -420,20 +425,7 @@ impl Setup {
     /// # Errors
     /// If a send fails.
     pub async fn deploy(live: &mut Live, p: Programs, first_price: (&str, u128)) -> Res<Self> {
-        let params_key = live.signer("params");
-        let cdef = live.signer("collateral-def");
-        let sdef = live.signer("stable-def");
-        let oracle_key = live.signer("oracle");
-        let s = Self {
-            params: Actor::new(params_key.account, p.host),
-            oracle: Actor::new(oracle_key.account, p.oracle),
-            params_key,
-            publisher: live.signer("publisher"),
-            whale: live.signer("whale"),
-            collateral_def: cdef.account,
-            stable_def: sdef.account,
-            p,
-        };
+        let (s, cdef, sdef) = Self::keyed(live, p);
         s.define_tokens(live, &cdef, &sdef).await?;
         let init_oracle = OracleMsg::Init {
             publisher: Actor::new(s.publisher.account, s.p.relay),
@@ -462,6 +454,32 @@ impl Setup {
         let pl = plan(s.params, vec![s.params], vec![s.params], vec![], &init_host)?;
         live.run("host: init", &pl).await?;
         Ok(s)
+    }
+
+    /// The fixtures of a session that [`Setup::deploy`] already ran under this session's tag and
+    /// secret: the same actors and signers, with nothing sent.
+    #[must_use]
+    pub fn attach(live: &mut Live, p: Programs) -> Self {
+        Self::keyed(live, p).0
+    }
+
+    /// The fixture's actors and signers, with the two definitions' signers.
+    fn keyed(live: &mut Live, p: Programs) -> (Self, Signer, Signer) {
+        let params_key = live.signer("params");
+        let cdef = live.signer("collateral-def");
+        let sdef = live.signer("stable-def");
+        let oracle_key = live.signer("oracle");
+        let s = Self {
+            params: Actor::new(params_key.account, p.host),
+            oracle: Actor::new(oracle_key.account, p.oracle),
+            params_key,
+            publisher: live.signer("publisher"),
+            whale: live.signer("whale"),
+            collateral_def: cdef.account,
+            stable_def: sdef.account,
+            p,
+        };
+        (s, cdef, sdef)
     }
 
     /// The collateral definition (whole supply to the whale) and the stablecoin definition
@@ -522,6 +540,15 @@ impl Setup {
         price_ray: u128,
         confidence: u128,
     ) -> Res<()> {
+        let pl = self.publish_plan(live, price_ray, confidence).await?;
+        live.run(label, &pl).await
+    }
+
+    /// The publication of `price_ray` stamped with the time claim at the head.
+    ///
+    /// # Errors
+    /// If the sequencer fails or the message does not encode.
+    pub async fn publish_plan(&self, live: &Live, price_ray: u128, confidence: u128) -> Res<Plan> {
         let publisher = Actor::new(self.publisher.account, self.p.relay);
         let publish = OracleMsg::Publish {
             price_ray,
@@ -535,8 +562,7 @@ impl Setup {
         let evidence = live.key_evidence_if_fresh(&self.publisher).await?;
         let actors = vec![publisher, self.oracle];
         // Nobody signs: the oracle checks the sender is the publisher's relay actor.
-        let pl = plan(publisher, actors, vec![], evidence, &forward)?;
-        live.run(label, &pl).await
+        plan(publisher, actors, vec![], evidence, &forward)
     }
 
     /// Binds the host to the engine's config actor `config`.

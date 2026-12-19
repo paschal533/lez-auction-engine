@@ -1,0 +1,399 @@
+diff --git a/programs/integration_tests/tests/stablecoin/harness.rs b/programs/integration_tests/tests/stablecoin/harness.rs
+index 037783b..222fcee 100644
+--- a/programs/integration_tests/tests/stablecoin/harness.rs
++++ b/programs/integration_tests/tests/stablecoin/harness.rs
+@@ -818,3 +818,57 @@ pub fn events_of<E: StablecoinEvent + BorshDeserialize>(events: &[TransactionEve
+         .map(|record| borsh::from_slice(&record.event.data).expect("the event decodes"))
+         .collect()
+ }
++
++// ── SPIKE S13 (throwaway) ────────────────────────────────────────────────────────
++
++/// The account of the price source's actor, which stands in for the auction engine.
++pub fn auction_engine_account() -> AccountId {
++    source_actor().account_id
++}
++
++/// The stand-in auction engine asks the engine to liquidate `owner`'s position into `custody`
++/// and to report back to the stand-in itself.
++pub fn liquidate(
++    world: &mut World,
++    owner: AccountId,
++    custody: AccountId,
++    max_debt: u128,
++    min_remainder: u128,
++) -> Result<Vec<TransactionEvent>, LeeError> {
++    let engine = stablecoin(world, engine_id(world));
++    let past_root = [
++        engine,
++        stablecoin(world, owner),
++        token(world, vault_id(world, owner)),
++        token(world, custody),
++    ];
++    let message = Message::LiquidatePosition {
++        position: owner,
++        custody,
++        reply_account: auction_engine_account(),
++        reply_program: SOURCE,
++        max_debt,
++        min_remainder,
++    };
++    send(
++        world,
++        source_actor(),
++        &past_root,
++        &[&source_key()],
++        &SourceMessage::Forward {
++            to: engine,
++            message: borsh::to_vec(&message).expect("the message encodes"),
++            seeds: vec![],
++        },
++    )
++}
++
++/// The last message another actor sent the stand-in auction engine.
++pub fn auction_engine_inbox(world: &World) -> Vec<u8> {
++    world
++        .state
++        .get_account_by_id(auction_engine_account())
++        .data
++        .actor_state(SOURCE)
++        .to_vec()
++}
+diff --git a/programs/integration_tests/tests/stablecoin_cycles.rs b/programs/integration_tests/tests/stablecoin_cycles.rs
+index e3a4b52..47c9420 100644
+--- a/programs/integration_tests/tests/stablecoin_cycles.rs
++++ b/programs/integration_tests/tests/stablecoin_cycles.rs
+@@ -163,3 +163,71 @@ fn stablecoin_transactions_fit_the_cycle_budget() {
+         );
+     }
+ }
++
++/// SPIKE S13 (throwaway): what a seizure asked by another program is charged, and that it moves
++/// what it reports.
++#[test]
++#[ignore = "cycle measurement; run explicitly with --ignored --nocapture"]
++fn spike_s13_seizure_cycles() {
++    use stablecoin_core::Message;
++
++    let mut world = world();
++    let mut rows = Vec::new();
++    try_initialize(&mut world).expect("initialize");
++    let user = user(&mut world, 30, 600_000_000);
++    open_position(&mut world, &user, 300_000_000).expect("open");
++    generate(&mut world, &user, 100_000_000).expect("generate");
++    let custody = integration_tests::key(40);
++    let custody_id = integration_tests::account(&custody);
++    let collateral_definition = world.collateral_definition;
++    initialize_holding(&mut world, &custody, collateral_definition);
++    make_silent_oracle(&mut world);
++
++    // Refused while the stand-in is not the bound caller.
++    let before = position(&world, user.id()).expect("a position");
++    assert!(liquidate(&mut world, user.id(), custody_id, 40_000_000, 1).is_err());
++    assert_eq!(position(&world, user.id()), Some(before.clone()));
++
++    world.observer = Some(record_charge);
++    admin(
++        &mut world,
++        &Message::SetFreezeAuthority {
++            new_freeze_authority_account_id: auction_engine_account(),
++        },
++    )
++    .expect("the stand-in is bound");
++
++    assert_eq!(before.normalized_debt_amount, 100_000_000);
++    assert_eq!(engine(&world).fee.total_normalized_debt, 100_000_000);
++    measure("SPIKE Seize (part: 40% of the debt)", &mut rows, || {
++        liquidate(&mut world, user.id(), custody_id, 40_000_000, 1)
++    });
++    let after = position(&world, user.id()).expect("a position");
++    assert_eq!(after.normalized_debt_amount, 60_000_000);
++    assert_eq!(after.collateral_amount, 180_000_000);
++    assert_eq!(holding_balance(&world, custody_id), 120_000_000);
++    assert_eq!(holding_balance(&world, vault_id(&world, user.id())), 180_000_000);
++    assert_eq!(engine(&world).fee.total_normalized_debt, 60_000_000);
++    let mut report = vec![5_u8];
++    borsh::to_writer(
++        &mut report,
++        &(user.id(), user.id(), 120_000_000_u128, 40_000_000_u128, 40_000_000_u128),
++    )
++    .expect("the report encodes");
++    assert_eq!(auction_engine_inbox(&world), report);
++
++    measure("SPIKE Seize (whole, the rest)", &mut rows, || {
++        liquidate(&mut world, user.id(), custody_id, u128::MAX, 1)
++    });
++    let emptied = position(&world, user.id()).expect("a position");
++    assert_eq!(emptied.normalized_debt_amount, 0);
++    assert_eq!(emptied.collateral_amount, 0);
++    assert_eq!(holding_balance(&world, custody_id), 300_000_000);
++    assert_eq!(engine(&world).fee.total_normalized_debt, 0);
++
++    println!();
++    for (name, cycles) in &rows {
++        println!("| {name:<50} | {cycles:>10} |");
++    }
++    println!();
++}
+diff --git a/programs/stablecoin/core/src/lib.rs b/programs/stablecoin/core/src/lib.rs
+index ed26a7f..b2301de 100644
+--- a/programs/stablecoin/core/src/lib.rs
++++ b/programs/stablecoin/core/src/lib.rs
+@@ -197,6 +197,15 @@ pub enum Message {
+         minimum_debt_amount: u128,
+         debt_ceiling: u128,
+     },
++    // SPIKE S13 (throwaway). At the engine, from the bound auction engine only.
++    LiquidatePosition {
++        position: AccountId,
++        custody: AccountId,
++        reply_account: AccountId,
++        reply_program: AccountId,
++        max_debt: u128,
++        min_remainder: u128,
++    },
+ }
+ 
+ /// Everything `Initialize` sets up: the fields of `Message::Initialize`.
+@@ -362,6 +371,19 @@ pub enum Internal {
+         collateral_holding: AccountId,
+         amount: u128,
+     },
++    // SPIKE S13 (throwaway). Engine to position.
++    Seize {
++        custody: AccountId,
++        reply_account: AccountId,
++        reply_program: AccountId,
++        max_debt: u128,
++        min_remainder: u128,
++        accumulated_rate: u128,
++    },
++    // SPIKE S13 (throwaway). Position to engine.
++    SeizeDone {
++        normalized_debt: u128,
++    },
+ }
+ 
+ // ──────────────────────────────────────────────────────────────────────────────
+diff --git a/programs/stablecoin/src/lib.rs b/programs/stablecoin/src/lib.rs
+index 4c91bcd..9ebe3be 100644
+--- a/programs/stablecoin/src/lib.rs
++++ b/programs/stablecoin/src/lib.rs
+@@ -35,6 +35,7 @@ mod open_position;
+ mod oracle;
+ mod refresh_globals;
+ mod repay_debt;
++mod seize;
+ #[cfg(test)]
+ mod test_utils;
+ mod update_redemption_rate;
+@@ -131,6 +132,23 @@ fn handle_internal(input: &ReceiveInput) -> Response {
+             collateral_holding,
+             amount,
+         } => open_position::fund(input, collateral_holding, amount),
++        Internal::Seize {
++            custody,
++            reply_account,
++            reply_program,
++            max_debt,
++            min_remainder,
++            accumulated_rate,
++        } => seize::seize(
++            input,
++            custody,
++            reply_account,
++            reply_program,
++            max_debt,
++            min_remainder,
++            accumulated_rate,
++        ),
++        Internal::SeizeDone { normalized_debt } => seize::seize_done(input, normalized_debt),
+     }
+ }
+ 
+@@ -268,6 +286,22 @@ fn handle_public(input: &ReceiveInput) -> Response {
+                 debt_ceiling,
+             },
+         ),
++        Message::LiquidatePosition {
++            position,
++            custody,
++            reply_account,
++            reply_program,
++            max_debt,
++            min_remainder,
++        } => seize::liquidate_position(
++            input,
++            position,
++            custody,
++            reply_account,
++            reply_program,
++            max_debt,
++            min_remainder,
++        ),
+     }
+ }
+ 
+diff --git a/programs/stablecoin/src/seize.rs b/programs/stablecoin/src/seize.rs
+new file mode 100644
+index 0000000..b0915fa
+--- /dev/null
++++ b/programs/stablecoin/src/seize.rs
+@@ -0,0 +1,156 @@
++//! SPIKE S13, throwaway: the smallest seizure, to measure its cycles. Not the port.
++//!
++//! The bound auction engine asks the engine; the engine tells the position; the position gives
++//! up the part [`parts`] names, moves that collateral from its vault to `custody`, tells the
++//! engine how much normalized debt left, and reports to `reply_account`'s actor in the shape of
++//! the auction engine's `Seized` (variant 5, then position, owner, collateral, normalized debt,
++//! nominal debt).
++//!
++//! Stand-ins: the caller is checked against the freeze authority's account id (no layout
++//! change); the clock is not read, so the nominal debt uses the stored accumulator; the
++//! position is not checked for being unsafe.
++
++use lee_core::{
++    account::{AccountId, Actor},
++    program::{ReceiveInput, Response, SyncMessage},
++};
++use stablecoin_core::{
++    compute_position_vault_pda, compute_position_vault_pda_seed,
++    math::{mul_div, FIXED_POINT_ONE},
++    Internal,
++};
++
++use crate::{
++    checks, engine_actor, engine_state, position_state, program_id, save_engine, save_position,
++    stablecoin_actor,
++};
++
++/// The auction engine's `EngineMsg::Seized` variant index.
++const SEIZED_INDEX: u8 = 5;
++
++/// At the engine, from the bound auction engine.
++#[expect(
++    clippy::too_many_arguments,
++    reason = "spike: the message's fields plus the input"
++)]
++pub(crate) fn liquidate_position(
++    input: &ReceiveInput,
++    position: AccountId,
++    custody: AccountId,
++    reply_account: AccountId,
++    reply_program: AccountId,
++    max_debt: u128,
++    min_remainder: u128,
++) -> Response {
++    let engine = engine_state(input);
++    let from = input.from.expect("a liquidation has a sender");
++    assert!(
++        from.account_id == engine.parameters.freeze_authority_account_id,
++        "only the bound auction engine may liquidate"
++    );
++    assert!(max_debt != 0, "a liquidation seizes some debt");
++    Response::keep_state().send_sync(
++        stablecoin_actor(input, position),
++        &Internal::Seize {
++            custody,
++            reply_account,
++            reply_program,
++            max_debt,
++            min_remainder,
++            accumulated_rate: engine.fee.accumulated_rate_at_last_accrual,
++        },
++    )
++}
++
++/// At the position, from the engine.
++#[expect(
++    clippy::too_many_arguments,
++    reason = "spike: the message's fields plus the input"
++)]
++pub(crate) fn seize(
++    input: &ReceiveInput,
++    custody: AccountId,
++    reply_account: AccountId,
++    reply_program: AccountId,
++    max_debt: u128,
++    min_remainder: u128,
++    accumulated_rate: u128,
++) -> Response {
++    checks::assert_from_engine(input);
++    let mut position = position_state(input);
++    let debt = position.normalized_debt_amount;
++    assert!(debt != 0, "a position without debt is not seized");
++    let (collateral_part, debt_part) =
++        parts(position.collateral_amount, debt, max_debt, min_remainder);
++    position.collateral_amount = position
++        .collateral_amount
++        .checked_sub(collateral_part)
++        .expect("the seized collateral is at most the position's");
++    position.normalized_debt_amount = debt
++        .checked_sub(debt_part)
++        .expect("the seized debt is at most the position's");
++    let owner = input.receiver.account_id;
++    let vault = compute_position_vault_pda(program_id(input), owner);
++    let token_program_id = position.token_program_id;
++    let nominal_debt = mul_div(debt_part, accumulated_rate, FIXED_POINT_ONE);
++    let mut report = vec![SEIZED_INDEX];
++    borsh::to_writer(
++        &mut report,
++        &(owner, owner, collateral_part, debt_part, nominal_debt),
++    )
++    .expect("the report encodes");
++    let mut response = save_position(position);
++    if collateral_part != 0 {
++        response = response.send(
++            SyncMessage::new(
++                Actor::new(vault, token_program_id),
++                &token_core::Message::Transfer {
++                    to: custody,
++                    amount: collateral_part,
++                },
++            )
++            .with_pda_seeds([compute_position_vault_pda_seed(owner)]),
++        );
++    }
++    response
++        .send_sync(
++            engine_actor(input),
++            &Internal::SeizeDone {
++                normalized_debt: debt_part,
++            },
++        )
++        .send(SyncMessage {
++            to: Actor::new(reply_account, reply_program),
++            message: report,
++            pda_seeds: Default::default(),
++            grants: Default::default(),
++        })
++}
++
++/// At the engine, from a position that was seized.
++pub(crate) fn seize_done(input: &ReceiveInput, normalized_debt: u128) -> Response {
++    let mut engine = engine_state(input);
++    engine.fee.total_normalized_debt = engine
++        .fee
++        .total_normalized_debt
++        .checked_sub(normalized_debt)
++        .expect("Total normalized debt underflow");
++    save_engine(engine)
++}
++
++/// The mock host's `seize_parts`: everything when the debt fits `max_debt`, the remainder would
++/// be under `min_remainder` or the proportional collateral floors to zero; else `max_debt` of
++/// the debt with the proportional collateral, rounded down.
++fn parts(collateral: u128, debt: u128, max_debt: u128, min_remainder: u128) -> (u128, u128) {
++    let Some(remainder) = debt.checked_sub(max_debt) else {
++        return (collateral, debt);
++    };
++    if remainder < min_remainder {
++        return (collateral, debt);
++    }
++    let part = mul_div(collateral, max_debt, debt);
++    if part == 0 {
++        return (collateral, debt);
++    }
++    (part, max_debt)
++}

@@ -41,9 +41,8 @@ use lee_core::{
     program::{ReceiveInput, Response, SyncMessage},
 };
 use risk_core::pause::Op;
-use token_core::{TokenMsg, holding_actor};
 
-use crate::{admin::engine, grants, proxy::surplus_probe, system};
+use crate::{admin::engine, grants, proxy::surplus_probe, system, token};
 
 /// Root `StartSurplus` at the named config (row 10).
 pub fn on_start(input: &ReceiveInput, config: AccountId, nonce: u64, now_ms: u64) -> Response {
@@ -65,22 +64,14 @@ pub fn start(
         .unwrap_or_else(|err| fail(err));
     let e = engine(input);
     let holder = buffer_holding(e, ctx.token, ctx.config);
-    let from_buffer =
-        |msg: &TokenMsg| SyncMessage::new(holder, msg).with_pda_seeds([buffer_seed(ctx.config)]);
+    let from_buffer = |msg: SyncMessage| msg.with_pda_seeds([buffer_seed(ctx.config)]);
     let mut response = Response::set_state(next.encode());
     if burned > 0 {
-        let burn = TokenMsg::Burn {
-            definition: ctx.stable_def,
-            amount: burned,
-        };
-        response = response.send(from_buffer(&burn));
+        response = response.send(from_buffer(token::burn(holder, ctx.stable_def, burned)));
     }
     let surplus = surplus_actor(e, ctx.config, nonce);
-    let lot = TokenMsg::Transfer {
-        definition: ctx.stable_def,
-        to: surplus_vault_holding(e, ctx.token, surplus.account_id).account_id,
-        amount: s.lot_left,
-    };
+    let surplus_vault = surplus_vault_holding(e, ctx.token, surplus.account_id).account_id;
+    let lot = token::transfer(holder, ctx.stable_def, surplus_vault, s.lot_left);
     let open = EngineMsg::SurplusOpen {
         config: ctx.config,
         nonce,
@@ -89,7 +80,7 @@ pub fn start(
         ref_ray: s.ref_ray,
     };
     response
-        .send(from_buffer(&lot))
+        .send(from_buffer(lot))
         .send(SyncMessage::new(surplus, &open).with_pda_seeds([surplus_seed(ctx.config, nonce)]))
 }
 
@@ -136,7 +127,11 @@ fn root_at_config(
     expect_root(input);
     let (c, response) = system::config_root(input, config, Some(now_ms));
     // The pause gate (ADR-073): level 3 stops the takes; a close always runs.
-    let op = if token_required { Op::TakeSurplus } else { Op::CloseSurplus };
+    let op = if token_required {
+        Op::TakeSurplus
+    } else {
+        Op::CloseSurplus
+    };
     gate::system_gate(&c, op).unwrap_or_else(|err| fail(err));
     if token_required && c.protocol_token.is_none() {
         fail(EngineError::TokenNotConfigured);
@@ -205,15 +200,6 @@ pub fn on_take(input: &ReceiveInput, t: &TakeArgs, ctx: &SystemCtx) -> Response 
         take_surplus_op(&s, ctx, (t.amount_coin, t.max_protocol_in), t.now_ms)
             .unwrap_or_else(|err| fail(err));
     let (e, me) = (engine(input), input.receiver.account_id);
-    let burn = TokenMsg::Burn {
-        definition: protocol,
-        amount: tokens,
-    };
-    let pay = TokenMsg::Transfer {
-        definition: ctx.stable_def,
-        to: t.taker,
-        amount: filled,
-    };
     let vault = surplus_vault_holding(e, ctx.token, me);
     let taken = EngineMsg::SurplusTaken {
         config: s.config,
@@ -225,8 +211,11 @@ pub fn on_take(input: &ReceiveInput, t: &TakeArgs, ctx: &SystemCtx) -> Response 
     let payer = Actor::new(t.taker, ctx.token);
     let lent = grants::lend_actor(input, payer);
     Response::set_state(next.encode())
-        .send(SyncMessage::new(payer, &burn).with_grants(lent))
-        .send(SyncMessage::new(vault, &pay).with_pda_seeds([surplus_vault_seed(me)]))
+        .send(token::burn(payer, protocol, tokens).with_grants(lent))
+        .send(
+            token::transfer(vault, ctx.stable_def, t.taker, filled)
+                .with_pda_seeds([surplus_vault_seed(me)]),
+        )
         .send_sync(accounting_actor(e, s.config), &taken)
 }
 
@@ -237,7 +226,7 @@ pub fn on_close(input: &ReceiveInput, now_ms: u64, ctx: &SystemCtx) -> Response 
     let ended = close_surplus_op(&s, ctx, now_ms).unwrap_or_else(|err| fail(err));
     let (e, me) = (engine(input), input.receiver.account_id);
     let vault = surplus_vault_holding(e, ctx.token, me);
-    let holding = holding_actor(ctx.token, vault.account_id, ctx.stable_def);
+    let holding = token::holding(ctx.token, vault.account_id, ctx.stable_def);
     let close = SurplusCloseRec {
         vault: holding,
         amount: None,
@@ -250,7 +239,7 @@ pub fn on_close(input: &ReceiveInput, now_ms: u64, ctx: &SystemCtx) -> Response 
         ..ended
     };
     Response::set_state(closing.encode())
-        .send_sync(holding, &TokenMsg::ReadState)
+        .send(token::read(holding))
         .send_sync(input.receiver, &EngineMsg::Proceed)
 }
 
@@ -265,7 +254,7 @@ pub fn on_reply(input: &ReceiveInput) -> Option<Response> {
         fail(EngineError::WrongAccount("pending"));
     }
     let err = EngineError::WrongAccount("surplus_vault");
-    close.amount = Some(system::holding_balance(input, err));
+    close.amount = Some(token::balance(input, err));
     let read = SurplusAuctionState {
         close: Some(close),
         ..s
@@ -294,14 +283,9 @@ pub fn proceed(input: &ReceiveInput) -> Response {
     let accounting = accounting_actor(e, s.config);
     let mut response = Response::set_state(SurplusAuctionState { close: None, ..s }.encode());
     if amount > 0 {
-        let sweep = TokenMsg::Sweep {
-            definition: close.stable_def,
-            to: close.buffer,
-            at_least: amount,
-        };
         let vault = surplus_vault_holding(e, close.vault.program_account_id, me);
-        response =
-            response.send(SyncMessage::new(vault, &sweep).with_pda_seeds([surplus_vault_seed(me)]));
+        let sweep = token::sweep(vault, close.stable_def, close.buffer, amount);
+        response = response.send(sweep.with_pda_seeds([surplus_vault_seed(me)]));
     }
     response.send_sync(accounting, &returned)
 }

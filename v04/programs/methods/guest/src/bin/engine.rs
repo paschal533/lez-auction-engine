@@ -66,6 +66,8 @@ mod settle;
 mod surplus;
 #[path = "engine/system.rs"]
 mod system;
+#[path = "engine/token.rs"]
+mod token;
 
 use borsh::BorshDeserialize;
 use engine_core::{

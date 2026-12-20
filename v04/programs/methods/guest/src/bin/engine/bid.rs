@@ -43,9 +43,8 @@ use lee_core::{
     account::{AccountId, Actor},
     program::{ReceiveInput, Response, SyncMessage},
 };
-use token_core::TokenMsg;
 
-use crate::{admin::engine, grants, observe, proxy::auction_probe};
+use crate::{admin::engine, grants, observe, proxy::auction_probe, token};
 
 /// The root `Bid`'s routing fields; the rest is the request.
 pub struct BidRoute {
@@ -134,35 +133,21 @@ pub fn on_bid_ctx(input: &ReceiveInput, c: &BidCtxArgs) -> Response {
     let lent = grants::lend_actor(input, holding);
     let mut response = Response::set_state(outcome.next.encode());
     if fill.debt_part > 0 {
-        let burn = TokenMsg::Burn {
-            definition: a.stable_def,
-            amount: fill.debt_part,
-        };
-        response = response.send(SyncMessage::new(holding, &burn).with_grants(lent));
+        let burn = token::burn(holding, a.stable_def, fill.debt_part);
+        response = response.send(burn.with_grants(lent));
     }
     if fill.penalty_part > 0 {
-        let penalty = TokenMsg::Transfer {
-            definition: a.stable_def,
-            to: buffer_holding(e, a.token, a.config).account_id,
-            amount: fill.penalty_part,
-        };
-        response = response.send(SyncMessage::new(holding, &penalty).with_grants(lent));
+        let buffer = buffer_holding(e, a.token, a.config).account_id;
+        let penalty = token::transfer(holding, a.stable_def, buffer, fill.penalty_part);
+        response = response.send(penalty.with_grants(lent));
     }
-    let payout = if outcome.lot_empties {
-        TokenMsg::Sweep {
-            definition: a.collateral_def,
-            to: c.bidder,
-            at_least: fill.collateral_out,
-        }
-    } else {
-        TokenMsg::Transfer {
-            definition: a.collateral_def,
-            to: c.bidder,
-            amount: fill.collateral_out,
-        }
-    };
     let vault = vault_holding(e, a.token, me);
-    response = response.send(SyncMessage::new(vault, &payout).with_pda_seeds([vault_seed(me)]));
+    let payout = if outcome.lot_empties {
+        token::sweep(vault, a.collateral_def, c.bidder, fill.collateral_out)
+    } else {
+        token::transfer(vault, a.collateral_def, c.bidder, fill.collateral_out)
+    };
+    response = response.send(payout.with_pda_seeds([vault_seed(me)]));
     match outcome.end {
         Some(end) => chain_end(response, e, &outcome.next, end),
         None => response,

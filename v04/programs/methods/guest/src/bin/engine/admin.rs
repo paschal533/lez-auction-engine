@@ -52,9 +52,8 @@ use lee_core::{
 use mock_host_core::HostMsg;
 use oracle_core::OracleMsg;
 use risk_core::{EngineExtArgs, RiskArgs};
-use token_core::TokenMsg;
 
-use crate::pending;
+use crate::{pending, token};
 
 /// The engine program `E`: the receiver's program.
 pub fn engine(input: &ReceiveInput) -> AccountId {
@@ -263,14 +262,14 @@ pub fn on_init_reads(input: &ReceiveInput) -> Response {
     let accounting = SyncMessage::new(accounting_actor(e, k.account_id), &EngineMsg::InitReads)
         .with_pda_seeds([accounting_seed(k.account_id)]);
     let genesis = config.pending_genesis;
-    let new_definition = TokenMsg::NewDefinition {
-        minter: Some(k),
-        initial_to: genesis.map(|g| g.to),
-        initial_supply: genesis.map_or(0, |g| g.supply),
-    };
     let definition = Actor::new(protocol_def(e, k.account_id), config.token);
-    let create = SyncMessage::new(definition, &new_definition)
-        .with_pda_seeds([protocol_def_seed(k.account_id)]);
+    let create = token::new_definition(
+        definition,
+        k,
+        genesis.map(|g| g.to),
+        genesis.map_or(0, |g| g.supply),
+    )
+    .with_pda_seeds([protocol_def_seed(k.account_id)]);
     let (oracle, host) = (config.oracle, config.host);
     let consumed = ConfigState {
         pending_genesis: None,

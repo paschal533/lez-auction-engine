@@ -39,9 +39,8 @@ use lee_core::{
     program::{ReceiveInput, Response, SyncMessage},
 };
 use risk_core::{MintBucketArgs, pause::Op};
-use token_core::TokenMsg;
 
-use crate::{admin::engine, grants, proxy::debt_probe, system};
+use crate::{admin::engine, grants, proxy::debt_probe, system, token};
 
 /// Variants 34-42 (the caller matched only these).
 pub fn dispatch(input: &ReceiveInput, message: EngineMsg) -> Response {
@@ -156,13 +155,9 @@ pub fn start(
     let e = engine(input);
     let mut response = Response::set_state(next.encode());
     if burned > 0 {
-        let burn = TokenMsg::Burn {
-            definition: ctx.stable_def,
-            amount: burned,
-        };
         let holder = buffer_holding(e, ctx.token, ctx.config);
-        response = response
-            .send(SyncMessage::new(holder, &burn).with_pda_seeds([buffer_seed(ctx.config)]));
+        let burn = token::burn(holder, ctx.stable_def, burned);
+        response = response.send(burn.with_pda_seeds([buffer_seed(ctx.config)]));
     }
     let open = EngineMsg::DebtOpen {
         config: ctx.config,
@@ -217,7 +212,11 @@ fn root_at_config(
     expect_root(input);
     let (c, response) = system::config_root(input, config, Some(now_ms));
     // The pause gate (ADR-073): level 3 stops the takes; a close always runs.
-    let op = if token_required { Op::TakeDebt } else { Op::CloseDebt };
+    let op = if token_required {
+        Op::TakeDebt
+    } else {
+        Op::CloseDebt
+    };
     gate::system_gate(&c, op).unwrap_or_else(|err| fail(err));
     if token_required && c.protocol_token.is_none() {
         fail(EngineError::TokenNotConfigured);
@@ -287,10 +286,6 @@ fn on_take(input: &ReceiveInput, t: &TakeArgs, ctx: &SystemCtx) -> Response {
         take_debt_op(&d, ctx, (t.amount_coin, t.min_protocol_out), t.now_ms)
             .unwrap_or_else(|err| fail(err));
     let e = engine(input);
-    let burn = TokenMsg::Burn {
-        definition: ctx.stable_def,
-        amount: filled,
-    };
     let taken = EngineMsg::DebtTaken {
         config: d.config,
         nonce: d.nonce,
@@ -309,7 +304,7 @@ fn on_take(input: &ReceiveInput, t: &TakeArgs, ctx: &SystemCtx) -> Response {
     let payer = Actor::new(t.taker, ctx.token);
     let lent = grants::lend_actor(input, payer);
     Response::set_state(next.encode())
-        .send(SyncMessage::new(payer, &burn).with_grants(lent))
+        .send(token::burn(payer, ctx.stable_def, filled).with_grants(lent))
         .send_sync(accounting_actor(e, d.config), &taken)
         .send_sync(Actor::new(d.config, e), &mint)
 }
@@ -369,5 +364,5 @@ fn on_mint(input: &ReceiveInput, nonce: u64, to: AccountId, amount: u128) -> Res
         .unwrap_or_else(|| fail(EngineError::WrongAccount("config")));
     let k = input.receiver;
     let definition = Actor::new(protocol_def(k.program_account_id, k.account_id), c.token);
-    Response::keep_state().send_sync(definition, &TokenMsg::MintTo { to, amount })
+    Response::keep_state().send(token::mint(definition, to, amount))
 }

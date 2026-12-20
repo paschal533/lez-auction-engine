@@ -47,9 +47,8 @@ use lee_core::{
 use mock_host_core::HostMsg;
 use oracle_core::{OracleMsg, OracleState};
 use risk_core::pause::Op;
-use token_core::{Holding, TokenMsg, holding_actor};
 
-use crate::{admin::engine, debt, surplus};
+use crate::{admin::engine, debt, surplus, token};
 
 /// Root `SettleDebt` at the named config (row 9).
 pub fn on_settle_debt(input: &ReceiveInput, config: AccountId, amount: u128) -> Response {
@@ -151,7 +150,7 @@ pub fn end_at_config(input: &ReceiveInput, response: Response, c: &ConfigState) 
 /// The buffer's stablecoin holding of `ctx`'s config, the one actor whose balance counts.
 fn buffer_reader(e: AccountId, ctx: &SystemCtx) -> Actor {
     let buffer = buffer_holding(e, ctx.token, ctx.config);
-    holding_actor(ctx.token, buffer.account_id, ctx.stable_def)
+    token::holding(ctx.token, buffer.account_id, ctx.stable_def)
 }
 
 /// `System` at the accounting, from exactly its config (`system_sender`): start the Read block.
@@ -174,7 +173,7 @@ pub fn on_system(input: &ReceiveInput, op: SystemOp, now_ms: u64, ctx: SystemCtx
         pending: Some(pending),
         ..acc
     };
-    let mut response = Response::set_state(next.encode()).send_sync(buffer, &TokenMsg::ReadState);
+    let mut response = Response::set_state(next.encode()).send(token::read(buffer));
     if let Some(oracle) = oracle {
         response = response.send_sync(oracle, &OracleMsg::ReadState);
     }
@@ -211,7 +210,7 @@ pub fn on_reply(input: &ReceiveInput) -> Option<Response> {
         .ref_oracle
         .filter(|_| pending.awaits_reference());
     if from == buffer && pending.buffer.is_none() {
-        pending.buffer = Some(holding_balance(input, EngineError::WrongAccount("buffer")));
+        pending.buffer = Some(token::balance(input, EngineError::WrongAccount("buffer")));
     } else if Some(from) == reference && pending.reference.is_none() {
         pending.reference = Some(reference_reading(input));
     } else if from == buffer || Some(from) == reference {
@@ -224,17 +223,6 @@ pub fn on_reply(input: &ReceiveInput) -> Option<Response> {
         ..acc
     };
     Some(Response::set_state(next.encode()))
-}
-
-/// A holding's balance from its `StateReply`: 0 for an empty state (never credited), else a
-/// holding's; anything else fails with `err`.
-pub fn holding_balance(input: &ReceiveInput, err: EngineError) -> u128 {
-    let reply = StateReply::try_from_slice(&input.message).unwrap_or_else(|_| fail(err));
-    let state = reply.state.as_ref();
-    if state.is_empty() {
-        return 0;
-    }
-    Holding::decode(state).unwrap_or_else(|| fail(err)).balance
 }
 
 /// The reference oracle's reading; anything but an oracle state is `Undecodable`.
@@ -327,10 +315,7 @@ fn buffer_burn(
     if burned == 0 {
         return response;
     }
-    let burn = TokenMsg::Burn {
-        definition: ctx.stable_def,
-        amount: burned,
-    };
     let holder = buffer_holding(engine(input), ctx.token, ctx.config);
-    response.send(SyncMessage::new(holder, &burn).with_pda_seeds([buffer_seed(ctx.config)]))
+    let burn = token::burn(holder, ctx.stable_def, burned);
+    response.send(burn.with_pda_seeds([buffer_seed(ctx.config)]))
 }

@@ -309,6 +309,7 @@ fn surplus_rows(rows: &mut Vec<Row>) {
     for instruction in ["TakeSurplus (partial)", "TakeSurplus (final)"] {
         let take = EngineMsg::TakeSurplus {
             taker,
+            coin_to: taker,
             config,
             nonce: 0,
             amount_coin: 250,
@@ -374,6 +375,7 @@ fn debt_rows(rows: &mut Vec<Row>) {
     w.start_debt(0).expect("starts");
     let take = EngineMsg::TakeDebt {
         taker,
+        protocol_to: taker,
         config,
         nonce: 0,
         amount_coin: 500,

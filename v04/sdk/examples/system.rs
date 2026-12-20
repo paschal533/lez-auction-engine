@@ -202,6 +202,7 @@ async fn debt_auction(live: &mut Live, d: &Deployment, taker: AccountId, slack_m
     let take_at = |now_ms| {
         let take = TakeArgs {
             taker,
+            pay_to: taker,
             nonce: 0,
             amount_coin: auction.lot_left,
             limit: auction.start_amount,
@@ -232,6 +233,7 @@ async fn surplus_auction(
     let take_at = |now_ms| {
         let take = TakeArgs {
             taker,
+            pay_to: taker,
             nonce: 0,
             amount_coin: auction.lot_left,
             limit,

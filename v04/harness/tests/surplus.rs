@@ -142,6 +142,28 @@ fn surplus_auction_burns_protocol_tokens() {
     assert_eq!(w.surplus_state(0).phase, SystemPhase::Ended);
 }
 
+/// The take names another account for the stablecoin (Plan 16, T5): the taker's protocol tokens
+/// burn, the vault pays the named account.
+#[test]
+fn surplus_take_pays_the_coin_to_the_named_account() {
+    let mut w = world();
+    donate_buffer(&mut w, 1_500);
+    start(&mut w, 0).expect("starts");
+    let recipient = w.chain.key("coin-recipient").1;
+    let sent = w.take_surplus_to(recipient, 0, 500, 263);
+    checked(&w, sent).expect("takes the lot");
+    let taker = taker(&mut w);
+    assert_eq!(
+        (w.stable_balance(recipient), w.stable_balance(taker)),
+        (500, 0),
+        "the stablecoin goes to the named account only"
+    );
+    assert_eq!(protocol_balance(&mut w), GENESIS - 263, "the taker pays");
+    let def = w.protocol_def();
+    assert_eq!(w.balance(recipient, def), 0);
+    assert_eq!(vault_balance(&w, 0), 0);
+}
+
 #[test]
 fn partial_take_dust_and_slippage() {
     let mut w = world();

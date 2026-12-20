@@ -166,6 +166,30 @@ fn take_debt_mints_into_a_fresh_holding() {
     assert_eq!(w.stable_balance(account), TAKER_STABLE - 500);
 }
 
+/// The take names another account for the protocol tokens (Plan 16, T5): the taker's stablecoin
+/// burns, the mint lands in the named account's (fresh) holding.
+#[test]
+fn debt_take_mints_to_the_named_account() {
+    let (mut w, _) = world();
+    start(&mut w, 0).expect("starts");
+    let (recipient, def) = (w.chain.key("protocol-recipient").1, w.protocol_def());
+    let sent = w.take_debt_to((TAKER, recipient), 0, 500, 250);
+    checked(&w, sent).expect("takes the lot");
+    assert_eq!(w.balance(recipient, def), 250);
+    assert_eq!(
+        protocol_balance(&mut w, TAKER),
+        TAKER_GENESIS,
+        "nothing is minted to the taker"
+    );
+    let taker = taker(&mut w);
+    assert_eq!(
+        (w.stable_balance(taker), w.stable_balance(recipient)),
+        (TAKER_STABLE - 500, 0),
+        "the taker pays"
+    );
+    assert_eq!(supply(&w, def), TAKER_GENESIS + 250);
+}
+
 #[test]
 fn partial_take_then_close_releases_the_reservation() {
     let (mut w, unbacked) = world();

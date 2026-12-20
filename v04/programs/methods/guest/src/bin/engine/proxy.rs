@@ -65,6 +65,7 @@ pub fn root(input: &ReceiveInput, message: &EngineMsg) -> Option<Response> {
             config,
             position,
             nonce,
+            ..
         } => Some(forward_claim(input, message, *config, *position, *nonce)),
         EngineMsg::SettleEmpty {
             config,

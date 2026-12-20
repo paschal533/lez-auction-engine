@@ -340,6 +340,7 @@ async fn main() -> Res<()> {
         one_time,
         bid: BidArgs {
             bidder: f,
+            collateral_to: f,
             collateral_def: setup.collateral_def,
             position,
             nonce,

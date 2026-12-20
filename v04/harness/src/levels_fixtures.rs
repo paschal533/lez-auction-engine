@@ -386,8 +386,10 @@ fn observe_tx(w: &World) -> Tx {
 }
 
 fn take_surplus_tx(w: &mut World) -> Tx {
+    let taker = w.chain.key(TAKER).1;
     let msg = EngineMsg::TakeSurplus {
-        taker: w.chain.key(TAKER).1,
+        taker,
+        coin_to: taker,
         config: w.config.account_id,
         nonce: 0,
         amount_coin: SURPLUS_TAKE,
@@ -398,8 +400,10 @@ fn take_surplus_tx(w: &mut World) -> Tx {
 }
 
 fn take_debt_tx(w: &mut World) -> Tx {
+    let taker = w.chain.key(TAKER).1;
     let msg = EngineMsg::TakeDebt {
-        taker: w.chain.key(TAKER).1,
+        taker,
+        protocol_to: taker,
         config: w.config.account_id,
         nonce: 0,
         amount_coin: DEBT_TAKE,

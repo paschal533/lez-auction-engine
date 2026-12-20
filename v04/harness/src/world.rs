@@ -480,11 +480,14 @@ impl World {
             return actors;
         }
         if let EngineMsg::ClaimLeftover {
-            position, nonce, ..
+            position,
+            nonce,
+            to,
+            ..
         } = msg
         {
             let mut actors = vec![at];
-            actors.extend(self.claim_actors(*position, *nonce));
+            actors.extend(self.claim_actors(*position, *nonce, *to));
             return actors;
         }
         if let Some(actors) = self.pending_proxy_actors(proxy, msg) {

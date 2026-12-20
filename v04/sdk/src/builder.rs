@@ -330,7 +330,10 @@ pub struct LiquidateArgs {
 /// A bidder's `Bid`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct BidArgs {
+    /// Pays the charge from its own holding, and signs.
     pub bidder: AccountId,
+    /// Is paid the collateral; the bidder itself, or any other account.
+    pub collateral_to: AccountId,
     pub collateral_def: AccountId,
     pub position: AccountId,
     pub nonce: u64,
@@ -554,8 +557,9 @@ pub fn plan_liquidate(
 
 /// `Bid` at the collateral actor, signed by the bidder, whose token actor `(bidder, T)` it marks
 /// `Signer` (ruling R13-9): collateral actor, host params, oracle,
-/// clock, auction, the bidder's token actor (pays the charge) with its stablecoin and collateral
-/// holdings, the stablecoin definition (burn), the buffer's stablecoin holding, the auction
+/// clock, auction, the bidder's token actor (pays the charge) with its stablecoin holding, the
+/// collateral holding of `collateral_to`, the stablecoin definition (burn), the buffer's
+/// stablecoin holding, the auction
 /// vault's token actor and collateral holding, accounting, config.
 ///
 /// # Errors
@@ -572,7 +576,7 @@ pub fn plan_bid(d: &Deployment, args: &BidArgs) -> Result<Plan, SdkError> {
         d.auction(args.position, args.nonce),
         d.holding(args.bidder),
         d.holding_of(args.bidder, sdef),
-        d.holding_of(args.bidder, cdef),
+        d.holding_of(args.collateral_to, cdef),
         d.holding(sdef),
         d.holding_of(d.buffer().account_id, sdef),
         vault,
@@ -582,6 +586,7 @@ pub fn plan_bid(d: &Deployment, args: &BidArgs) -> Result<Plan, SdkError> {
     ];
     let msg = EngineMsg::Bid {
         bidder: args.bidder,
+        collateral_to: args.collateral_to,
         config: d.config.account_id,
         collateral_def: args.collateral_def,
         position: args.position,
@@ -599,15 +604,16 @@ pub fn plan_bid(d: &Deployment, args: &BidArgs) -> Result<Plan, SdkError> {
     )
 }
 
-/// `ClaimLeftover` at the owner's proxy, signed by the owner: proxy, auction, its vault's token
-/// actor and collateral holding, the owner's collateral holding.
+/// `ClaimLeftover` at the owner's proxy, signed by the owner, paid to `to` (the owner itself, or
+/// any other account): proxy, auction, its vault's token actor and collateral holding, the
+/// collateral holding of `to`.
 ///
 /// # Errors
 /// [`SdkError::Encode`] if the message does not encode.
 pub fn plan_claim_leftover(
     d: &Deployment,
     collateral_def: AccountId,
-    owner: AccountId,
+    (owner, to): (AccountId, AccountId),
     position: AccountId,
     nonce: u64,
 ) -> Result<Plan, SdkError> {
@@ -618,12 +624,13 @@ pub fn plan_claim_leftover(
         d.auction(position, nonce),
         vault,
         d.holding_of(vault.account_id, collateral_def),
-        d.holding_of(owner, collateral_def),
+        d.holding_of(to, collateral_def),
     ];
     let msg = EngineMsg::ClaimLeftover {
         config: d.config.account_id,
         position,
         nonce,
+        to,
     };
     Plan::new(proxy, actors, Marks::Proxy(proxy), Vec::new(), &msg)
 }

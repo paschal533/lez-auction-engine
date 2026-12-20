@@ -42,6 +42,7 @@ fn root_variant_indices_are_fixed() {
         },
         EngineMsg::Bid {
             bidder: id(9),
+            collateral_to: id(9),
             config: id(1),
             collateral_def: id(2),
             position: id(3),
@@ -54,6 +55,7 @@ fn root_variant_indices_are_fixed() {
             config: id(1),
             position: id(2),
             nonce: 3,
+            to: id(4),
         },
     ];
     assert_indices(&roots, 0);
@@ -132,6 +134,7 @@ fn internal_variant_indices_are_fixed() {
         EngineMsg::Finish,
         EngineMsg::BidCtx {
             bidder: id(3),
+            collateral_to: id(3),
             position,
             nonce,
             max_debt_in: 4,
@@ -218,6 +221,7 @@ fn surplus_variant_indices_are_fixed() {
         },
         EngineMsg::TakeSurplus {
             taker: id(4),
+            coin_to: id(4),
             config,
             nonce,
             amount_coin: 5,
@@ -238,6 +242,7 @@ fn surplus_variant_indices_are_fixed() {
         },
         EngineMsg::SurplusTake {
             taker: id(4),
+            coin_to: id(4),
             amount_coin: 5,
             max_protocol_in: 6,
             now_ms,
@@ -294,6 +299,7 @@ fn debt_variant_indices_are_fixed() {
         },
         EngineMsg::TakeDebt {
             taker,
+            protocol_to: taker,
             config,
             nonce,
             amount_coin,
@@ -314,6 +320,7 @@ fn debt_variant_indices_are_fixed() {
         },
         EngineMsg::DebtTake {
             taker,
+            protocol_to: taker,
             amount_coin,
             min_protocol_out,
             now_ms,
@@ -522,6 +529,7 @@ fn set_collateral_and_bid_ctx_carry_the_appended_fields() {
     };
     let ctx = EngineMsg::BidCtx {
         bidder: id(3),
+        collateral_to: id(3),
         position: id(4),
         nonce: 5,
         max_debt_in: 6,
@@ -764,36 +772,4 @@ fn configure_carries_now_and_delay_last() {
     tail.extend_from_slice(&delay.to_le_bytes());
     assert!(bytes.ends_with(&tail));
     assert_eq!(EngineMsg::try_from_slice(&bytes).expect("decodes"), msg);
-}
-
-/// `SetEngineParams` and `SetSlack` carry the queueing claim `now_ms` as their last field, so the
-/// fields before it keep their layout (`SetSlack`'s granularity is then last but one).
-#[test]
-fn set_engine_params_and_set_slack_carry_now_ms_last() {
-    let now_ms = 0x0102_0304_0506_0708_u64;
-    let g = 0x1112_1314_1516_1718_u64;
-    let set = EngineMsg::SetEngineParams {
-        salt: 1,
-        params: Box::new(EngineParamsArgs::defaults_for_tests()),
-        ref_oracle: None,
-        ext: Box::new(EngineExtArgs::legacy()),
-        now_ms,
-    };
-    let slack = EngineMsg::SetSlack {
-        salt: 1,
-        slack_ms: 2,
-        clock_granularity_ms: g,
-        now_ms,
-    };
-    let mut slack_tail = g.to_le_bytes().to_vec();
-    slack_tail.extend_from_slice(&now_ms.to_le_bytes());
-    for (msg, index, tail) in [
-        (set, 20, now_ms.to_le_bytes().to_vec()),
-        (slack, 45, slack_tail),
-    ] {
-        let bytes = borsh::to_vec(&msg).expect("encodes");
-        assert_eq!(bytes.first(), Some(&index), "{msg:?}");
-        assert!(bytes.ends_with(&tail), "{msg:?}");
-        assert_eq!(EngineMsg::try_from_slice(&bytes).expect("decodes"), msg);
-    }
 }

@@ -217,6 +217,7 @@ fn handle_message(input: &ReceiveInput) -> Response {
         EngineMsg::Finish => auction::on_finish(input),
         EngineMsg::Bid {
             bidder,
+            collateral_to,
             config,
             collateral_def,
             position,
@@ -233,6 +234,7 @@ fn handle_message(input: &ReceiveInput) -> Response {
             },
             BidRequestRec {
                 bidder,
+                collateral_to,
                 position,
                 nonce,
                 max_debt_in,
@@ -241,6 +243,7 @@ fn handle_message(input: &ReceiveInput) -> Response {
         ),
         EngineMsg::BidCtx {
             bidder,
+            collateral_to,
             position,
             nonce,
             max_debt_in,
@@ -256,6 +259,7 @@ fn handle_message(input: &ReceiveInput) -> Response {
             input,
             &bid::BidCtxArgs {
                 bidder,
+                collateral_to,
                 position,
                 nonce,
                 quote: BidQuote {
@@ -297,7 +301,8 @@ fn handle_message(input: &ReceiveInput) -> Response {
             config,
             position,
             nonce,
-        } => claim::on_claim(input, config, position, nonce),
+            to,
+        } => claim::on_claim(input, (config, position, nonce), to),
         EngineMsg::SettleEmpty {
             config,
             position,
@@ -329,6 +334,7 @@ fn handle_message(input: &ReceiveInput) -> Response {
         } => surplus::on_start(input, config, nonce, now_ms),
         EngineMsg::TakeSurplus {
             taker,
+            coin_to,
             config,
             nonce,
             amount_coin,
@@ -339,6 +345,7 @@ fn handle_message(input: &ReceiveInput) -> Response {
             (config, nonce),
             &surplus::TakeArgs {
                 taker,
+                coin_to,
                 amount_coin,
                 max_protocol_in,
                 now_ms,
@@ -358,6 +365,7 @@ fn handle_message(input: &ReceiveInput) -> Response {
         } => surplus::on_open(input, (config, nonce), lot, start_ms, ref_ray),
         EngineMsg::SurplusTake {
             taker,
+            coin_to,
             amount_coin,
             max_protocol_in,
             now_ms,
@@ -366,6 +374,7 @@ fn handle_message(input: &ReceiveInput) -> Response {
             input,
             &surplus::TakeArgs {
                 taker,
+                coin_to,
                 amount_coin,
                 max_protocol_in,
                 now_ms,

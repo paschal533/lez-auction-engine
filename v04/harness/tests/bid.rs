@@ -398,6 +398,77 @@ fn lot_emptying_final_bid_sweeps_the_vault_and_books_the_shortfall() {
     );
 }
 
+/// The bid names another account for the collateral (Plan 16, T5): the bidder still pays the
+/// whole charge, the vault's `Transfer` lands in the named account's holding.
+#[test]
+fn a_bid_pays_the_collateral_to_the_named_account() {
+    let (mut w, position, bidder) = liquidated();
+    let recipient = w.chain.key("collateral-recipient").1;
+    w.bid_to(&bidder, recipient, position, 0, (100_000, OUT_100K))
+        .expect("partial bid");
+    invariants::check(&w);
+    assert_eq!(
+        (
+            w.collateral_balance(recipient),
+            w.collateral_balance(bidder.account)
+        ),
+        (OUT_100K, 0),
+        "the collateral goes to the named account only"
+    );
+    assert_eq!(
+        (
+            w.stable_balance(bidder.account),
+            w.stable_balance(recipient)
+        ),
+        (FUNDS - 100_000, 0),
+        "the bidder pays"
+    );
+    assert_eq!(vault_balance(&w, position), LOT - OUT_100K);
+}
+
+/// The lot-emptying fill's `Sweep` goes to the named account too, donation included.
+#[test]
+fn a_lot_emptying_bid_sweeps_the_vault_to_the_named_account() {
+    let (mut w, position, bidder) = liquidated_at(2 * RAY, 400_000);
+    let recipient = w.chain.key("collateral-recipient").1;
+    donate_to_vault(&mut w, position, 7);
+    w.bid_to(&bidder, recipient, position, 0, (TARGET, 0))
+        .expect("the lot binds");
+    invariants::check(&w);
+    assert_eq!(
+        (
+            w.collateral_balance(recipient),
+            w.collateral_balance(bidder.account)
+        ),
+        (400_000 - 100 + 7, 0)
+    );
+    assert_eq!(w.stable_balance(bidder.account), FUNDS - 195_951);
+    assert_eq!(vault_balance(&w, position), 0);
+}
+
+/// The owner names another account for the leftover (Plan 16, T5): the sweep pays it, not the
+/// owner. Who may claim is unchanged (`claim_leftover_only_by_the_owner_and_only_once`).
+#[test]
+fn claim_leftover_pays_the_named_account() {
+    let (mut w, position, bidder) = liquidated();
+    let owner = w.owner_of(position).account;
+    w.bid(&bidder, position, 0, (TARGET, 0))
+        .expect("the target is reached");
+    let leftover = LOT - OUT_TARGET;
+    let recipient = w.chain.key("leftover-recipient").1;
+    let owner_before = w.collateral_balance(owner);
+
+    w.claim_to(position, 0, recipient)
+        .expect("the owner claims for the recipient");
+    invariants::check(&w);
+    assert_eq!(
+        (w.collateral_balance(recipient), w.collateral_balance(owner)),
+        (leftover, owner_before)
+    );
+    assert_eq!(vault_balance(&w, position), 0);
+    assert_eq!(auction(&w, position).leftover_claimed, leftover);
+}
+
 #[test]
 fn claim_leftover_only_by_the_owner_and_only_once() {
     let (mut w, position, bidder) = liquidated();
@@ -454,6 +525,7 @@ fn forged_bid_ctx_settled_and_release_are_refused() {
     let auction = w.auction(position, 0);
     let ctx = EngineMsg::BidCtx {
         bidder: bidder.account,
+        collateral_to: bidder.account,
         position,
         nonce: 0,
         max_debt_in: TARGET,

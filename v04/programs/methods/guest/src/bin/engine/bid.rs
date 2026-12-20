@@ -19,7 +19,8 @@
 //!      on (ADR-084); without it the token refuses (`token: Unauthorized`);
 //!    - `Transfer(penalty part)` from the bidder's holding to the buffer `(pda(E, BUFFER), T)`,
 //!      with the same grant;
-//!    - the payout from the vault (VAULT seed, R-8b's token exception): `Transfer(collateral_out)`,
+//!    - the payout from the vault to `collateral_to`'s holding (the bidder's own unless it named
+//!      another account; VAULT seed, R-8b's token exception): `Transfer(collateral_out)`,
 //!      or for the lot-emptying fill `Sweep { at_least: collateral_out }`, which pays donations
 //!      too (ADR-033) and refuses a vault below the booked remainder (R6 floor, ruling R-5e);
 //!    - at a chain end: `Settled` to the accounting, `Release` to the collateral actor and the
@@ -86,6 +87,7 @@ pub fn bid_ctx(
     );
     let ctx = EngineMsg::BidCtx {
         bidder: request.bidder,
+        collateral_to: request.collateral_to,
         position: request.position,
         nonce: request.nonce,
         max_debt_in: request.max_debt_in,
@@ -103,7 +105,10 @@ pub fn bid_ctx(
 
 /// `BidCtx` without the routing fields.
 pub struct BidCtxArgs {
+    /// Pays the charge.
     pub bidder: AccountId,
+    /// Is paid the collateral.
+    pub collateral_to: AccountId,
     pub position: AccountId,
     pub nonce: u64,
     pub quote: BidQuote,
@@ -143,9 +148,19 @@ pub fn on_bid_ctx(input: &ReceiveInput, c: &BidCtxArgs) -> Response {
     }
     let vault = vault_holding(e, a.token, me);
     let payout = if outcome.lot_empties {
-        token::sweep(vault, a.collateral_def, c.bidder, fill.collateral_out)
+        token::sweep(
+            vault,
+            a.collateral_def,
+            c.collateral_to,
+            fill.collateral_out,
+        )
     } else {
-        token::transfer(vault, a.collateral_def, c.bidder, fill.collateral_out)
+        token::transfer(
+            vault,
+            a.collateral_def,
+            c.collateral_to,
+            fill.collateral_out,
+        )
     };
     response = response.send(payout.with_pda_seeds([vault_seed(me)]));
     match outcome.end {

@@ -142,7 +142,7 @@ impl World {
     ///   one) and the debt auction;
     /// - `TakeDebt`: the clock, the debt auction, the accounting, the taker's token actor and
     ///   stablecoin holding, the stablecoin definition (burn), the protocol definition and the
-    ///   taker's protocol holding (mint);
+    ///   protocol holding of the take's `protocol_to` (mint);
     /// - `CloseDebt`: the clock, the debt auction and the accounting.
     pub fn debt_actors(&self, msg: &EngineMsg) -> Option<Vec<Actor>> {
         if let EngineMsg::StartDebt { config, nonce, .. } = msg {
@@ -154,12 +154,13 @@ impl World {
         }
         let (config, nonce, taker) = if let EngineMsg::TakeDebt {
             taker,
+            protocol_to,
             config,
             nonce,
             ..
         } = msg
         {
-            (*config, *nonce, Some(*taker))
+            (*config, *nonce, Some((*taker, *protocol_to)))
         } else if let EngineMsg::CloseDebt { config, nonce, .. } = msg {
             (*config, *nonce, None)
         } else {
@@ -171,14 +172,14 @@ impl World {
             debt_actor(self.engine, config, nonce),
             accounting_actor(self.engine, config),
         ];
-        if let Some(taker) = taker {
+        if let Some((taker, protocol_to)) = taker {
             let definition = protocol_def(self.engine, config);
             actors.extend([
                 Actor::new(taker, self.token),
                 self.holding(taker, self.stable_def),
                 Actor::new(self.stable_def, self.token),
                 Actor::new(definition, self.token),
-                self.holding(taker, definition),
+                self.holding(protocol_to, definition),
             ]);
         }
         Some(actors)
@@ -209,20 +210,22 @@ impl World {
 
     /// The actors a `TakeSurplus` / `CloseSurplus` at `config` touches: the config (root), the
     /// clock, the surplus auction, its vault's token actor and stablecoin holding, the
-    /// accounting; for a take also the taker's token actor, its protocol and stablecoin holdings
-    /// and the protocol definition (burn); for a close the buffer's stablecoin holding.
+    /// accounting; for a take also the taker's token actor and protocol holding, the protocol
+    /// definition (burn) and the stablecoin holding of the take's `coin_to`; for a close the
+    /// buffer's stablecoin holding.
     ///
     /// # Panics
     /// For any other message (not a system root).
     pub fn surplus_actors(&self, msg: &EngineMsg) -> Vec<Actor> {
         let (config, nonce, taker) = if let EngineMsg::TakeSurplus {
             taker,
+            coin_to,
             config,
             nonce,
             ..
         } = msg
         {
-            (*config, *nonce, Some(*taker))
+            (*config, *nonce, Some((*taker, *coin_to)))
         } else if let EngineMsg::CloseSurplus { config, nonce, .. } = msg {
             (*config, *nonce, None)
         } else {
@@ -238,7 +241,7 @@ impl World {
             self.holding(vault.account_id, self.stable_def),
             accounting_actor(self.engine, config),
         ];
-        let Some(taker) = taker else {
+        let Some((taker, coin_to)) = taker else {
             let buffer = buffer_holding(self.engine, self.token, config).account_id;
             actors.push(self.holding(buffer, self.stable_def));
             return actors;
@@ -248,7 +251,7 @@ impl World {
             Actor::new(taker, self.token),
             self.holding(taker, definition),
             Actor::new(definition, self.token),
-            self.holding(taker, self.stable_def),
+            self.holding(coin_to, self.stable_def),
         ]);
         actors
     }
@@ -453,15 +456,28 @@ impl World {
     }
 
     /// The `"taker"` signer takes `amount_coin` from surplus auction `nonce`, paying at most
-    /// `max_protocol_in`, claiming the world's time.
+    /// `max_protocol_in`, claiming the world's time; the stablecoin goes to the taker itself.
     pub fn take_surplus(
         &mut self,
         nonce: u64,
         amount_coin: u128,
         max_protocol_in: u128,
     ) -> Result<Vec<TransactionEvent>, LeeError> {
+        let taker = self.chain.key(TAKER).1;
+        self.take_surplus_to(taker, nonce, amount_coin, max_protocol_in)
+    }
+
+    /// [`World::take_surplus`] with the stablecoin paid to `coin_to`.
+    pub fn take_surplus_to(
+        &mut self,
+        coin_to: AccountId,
+        nonce: u64,
+        amount_coin: u128,
+        max_protocol_in: u128,
+    ) -> Result<Vec<TransactionEvent>, LeeError> {
         let msg = EngineMsg::TakeSurplus {
             taker: self.chain.key(TAKER).1,
+            coin_to,
             config: self.config.account_id,
             nonce,
             amount_coin,
@@ -531,7 +547,8 @@ impl World {
         self.take_debt_as(TAKER, nonce, amount_coin, min_protocol_out)
     }
 
-    /// The signer `label` takes from debt auction `nonce`, claiming the world's time.
+    /// The signer `label` takes from debt auction `nonce`, claiming the world's time; the
+    /// protocol tokens are minted to the taker itself.
     pub fn take_debt_as(
         &mut self,
         label: &str,
@@ -539,8 +556,22 @@ impl World {
         amount_coin: u128,
         min_protocol_out: u128,
     ) -> Result<Vec<TransactionEvent>, LeeError> {
+        let taker = self.chain.key(label).1;
+        self.take_debt_to((label, taker), nonce, amount_coin, min_protocol_out)
+    }
+
+    /// The signer `label` takes from debt auction `nonce`, claiming the world's time; the
+    /// protocol tokens are minted to `protocol_to`.
+    pub fn take_debt_to(
+        &mut self,
+        (label, protocol_to): (&str, AccountId),
+        nonce: u64,
+        amount_coin: u128,
+        min_protocol_out: u128,
+    ) -> Result<Vec<TransactionEvent>, LeeError> {
         let msg = EngineMsg::TakeDebt {
             taker: self.chain.key(label).1,
+            protocol_to,
             config: self.config.account_id,
             nonce,
             amount_coin,

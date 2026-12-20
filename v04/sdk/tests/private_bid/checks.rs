@@ -216,6 +216,7 @@ pub fn spend_receipts(b: &mut Bench, completed: &Completed) {
         one_time: OneTime::generate(),
         bid: BidArgs {
             bidder: AccountId::new([0; 32]),
+            collateral_to: AccountId::new([0; 32]),
             collateral_def: b.w.collateral_def,
             position: b.position,
             nonce: 0,

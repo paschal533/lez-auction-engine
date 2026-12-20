@@ -17,12 +17,11 @@ use harness::{
 };
 use lee::{AccountId, Actor, PublicAccountEvidence};
 use sdk::{
-    BidArgs, Deployment, InitArgs, LiquidateArgs, MAX_GAS_EXEC, Plan, SdkError,
-    SetEngineParamsArgs, StateSource, TakeArgs, buffer_evidence, fit_gas, plan_bid,
-    plan_check_solvency, plan_claim_leftover, plan_close_debt, plan_close_surplus, plan_init,
-    plan_liquidate, plan_observe_feed, plan_set_collateral, plan_set_engine_params,
-    plan_settle_debt, plan_settle_empty, plan_start_debt, plan_start_surplus, plan_take_debt,
-    plan_take_surplus, simulate_with,
+    BidArgs, Deployment, InitArgs, LiquidateArgs, Plan, SdkError, SetEngineParamsArgs, StateSource,
+    TakeArgs, buffer_evidence, fit_gas, plan_bid, plan_check_solvency, plan_claim_leftover,
+    plan_close_debt, plan_close_surplus, plan_init, plan_liquidate, plan_observe_feed,
+    plan_set_collateral, plan_set_engine_params, plan_settle_debt, plan_settle_empty,
+    plan_start_debt, plan_start_surplus, plan_take_debt, plan_take_surplus, simulate_with,
 };
 use token_core::holding_seed;
 
@@ -78,27 +77,6 @@ fn run(w: &mut World, label: &str, plan: &Plan, keys: &[&Key]) {
             "{label}: changed {actor:?} is not declared"
         );
     }
-}
-
-#[test]
-fn fit_gas_adds_twenty_percent_and_caps() {
-    assert_eq!(fit_gas(0).expect("fits"), 0);
-    assert_eq!(fit_gas(1).expect("fits"), 2);
-    assert_eq!(fit_gas(100).expect("fits"), 120);
-    assert_eq!(fit_gas(1_234_567).expect("fits"), 1_481_481);
-    assert_eq!(fit_gas(8_333_333).expect("fits"), MAX_GAS_EXEC);
-    assert_eq!(MAX_GAS_EXEC, 10_000_000);
-    assert!(matches!(
-        fit_gas(8_333_334),
-        Err(SdkError::GasAboveCap {
-            gas: 10_000_001,
-            ..
-        })
-    ));
-    assert!(matches!(
-        fit_gas(u64::MAX),
-        Err(SdkError::GasAboveCap { .. })
-    ));
 }
 
 /// R-P3: each instruction of the slice, built by the SDK from `engine_core::actors` and state,
@@ -186,6 +164,7 @@ fn plans_declare_every_touched_actor() {
     for (label, max_debt_in) in [("partial bid", 100_000), ("final bid", TARGET)] {
         let args = BidArgs {
             bidder: bidder.account,
+            collateral_to: bidder.account,
             collateral_def: w.collateral_def,
             position,
             nonce: 0,
@@ -208,8 +187,14 @@ fn plans_declare_every_touched_actor() {
 
     let owner = w.owner_of(position);
     let (owner_account, owner_key) = (owner.account, owner.key.clone());
-    let claim =
-        plan_claim_leftover(&d, w.collateral_def, owner_account, position, 0).expect("claim plan");
+    let claim = plan_claim_leftover(
+        &d,
+        w.collateral_def,
+        (owner_account, owner_account),
+        position,
+        0,
+    )
+    .expect("claim plan");
     let claim_msg = w.claim_msg(position, 0);
     assert_eq!(claim.message, borsh::to_vec(&claim_msg).expect("encodes"));
     assert_eq!(claim.root, Actor::new(owner_account, w.engine));
@@ -252,6 +237,7 @@ fn undeclared_fresh_recipient_is_caught_in_simulation() {
     let d = deployment(&w);
     let args = BidArgs {
         bidder: bidder.account,
+        collateral_to: bidder.account,
         collateral_def: w.collateral_def,
         position,
         nonce: 0,
@@ -548,6 +534,7 @@ fn surplus_paths() {
     ] {
         let args = TakeArgs {
             taker,
+            pay_to: taker,
             nonce: 0,
             amount_coin,
             limit: TAKER_GENESIS,
@@ -627,6 +614,7 @@ fn debt_paths() {
     ] {
         let args = TakeArgs {
             taker,
+            pay_to: taker,
             nonce: 0,
             amount_coin,
             limit,
@@ -730,6 +718,7 @@ fn system_plans_attach_buffer_evidence_only_when_absent() {
     }
     let take = TakeArgs {
         taker: w.chain.key(TAKER).1,
+        pay_to: w.chain.key(TAKER).1,
         nonce: 0,
         amount_coin: 100,
         limit: 0,

@@ -228,6 +228,7 @@ fn take_debt_row(rows: &mut Vec<Row>) {
     let (taker_key, taker) = w.chain.key(TAKER);
     let take = EngineMsg::TakeDebt {
         taker,
+        protocol_to: taker,
         config: w.config.account_id,
         nonce: 0,
         amount_coin: 500,

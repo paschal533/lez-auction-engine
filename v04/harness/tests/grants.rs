@@ -271,6 +271,7 @@ fn a_taker_pays_only_with_its_own_grant() {
     let taker = w.chain.key(TAKER).1;
     let take = EngineMsg::TakeSurplus {
         taker,
+        coin_to: taker,
         config: w.config.account_id,
         nonce: 0,
         amount_coin: 500,
@@ -288,6 +289,7 @@ fn a_taker_pays_only_with_its_own_grant() {
     w.start_debt(0).expect("starts");
     let take = EngineMsg::TakeDebt {
         taker,
+        protocol_to: taker,
         config: w.config.account_id,
         nonce: 0,
         amount_coin: 500,
@@ -477,6 +479,7 @@ fn a_surplus_takes_burn_carries_only_the_takers_token_grant() {
         .expect("the surplus auction starts");
     let take = EngineMsg::TakeSurplus {
         taker: w.chain.key(TAKER).1,
+        coin_to: w.chain.key(TAKER).1,
         config,
         nonce: 0,
         amount_coin: 500,
@@ -511,6 +514,7 @@ fn a_debt_takes_burn_carries_only_the_takers_token_grant() {
         .expect("the debt auction starts");
     let take = EngineMsg::TakeDebt {
         taker: w.chain.key(TAKER).1,
+        protocol_to: w.chain.key(TAKER).1,
         config,
         nonce: 0,
         amount_coin: 500,

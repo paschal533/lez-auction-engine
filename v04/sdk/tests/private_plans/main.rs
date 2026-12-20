@@ -90,6 +90,7 @@ fn one_time(byte: u8) -> OneTime {
 fn bid() -> BidArgs {
     BidArgs {
         bidder: id(0),
+        collateral_to: id(0),
         collateral_def: collateral_def(),
         position: id(0x50),
         nonce: 1,

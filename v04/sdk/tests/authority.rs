@@ -203,6 +203,7 @@ fn slice_plans_mark_least_authority() {
         &d,
         &BidArgs {
             bidder: bidder.account,
+            collateral_to: bidder.account,
             collateral_def: w.collateral_def,
             position,
             nonce: 0,
@@ -217,8 +218,14 @@ fn slice_plans_mark_least_authority() {
 
     let owner = w.owner_of(position);
     let (owner_account, owner_key) = (owner.account, owner.key.clone());
-    let claim =
-        plan_claim_leftover(&d, w.collateral_def, owner_account, position, 0).expect("claim plan");
+    let claim = plan_claim_leftover(
+        &d,
+        w.collateral_def,
+        (owner_account, owner_account),
+        position,
+        0,
+    )
+    .expect("claim plan");
     let owner_proxy = set([Actor::new(owner_account, w.engine)]);
     least(
         &mut w,
@@ -283,6 +290,7 @@ fn takes_mark_the_payers_token_actor() {
     least(&mut w, "start_surplus", &start, &[], &none);
     let take = TakeArgs {
         taker,
+        pay_to: taker,
         nonce: 0,
         amount_coin: 500,
         limit: TAKER_GENESIS,
@@ -309,6 +317,7 @@ fn takes_mark_the_payers_token_actor() {
     least(&mut w, "start_debt", &start, &[], &none);
     let take = TakeArgs {
         taker,
+        pay_to: taker,
         nonce: 0,
         amount_coin: 500,
         limit: 0,

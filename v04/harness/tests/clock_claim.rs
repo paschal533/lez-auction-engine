@@ -223,6 +223,7 @@ fn a_take_surplus_claim_outside_the_window_is_refused() {
     let taker = w.chain.key(TAKER).1;
     let take = |now_ms| EngineMsg::TakeSurplus {
         taker,
+        coin_to: taker,
         config: w.config.account_id,
         nonce: 0,
         amount_coin: 500,

@@ -162,6 +162,7 @@ fn forged(w: &World, attacker: AccountId) -> Vec<(Actor, EngineMsg, String)> {
             s,
             EngineMsg::SurplusTake {
                 taker: attacker,
+                coin_to: attacker,
                 amount_coin: u128::MAX,
                 max_protocol_in: u128::MAX,
                 now_ms: T0,
@@ -181,6 +182,7 @@ fn forged(w: &World, attacker: AccountId) -> Vec<(Actor, EngineMsg, String)> {
             d,
             EngineMsg::DebtTake {
                 taker: attacker,
+                protocol_to: attacker,
                 amount_coin: u128::MAX,
                 min_protocol_out: 0,
                 now_ms: T0,
@@ -442,6 +444,7 @@ fn rogue_config_conversations_land_only_on_its_own_actors() {
         &mut w,
         EngineMsg::TakeSurplus {
             taker: attacker,
+            coin_to: attacker,
             config: r,
             nonce: 0,
             amount_coin: 250,
@@ -487,6 +490,7 @@ fn rogue_config_conversations_land_only_on_its_own_actors() {
         },
         EngineMsg::TakeSurplus {
             taker: attacker,
+            coin_to: attacker,
             config: k,
             nonce: 0,
             amount_coin: 1,
@@ -505,6 +509,7 @@ fn rogue_config_conversations_land_only_on_its_own_actors() {
         },
         EngineMsg::TakeDebt {
             taker: attacker,
+            protocol_to: attacker,
             config: k,
             nonce: 0,
             amount_coin: 1,

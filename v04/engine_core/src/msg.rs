@@ -60,10 +60,12 @@ pub enum EngineMsg {
         now_ms: u64,
     },
     /// 3. A bid on the auction `(config, position, nonce)`, root at the collateral actor
-    ///    `collateral_actor(E, config, collateral_def)`. `bidder` pays the charge from, and is paid
-    ///    the collateral to, its own holding `(bidder, T)`, so it must sign (rows 5-6).
+    ///    `collateral_actor(E, config, collateral_def)`. `bidder` pays the charge from its own
+    ///    holding `(bidder, T)`, so it must sign (rows 5-6); the collateral is paid to
+    ///    `collateral_to`'s holding (the bidder itself, or any other account it names).
     Bid {
         bidder: AccountId,
+        collateral_to: AccountId,
         config: AccountId,
         collateral_def: AccountId,
         position: AccountId,
@@ -73,11 +75,13 @@ pub enum EngineMsg {
         now_ms: u64,
     },
     /// 4. The owner claims the leftover collateral of a settled auction, root at the owner's
-    ///    proxy `(owner, E)` (row 8).
+    ///    proxy `(owner, E)` (row 8); it is paid to `to`'s holding (the owner itself, or any
+    ///    other account it names), appended last.
     ClaimLeftover {
         config: AccountId,
         position: AccountId,
         nonce: u64,
+        to: AccountId,
     },
 
     // Internal variants (5 and up).
@@ -155,8 +159,10 @@ pub enum EngineMsg {
     /// 13. Collateral actor to auction: a bid with its observation context (rows 5-6): the bid
     ///     price `P`, the clock claim, the type's pause total after this (live) observation, and
     ///     the type's current `min_bid` and `chost` (v0.2.4 quotes with the current parameters).
+    ///     `bidder` pays, `collateral_to` is paid the collateral, as in the root `Bid`.
     BidCtx {
         bidder: AccountId,
+        collateral_to: AccountId,
         position: AccountId,
         nonce: u64,
         max_debt_in: u128,
@@ -266,10 +272,12 @@ pub enum EngineMsg {
         now_ms: u64,
     },
     /// 27. Root at `K` (row 11; v0.2.4 `take_surplus`): `taker` pays protocol tokens from its own
-    ///     holding (so it signs) for up to `amount_coin` stablecoin. `K` reads the clock to check
-    ///     the claim (ADR-083), probes the auction and sends it `SurplusTake`.
+    ///     holding (so it signs) for up to `amount_coin` stablecoin, paid to `coin_to`'s holding
+    ///     (the taker itself, or any other account it names). `K` reads the clock to check the
+    ///     claim (ADR-083), probes the auction and sends it `SurplusTake`.
     TakeSurplus {
         taker: AccountId,
+        coin_to: AccountId,
         config: AccountId,
         nonce: u64,
         amount_coin: u128,
@@ -293,9 +301,11 @@ pub enum EngineMsg {
         start_ms: u64,
         ref_ray: u128,
     },
-    /// 30. Config to its surplus auction: a take with the config's context.
+    /// 30. Config to its surplus auction: a take with the config's context; `taker` pays,
+    ///     `coin_to` is paid the stablecoin, as in the root `TakeSurplus`.
     SurplusTake {
         taker: AccountId,
+        coin_to: AccountId,
         amount_coin: u128,
         max_protocol_in: u128,
         now_ms: u64,
@@ -329,9 +339,11 @@ pub enum EngineMsg {
         now_ms: u64,
     },
     /// 35. Root at `K` (row 14; v0.2.4 `take_debt`): `taker` burns up to `amount_coin` of its own
-    ///     stablecoin (so it signs) for at least `min_protocol_out` freshly minted protocol tokens.
+    ///     stablecoin (so it signs) for at least `min_protocol_out` freshly minted protocol tokens,
+    ///     minted to `protocol_to`'s holding (the taker itself, or any other account it names).
     TakeDebt {
         taker: AccountId,
+        protocol_to: AccountId,
         config: AccountId,
         nonce: u64,
         amount_coin: u128,
@@ -353,9 +365,11 @@ pub enum EngineMsg {
         start_amount: u128,
         start_ms: u64,
     },
-    /// 38. Config to its debt auction: a take with the config's context.
+    /// 38. Config to its debt auction: a take with the config's context; `taker` pays,
+    ///     `protocol_to` is minted the protocol tokens, as in the root `TakeDebt`.
     DebtTake {
         taker: AccountId,
+        protocol_to: AccountId,
         amount_coin: u128,
         min_protocol_out: u128,
         now_ms: u64,
@@ -517,3 +531,7 @@ pub enum ClockReply {
 #[cfg(test)]
 #[path = "msg_tests.rs"]
 mod tests;
+
+#[cfg(test)]
+#[path = "msg_layout_tests.rs"]
+mod layout_tests;

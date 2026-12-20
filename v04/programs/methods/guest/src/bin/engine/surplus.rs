@@ -12,7 +12,8 @@
 //!   `WrongAccount("surplus_auction")`) and `SurplusTake`. `S` runs `auction_core`'s
 //!   `take_surplus` and sends the taker's protocol `Burn` (the taker signs; `SurplusTake` and the
 //!   `Burn` carry exactly its token-actor grant `(taker, T)`, ADR-084), the vault's
-//!   `Transfer` of the filled amount (`SURPVAULT` seed) and `SurplusTaken` to the accounting.
+//!   `Transfer` of the filled amount to `coin_to`'s holding (`SURPVAULT` seed) and
+//!   `SurplusTaken` to the accounting.
 //! - **Close** (root `CloseSurplus` at `K`): clock, probe, `SurplusClose`. `S` runs
 //!   `close_surplus`, ends, reads its vault holding and sends `Proceed` to itself; the reply from
 //!   exactly that holding fills the scratch; `Proceed` sweeps the whole balance (donations
@@ -143,7 +144,10 @@ fn root_at_config(
 
 /// `TakeSurplus` without its routing fields.
 pub struct TakeArgs {
+    /// Pays the protocol tokens.
     pub taker: AccountId,
+    /// Is paid the stablecoin.
+    pub coin_to: AccountId,
     pub amount_coin: u128,
     pub max_protocol_in: u128,
     pub now_ms: u64,
@@ -156,6 +160,7 @@ pub fn on_take_root(input: &ReceiveInput, at: (AccountId, u64), t: &TakeArgs) ->
     let lent = grants::lend_actor(input, Actor::new(t.taker, ctx.token));
     let take = EngineMsg::SurplusTake {
         taker: t.taker,
+        coin_to: t.coin_to,
         amount_coin: t.amount_coin,
         max_protocol_in: t.max_protocol_in,
         now_ms: t.now_ms,
@@ -189,8 +194,9 @@ fn load_from_config(input: &ReceiveInput, ctx: &SystemCtx) -> SurplusAuctionStat
     s
 }
 
-/// `SurplusTake` at the auction: v0.2.4's `take_surplus`, then the burn, the payout and the
-/// report. Token refusals (an unsigned taker, too few protocol tokens) are the token's.
+/// `SurplusTake` at the auction: v0.2.4's `take_surplus`, then the taker's burn, the payout to
+/// `coin_to` and the report. Token refusals (an unsigned taker, too few protocol tokens) are the
+/// token's.
 pub fn on_take(input: &ReceiveInput, t: &TakeArgs, ctx: &SystemCtx) -> Response {
     let s = load_from_config(input, ctx);
     let protocol = ctx
@@ -213,7 +219,7 @@ pub fn on_take(input: &ReceiveInput, t: &TakeArgs, ctx: &SystemCtx) -> Response 
     Response::set_state(next.encode())
         .send(token::burn(payer, protocol, tokens).with_grants(lent))
         .send(
-            token::transfer(vault, ctx.stable_def, t.taker, filled)
+            token::transfer(vault, ctx.stable_def, t.coin_to, filled)
                 .with_pda_seeds([surplus_vault_seed(me)]),
         )
         .send_sync(accounting_actor(e, s.config), &taken)

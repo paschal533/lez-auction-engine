@@ -63,8 +63,10 @@ pub enum ObserveThen {
 /// A bidder's `Bid`, as the collateral actor keeps it while it observes.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, BorshSerialize, BorshDeserialize)]
 pub struct BidRequestRec {
-    /// Pays from, and is paid to, its own holding `(bidder, T)`; must sign.
+    /// Pays from its own holding `(bidder, T)`; must sign.
     pub bidder: AccountId,
+    /// Is paid the collateral, to its holding.
+    pub collateral_to: AccountId,
     pub position: AccountId,
     pub nonce: u64,
     pub max_debt_in: u128,

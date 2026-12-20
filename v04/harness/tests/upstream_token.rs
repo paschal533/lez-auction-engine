@@ -88,5 +88,8 @@ fn upstream_token_creates_initialises_and_transfers_on_our_chain() {
         holding(&chain, token, holder).map(|h| h.balance),
         Some(SUPPLY - 400)
     );
-    assert_eq!(holding(&chain, token, receiver).map(|h| h.balance), Some(400));
+    assert_eq!(
+        holding(&chain, token, receiver).map(|h| h.balance),
+        Some(400)
+    );
 }

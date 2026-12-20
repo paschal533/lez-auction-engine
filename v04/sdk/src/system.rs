@@ -81,6 +81,9 @@ pub struct SetEngineParamsArgs {
 pub struct TakeArgs {
     /// The taker, who signs (its tokens pay).
     pub taker: AccountId,
+    /// Is paid what the take buys (the stablecoin of a surplus take, the protocol tokens of a
+    /// debt take); the taker itself, or any other account.
+    pub pay_to: AccountId,
     pub nonce: u64,
     pub amount_coin: u128,
     /// `max_protocol_in` for a surplus take, `min_protocol_out` for a debt take.
@@ -262,7 +265,8 @@ pub fn plan_start_surplus(
 /// `TakeSurplus` at the config, signed by the taker, whose token actor `(taker, T)` it marks
 /// `Signer` (ruling R13-9): config, clock, the auction, its vault's
 /// token actor and stablecoin holding, the accounting, the taker's token actor (the protocol
-/// burn) with its protocol and stablecoin holdings, the protocol definition.
+/// burn) with its protocol holding, the protocol definition, the stablecoin holding of
+/// `pay_to`.
 ///
 /// # Errors
 /// [`SdkError::Encode`] if the message does not encode.
@@ -278,10 +282,11 @@ pub fn plan_take_surplus(d: &Deployment, args: TakeArgs) -> Result<Plan, SdkErro
         d.holding(args.taker),
         d.holding_of(args.taker, d.protocol_def),
         d.holding(d.protocol_def),
-        d.holding_of(args.taker, d.stable_def),
+        d.holding_of(args.pay_to, d.stable_def),
     ];
     let msg = EngineMsg::TakeSurplus {
         taker: args.taker,
+        coin_to: args.pay_to,
         config: d.config.account_id,
         nonce: args.nonce,
         amount_coin: args.amount_coin,
@@ -368,7 +373,7 @@ pub fn plan_start_debt(
 /// `TakeDebt` at the config, signed by the taker, whose token actor `(taker, T)` it marks
 /// `Signer` (ruling R13-9): config, clock, the auction, the accounting,
 /// the taker's token actor and stablecoin holding, the stablecoin definition (the burn), the
-/// protocol definition and the taker's protocol holding (the mint through the config).
+/// protocol definition and the protocol holding of `pay_to` (the mint through the config).
 ///
 /// # Errors
 /// [`SdkError::Encode`] if the message does not encode.
@@ -382,10 +387,11 @@ pub fn plan_take_debt(d: &Deployment, args: TakeArgs) -> Result<Plan, SdkError> 
         d.holding_of(args.taker, d.stable_def),
         d.holding(d.stable_def),
         d.holding(d.protocol_def),
-        d.holding_of(args.taker, d.protocol_def),
+        d.holding_of(args.pay_to, d.protocol_def),
     ];
     let msg = EngineMsg::TakeDebt {
         taker: args.taker,
+        protocol_to: args.pay_to,
         config: d.config.account_id,
         nonce: args.nonce,
         amount_coin: args.amount_coin,

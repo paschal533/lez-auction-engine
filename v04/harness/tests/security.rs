@@ -149,6 +149,7 @@ impl Forged {
             // A bid at an absurd price: the whole lot for one unit.
             bid_ctx: EngineMsg::BidCtx {
                 bidder: w.keeper,
+                collateral_to: w.keeper,
                 position,
                 nonce: 0,
                 max_debt_in: 1,
@@ -496,6 +497,7 @@ fn engine_actor_at_an_attacker_account_cannot_either() {
     // position, which does not exist; the victim's auction is declared and untouched.
     let bid = EngineMsg::Bid {
         bidder: attacker,
+        collateral_to: attacker,
         config: rogue,
         collateral_def: def,
         position,

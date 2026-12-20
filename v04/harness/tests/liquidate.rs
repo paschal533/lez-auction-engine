@@ -23,7 +23,6 @@ use harness::{
 use lee::{AccountId, Actor};
 use mock_host_core::{Params, Position, TAG_PARAMS};
 use risk_core::{RiskArgs, RiskError};
-use token_core::TokenMsg;
 
 const COLLATERAL: u128 = 500_000;
 const DEBT: u128 = 600_000;
@@ -232,20 +231,8 @@ fn liquidate_with_now_outside_the_clock_window_reverts() {
 fn donation_to_the_host_vault_does_not_block_liquidation() {
     let (mut w, position) = world_with_position();
     let donation = 1_000;
-    let (whale, host_vault) = (Actor::new(w.whale, w.token), w.host_vault(position));
-    let donate = TokenMsg::Transfer {
-        definition: w.collateral_def,
-        to: host_vault.account_id,
-        amount: donation,
-    };
-    let key = w.whale_key.clone();
-    let actors = [
-        whale,
-        w.holding(w.whale, w.collateral_def),
-        w.holding(host_vault.account_id, w.collateral_def),
-    ];
-    w.chain
-        .send(whale, &actors, &[&key], &donate)
+    let host_vault = w.host_vault(position);
+    w.transfer(w.whale, w.collateral_def, host_vault.account_id, donation)
         .expect("the whale donates into the host vault");
 
     w.liquidate(position, 0)

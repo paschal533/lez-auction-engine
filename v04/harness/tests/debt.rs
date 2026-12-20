@@ -29,7 +29,7 @@ use harness::{
 };
 use lee::{AccountId, Actor, error::LeeError};
 use lee_core::program::TransactionEvent;
-use token_core::{Definition, TokenMsg};
+use token_core::TokenMsg;
 
 /// The chain time the tests start at, ms.
 const T0: u64 = 1_000_000;
@@ -102,11 +102,7 @@ fn protocol_balance(w: &mut World, label: &str) -> u128 {
 }
 
 fn supply(w: &World, definition: AccountId) -> u128 {
-    w.chain
-        .raw_state(Actor::new(definition, w.token))
-        .and_then(|bytes| Definition::decode(&bytes))
-        .expect("a token definition")
-        .supply
+    w.supply(definition)
 }
 
 fn settle_all(w: &mut World) {

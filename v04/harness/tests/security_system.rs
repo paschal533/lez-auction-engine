@@ -33,7 +33,7 @@ use harness::{
 };
 use lee::{AccountId, Actor};
 use lee_core::program::StateReply;
-use token_core::{DebitAction, Definition, TokenMsg};
+use token_core::{DebitAction, TokenMsg};
 
 /// The chain time the tests start at, ms.
 const T0: u64 = 1_000_000;
@@ -58,10 +58,7 @@ fn wrong(name: &'static str) -> String {
 }
 
 fn stable_supply(w: &World) -> u128 {
-    w.chain
-        .state::<Definition>(Actor::new(w.stable_def, w.token))
-        .expect("the stablecoin definition")
-        .supply
+    w.supply(w.stable_def)
 }
 
 fn states(w: &World, actors: &[Actor]) -> Vec<Option<Vec<u8>>> {

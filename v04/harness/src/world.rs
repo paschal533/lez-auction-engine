@@ -4,6 +4,8 @@
 //! [`World::bare`] stops before the engine is initialised; [`World::new`] also runs `Init` and
 //! `SetCollateral` through the admin's signer proxy and binds the host to the config actor.
 
+use std::collections::BTreeMap;
+
 use auction_engine_params::args::{CollateralArgs, EngineParamsArgs};
 use engine_core::{
     actors::{
@@ -109,6 +111,8 @@ pub struct World {
     /// [`World::send_engine`] when the config's `Init` applies, 0 before (and without a genesis).
     /// `invariants::check` asserts the definition's supply against it.
     pub protocol_genesis: u128,
+    /// The definition each registered identity's own account holds (`holdings`).
+    pub(crate) homes: BTreeMap<AccountId, AccountId>,
 }
 
 impl World {
@@ -177,8 +181,11 @@ impl World {
             keeper_key,
             now_ms: 0,
             protocol_genesis: 0,
+            homes: BTreeMap::new(),
             chain,
         };
+        w.set_home(whale, collateral_def);
+        w.set_home(keeper, collateral_def);
 
         let cdef = Actor::new(collateral_def, token);
         let new_collateral = TokenMsg::NewDefinition {
@@ -572,6 +579,7 @@ impl World {
         let (key, owner) = self.chain.key(label);
         self.chain.fund(owner, 1);
         let (token, host, cdef) = (self.token, self.host_prog, self.collateral_def);
+        self.set_home(owner, cdef);
         let (owner_actor, proxy) = (Actor::new(owner, token), Actor::new(owner, host));
         let owner_collateral = self.holding(owner, cdef);
         let position = Actor::new(position_id(host, owner), host);
@@ -607,6 +615,7 @@ impl World {
 
         let generate = self.host_proxied(HostMsg::GenerateDebt {
             normalized_debt: debt,
+            to: owner,
         });
         let sdef = Actor::new(self.stable_def, token);
         let owner_stable = self.holding(owner, self.stable_def);

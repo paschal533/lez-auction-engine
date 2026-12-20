@@ -35,7 +35,6 @@ use engine_core::{
 };
 use lee::Actor;
 use risk_core::TWAP_CAPACITY;
-use token_core::Definition;
 
 use crate::World;
 
@@ -242,8 +241,7 @@ fn check_booked_identity(acc: &AccountingState) {
 /// The protocol definition's supply is the genesis plus what the accounting booked as minted,
 /// less what it booked as burned (no-op before `Init` creates the definition).
 fn check_protocol_supply(w: &World, acc: &AccountingState) {
-    let definition = Actor::new(w.protocol_def(), w.token);
-    let Some(def) = decoded(w, definition, Definition::decode) else {
+    let Some(supply) = w.try_supply(w.protocol_def()) else {
         return;
     };
     let booked = w
@@ -252,7 +250,7 @@ fn check_protocol_supply(w: &World, acc: &AccountingState) {
         .and_then(|sum| sum.checked_sub(acc.total_protocol_burned))
         .expect("protocol supply: booked burns never exceed genesis + mints");
     assert_eq!(
-        def.supply, booked,
+        supply, booked,
         "protocol supply == genesis {} + minted {} − burned {}",
         w.protocol_genesis, acc.total_protocol_minted, acc.total_protocol_burned
     );

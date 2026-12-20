@@ -96,6 +96,7 @@ impl World {
             .expect("the position opens");
         let generate = proxied(HostMsg::GenerateDebt {
             normalized_debt: debt,
+            to: owner,
         });
         let actors = [
             proxy,

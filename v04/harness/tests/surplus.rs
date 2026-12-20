@@ -20,7 +20,6 @@ use harness::{
 };
 use lee::{AccountId, Actor, error::LeeError};
 use lee_core::program::{StateReply, TransactionEvent};
-use token_core::Definition;
 
 /// The protocol token's genesis supply, held by the taker.
 const GENESIS: u128 = 10_000;
@@ -99,11 +98,7 @@ fn protocol_balance(w: &mut World) -> u128 {
 }
 
 fn supply(w: &World, definition: AccountId) -> u128 {
-    w.chain
-        .raw_state(Actor::new(definition, w.token))
-        .and_then(|bytes| Definition::decode(&bytes))
-        .expect("a token definition")
-        .supply
+    w.supply(definition)
 }
 
 #[test]

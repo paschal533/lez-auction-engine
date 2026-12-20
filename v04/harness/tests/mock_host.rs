@@ -209,13 +209,25 @@ impl World {
     }
 
     fn generate_debt(&mut self, normalized_debt: u128) -> Result<Vec<TransactionEvent>, LeeError> {
-        let msg = self.proxied(HostMsg::GenerateDebt { normalized_debt });
+        self.generate_debt_to(self.owner_holding, normalized_debt)
+    }
+
+    /// The owner generates `normalized_debt`, minted to the token actor `to`.
+    fn generate_debt_to(
+        &mut self,
+        to: Actor,
+        normalized_debt: u128,
+    ) -> Result<Vec<TransactionEvent>, LeeError> {
+        let msg = self.proxied(HostMsg::GenerateDebt {
+            normalized_debt,
+            to: to.account_id,
+        });
         let actors = [
             self.proxy,
             self.params,
             self.position,
             self.stable_def,
-            self.holding(self.owner_holding, self.stable_def),
+            self.holding(to, self.stable_def),
         ];
         let proxy = self.proxy;
         self.chain.send(proxy, &actors, &[&self.owner_key], &msg)
@@ -344,6 +356,25 @@ fn open_position_and_generate_debt_mint_stablecoin() {
         .expect("stable definition")
         .supply;
     assert_eq!(supply, DEBT);
+}
+
+/// The debt is the owner's; the stablecoin goes to the account `GenerateDebt` names.
+#[test]
+fn generate_debt_mints_to_the_named_account() {
+    let mut w = World::new(true);
+    let (owner, sdef) = (w.owner, w.stable_def);
+    let (_, payee) = w.chain.key("payee");
+    let payee = Actor::new(payee, sdef.program_account_id);
+    w.open(owner, COLLATERAL, true).expect("the position opens");
+
+    w.generate_debt_to(payee, DEBT).expect("debt is generated");
+
+    assert_eq!(
+        w.position_state(),
+        Some(w.expected_position(COLLATERAL, DEBT))
+    );
+    assert_eq!(w.balance(payee, sdef), DEBT);
+    assert_eq!(w.balance(w.owner_holding, sdef), 0);
 }
 
 #[test]
@@ -634,6 +665,7 @@ fn add_debt_from_another_params_actor_reverts() {
         params: rogue.params.account_id,
         message: Box::new(HostMsg::GenerateDebt {
             normalized_debt: DEBT,
+            to: w.owner,
         }),
     };
     let actors = [

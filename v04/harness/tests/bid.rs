@@ -23,7 +23,6 @@ use harness::{
     world::{Forward, RAY},
 };
 use lee::{AccountId, Actor};
-use token_core::{Definition, TokenMsg};
 
 const COLLATERAL: u128 = 500_000;
 const DEBT: u128 = 600_000;
@@ -86,10 +85,7 @@ fn config_state(w: &World) -> ConfigState {
 }
 
 fn stable_supply(w: &World) -> u128 {
-    w.chain
-        .state::<Definition>(Actor::new(w.stable_def, w.token))
-        .expect("the stablecoin definition")
-        .supply
+    w.supply(w.stable_def)
 }
 
 fn vault_balance(w: &World, position: AccountId) -> u128 {
@@ -128,21 +124,8 @@ fn snapshot(w: &World, position: AccountId, bidder: &Bidder) -> Snapshot {
 
 /// The whale sends `amount` collateral straight into the auction vault.
 fn donate_to_vault(w: &mut World, position: AccountId, amount: u128) {
-    let whale = Actor::new(w.whale, w.token);
-    let vault = w.vault(position, 0);
-    let donate = TokenMsg::Transfer {
-        definition: w.collateral_def,
-        to: vault.account_id,
-        amount,
-    };
-    let key = w.whale_key.clone();
-    let actors = [
-        whale,
-        w.holding(w.whale, w.collateral_def),
-        w.holding(vault.account_id, w.collateral_def),
-    ];
-    w.chain
-        .send(whale, &actors, &[&key], &donate)
+    let vault = w.vault(position, 0).account_id;
+    w.transfer(w.whale, w.collateral_def, vault, amount)
         .expect("the donation lands");
 }
 

@@ -20,7 +20,7 @@ use harness::{
     world::{Forward, SALT},
 };
 use lee::{Actor, PublicAccountEvidence};
-use token_core::{Definition, holding_seed};
+use token_core::holding_seed;
 
 /// The shortfall [`World::book_shortfall`] books.
 const SHORTFALL: u128 = 10_000;
@@ -28,11 +28,7 @@ const SHORTFALL: u128 = 10_000;
 const DONATION: u128 = 300;
 
 fn stable_supply(w: &World) -> u128 {
-    w.chain
-        .raw_state(Actor::new(w.stable_def, w.token))
-        .and_then(|bytes| Definition::decode(&bytes))
-        .expect("the stablecoin definition")
-        .supply
+    w.supply(w.stable_def)
 }
 
 fn buffer_balance(w: &World) -> u128 {

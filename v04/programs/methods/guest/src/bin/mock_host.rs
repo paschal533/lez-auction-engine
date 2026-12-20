@@ -94,7 +94,10 @@ fn handle_message(input: &ReceiveInput) -> Response {
             Response::set_state(encode(&params))
         }
         HostMsg::OpenPosition { owner, collateral } => open_position(input, owner, collateral),
-        HostMsg::GenerateDebt { normalized_debt } => generate_debt(input, normalized_debt),
+        HostMsg::GenerateDebt {
+            normalized_debt,
+            to,
+        } => generate_debt(input, normalized_debt, to),
         HostMsg::LiquidatePosition {
             position,
             custody,
@@ -209,7 +212,8 @@ fn open_position(input: &ReceiveInput, owner: AccountId, collateral: u128) -> Re
         .send(SyncMessage::new(payer, &deposit).with_grants(lent))
 }
 
-fn generate_debt(input: &ReceiveInput, normalized_debt: u128) -> Response {
+/// The debt is added to the position of the proxied owner; the stablecoin is minted to `to`.
+fn generate_debt(input: &ReceiveInput, normalized_debt: u128, to: AccountId) -> Response {
     let params = load_params(input);
     assert!(!params.is_frozen, "host: Frozen");
     let owner = proxied_owner(input);
@@ -217,7 +221,7 @@ fn generate_debt(input: &ReceiveInput, normalized_debt: u128) -> Response {
     let add = HostMsg::AddDebt { normalized_debt };
     // Accumulator = 1: the minted (nominal) debt equals the normalized debt.
     let mint = TokenMsg::MintTo {
-        to: owner,
+        to,
         amount: normalized_debt,
     };
     Response::keep_state()

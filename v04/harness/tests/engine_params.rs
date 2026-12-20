@@ -24,7 +24,6 @@ use harness::{
 };
 use lee::{AccountId, Actor};
 use risk_core::{RiskArgs, RiskError};
-use token_core::{Definition, TokenMsg};
 
 /// The genesis supply of the protocol token.
 const GENESIS: u128 = 10_000;
@@ -49,10 +48,16 @@ fn collateral_state(w: &World) -> CollateralState {
         .expect("a collateral state")
 }
 
-fn definition(w: &World) -> Option<Definition> {
-    w.chain
-        .raw_state(Actor::new(w.protocol_def(), w.token))
-        .map(|bytes| Definition::decode(&bytes).expect("a token definition"))
+/// The protocol definition's supply and the account that may mint it; `None` before `Init`.
+fn definition(w: &World) -> Option<(u128, Option<AccountId>)> {
+    let protocol_def = w.protocol_def();
+    w.try_supply(protocol_def)
+        .map(|supply| (supply, w.mint_authority(protocol_def)))
+}
+
+/// A protocol definition of `supply` whose minter is the config `K`.
+fn minted_by_k(w: &World, supply: u128) -> Option<(u128, Option<AccountId>)> {
+    Some((supply, Some(w.config.account_id)))
 }
 
 /// `World::bare()` initialised with `params`, the protocol token's genesis going to a fresh
@@ -108,7 +113,7 @@ fn init_creates_the_protocol_definition_with_minter_k() {
     let protocol_def = w.protocol_def();
     assert_eq!(
         definition(&w),
-        Some(Definition::new(GENESIS, Some(w.config))),
+        minted_by_k(&w, GENESIS),
         "minter is the config actor K"
     );
     assert_eq!(w.balance(taker, protocol_def), GENESIS);
@@ -117,15 +122,12 @@ fn init_creates_the_protocol_definition_with_minter_k() {
     // Disabled: the config names no protocol token, but the definition exists all the same.
     let (w, taker) = initialised_with(World::engine_params());
     assert_eq!(config_state(&w).protocol_token, None);
-    assert_eq!(
-        definition(&w),
-        Some(Definition::new(GENESIS, Some(w.config)))
-    );
+    assert_eq!(definition(&w), minted_by_k(&w, GENESIS));
     assert_eq!(w.balance(taker, w.protocol_def()), GENESIS);
 
     // Without a genesis the definition starts with no supply.
     let w = configured();
-    assert_eq!(definition(&w), Some(Definition::new(0, Some(w.config))));
+    assert_eq!(definition(&w), minted_by_k(&w, 0));
 }
 
 #[test]
@@ -134,20 +136,7 @@ fn protocol_definition_cannot_be_pre_blocked() {
     let protocol_def = w.protocol_def();
     // The whale credits the derivable definition account before `Init` (ADR-062: the credit
     // lands in the account's holding of the collateral, never at `(protocol_def, T)`).
-    let whale = Actor::new(w.whale, w.token);
-    let transfer = TokenMsg::Transfer {
-        definition: w.collateral_def,
-        to: protocol_def,
-        amount: 1,
-    };
-    let actors = [
-        whale,
-        w.holding(w.whale, w.collateral_def),
-        w.holding(protocol_def, w.collateral_def),
-    ];
-    let key = w.whale_key.clone();
-    w.chain
-        .send(whale, &actors, &[&key], &transfer)
+    w.transfer(w.whale, w.collateral_def, protocol_def, 1)
         .expect("anyone may credit the derivable account");
     assert_eq!(w.balance(protocol_def, w.collateral_def), 1);
     assert_eq!(definition(&w), None);
@@ -156,7 +145,7 @@ fn protocol_definition_cannot_be_pre_blocked() {
     w.send_engine(w.admin, &[&key], &init)
         .expect("the credit does not block Init");
     invariants::check(&w);
-    assert_eq!(definition(&w), Some(Definition::new(0, Some(w.config))));
+    assert_eq!(definition(&w), minted_by_k(&w, 0));
 }
 
 #[test]

@@ -11,7 +11,7 @@ use engine_core::{
 use lee::{AccountId, Actor, error::LeeError};
 use lee_core::program::TransactionEvent;
 use mock_host_core::{Params, TAG_PARAMS};
-use token_core::{TokenMsg, holding_actor};
+use token_core::holding_actor;
 
 use crate::{
     Key, World,
@@ -234,20 +234,8 @@ impl World {
     /// The whale funds the vault of auction 0 of `(config, position)` with `amount` collateral,
     /// so a scripted seizure is really in custody.
     pub fn fund_vault(&mut self, config: AccountId, position: AccountId, amount: u128) {
-        let whale = Actor::new(self.whale, self.token);
-        let donate = TokenMsg::Transfer {
-            definition: self.collateral_def,
-            to: self.vault_of(config, position).account_id,
-            amount,
-        };
-        let actors = [
-            whale,
-            self.holding(self.whale, self.collateral_def),
-            self.vault_collateral_of(config, position),
-        ];
-        let key = self.whale_key.clone();
-        self.chain
-            .send(whale, &actors, &[&key], &donate)
+        let vault = self.vault_of(config, position).account_id;
+        self.transfer(self.whale, self.collateral_def, vault, amount)
             .expect("the vault is funded");
     }
 

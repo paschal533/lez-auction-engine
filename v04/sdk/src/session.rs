@@ -696,6 +696,7 @@ impl Setup {
         let [position, _, _] = self.seized_actors(owner);
         let generate = self.proxied(HostMsg::GenerateDebt {
             normalized_debt: debt,
+            to: owner,
         });
         let actors = vec![
             proxy,

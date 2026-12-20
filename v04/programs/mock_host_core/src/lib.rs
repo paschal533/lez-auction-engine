@@ -53,9 +53,12 @@ pub enum HostMsg {
     /// At `P`, forwarded by the owner's proxy. Creates the position and moves `collateral` from
     /// the owner's holding to the vault. `owner` must be the proxy's account.
     OpenPosition { owner: AccountId, collateral: u128 },
-    /// At `P`, forwarded by the owner's proxy. Adds debt and mints that much stablecoin to the
-    /// owner (accumulator = 1, so nominal = normalized).
-    GenerateDebt { normalized_debt: u128 },
+    /// At `P`, forwarded by the owner's proxy. Adds debt to the owner's position and mints that
+    /// much stablecoin to `to` (accumulator = 1, so nominal = normalized).
+    GenerateDebt {
+        normalized_debt: u128,
+        to: AccountId,
+    },
     /// At `P`, only from exactly the bound engine actor. Reads the oracle; if the position is
     /// unsafe at `min_cr_ray`, moves the collateral of [`seize_parts`] from the vault to
     /// `(custody, T)`, takes that part of the position's debt (all of it, zeroing the position,
@@ -318,6 +321,18 @@ mod tests {
 
     fn account(byte: u8) -> AccountId {
         AccountId::new([byte; 32])
+    }
+
+    #[test]
+    fn generate_debt_encoding_is_variant_three_then_the_debt_and_the_recipient() {
+        let msg = HostMsg::GenerateDebt {
+            normalized_debt: 7,
+            to: account(9),
+        };
+        let mut expected = vec![3_u8];
+        expected.extend_from_slice(&7_u128.to_le_bytes());
+        expected.extend_from_slice(&[9; 32]);
+        assert_eq!(borsh::to_vec(&msg).expect("encodes"), expected);
     }
 
     #[test]

@@ -18,7 +18,6 @@ use harness::{
 use lee::{AccountId, Actor, error::LeeError};
 use lee_core::program::TransactionEvent;
 use mock_host_core::{HostMsg, position_id};
-use token_core::{Definition, TokenMsg};
 
 /// The shortfall [`World::book_shortfall`] books.
 const U: u128 = 10_000;
@@ -84,11 +83,7 @@ fn token_world(params: EngineParamsArgs) -> World {
 }
 
 fn stable_supply(w: &World) -> u128 {
-    w.chain
-        .raw_state(Actor::new(w.stable_def, w.token))
-        .and_then(|bytes| Definition::decode(&bytes))
-        .expect("the stablecoin definition")
-        .supply
+    w.supply(w.stable_def)
 }
 
 fn buffer_balance(w: &World) -> u128 {
@@ -105,19 +100,7 @@ fn donate_buffer(w: &mut World, amount: u128) {
 /// frozen host too).
 fn pay_buffer(w: &mut World, funder: &Bidder, amount: u128) {
     let (sdef, buffer) = (w.stable_def, w.buffer().account_id);
-    let from = Actor::new(funder.account, w.token);
-    let transfer = TokenMsg::Transfer {
-        definition: sdef,
-        to: buffer,
-        amount,
-    };
-    let actors = [
-        from,
-        w.holding(funder.account, sdef),
-        w.holding(buffer, sdef),
-    ];
-    w.chain
-        .send(from, &actors, &[&funder.key], &transfer)
+    w.transfer(funder.account, sdef, buffer, amount)
         .expect("the funder pays the buffer");
     invariants::check(w);
 }
@@ -143,6 +126,7 @@ fn generate_debt(w: &mut World, label: &str, amount: u128) -> Sent {
         params: w.params.account_id,
         message: Box::new(HostMsg::GenerateDebt {
             normalized_debt: amount,
+            to: owner,
         }),
     };
     let actors = [

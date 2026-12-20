@@ -16,8 +16,9 @@
 //!   `SurplusTaken` to the accounting.
 //! - **Close** (root `CloseSurplus` at `K`): clock, probe, `SurplusClose`. `S` runs
 //!   `close_surplus`, ends, reads its vault holding and sends `Proceed` to itself; the reply from
-//!   exactly that holding fills the scratch; `Proceed` sweeps the whole balance (donations
-//!   included, ADR-033) back to the buffer if any, and reports `SurplusReturned`.
+//!   exactly that holding fills the scratch; `Proceed` transfers exactly the balance read
+//!   (so the whole balance, donations included; ADR-033, ADR-090) back to the buffer if any,
+//!   and reports `SurplusReturned`.
 //!
 //! The accounting accepts `SurplusTaken` / `SurplusReturned` only from the auction its own config
 //! derives for the reported nonce.
@@ -269,7 +270,8 @@ pub fn on_reply(input: &ReceiveInput) -> Option<Response> {
 }
 
 /// The close's sentinel at the auction (the caller checked it came from the actor itself): the
-/// vault's balance must be in; clear the scratch, sweep the balance to the buffer and report it.
+/// vault's balance must be in; clear the scratch, transfer the balance read to the buffer and
+/// report it.
 pub fn proceed(input: &ReceiveInput) -> Response {
     let s = SurplusAuctionState::decode(input.pre_state.as_ref())
         .unwrap_or_else(|| fail(EngineError::WrongAccount("surplus_auction")));
@@ -290,8 +292,8 @@ pub fn proceed(input: &ReceiveInput) -> Response {
     let mut response = Response::set_state(SurplusAuctionState { close: None, ..s }.encode());
     if amount > 0 {
         let vault = surplus_vault_holding(e, close.vault.program_account_id, me);
-        let sweep = token::sweep(vault, close.stable_def, close.buffer, amount);
-        response = response.send(sweep.with_pda_seeds([surplus_vault_seed(me)]));
+        let back = token::transfer(vault, close.stable_def, close.buffer, amount);
+        response = response.send(back.with_pda_seeds([surplus_vault_seed(me)]));
     }
     response.send_sync(accounting, &returned)
 }

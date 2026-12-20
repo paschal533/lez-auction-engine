@@ -2557,3 +2557,37 @@ The owner decided on 2026-12-19: (a), P1 and H1.
 Accepted 2026-12-19 (owner's decision; closes D16-7 and D16-8). A note raising the confidence value, a readable spot price and the lag with upstream is drafted, kept outside this repository, and has not been sent.
 
 ---
+
+## ADR-090: The Engine Pays Exact Amounts From Its Vaults; a Donation to a Vault Stays There (Amends ADR-033)
+
+**Context**
+ADR-033 made the terminal payouts of the 0.4 engine sweeps: a bid that emptied the lot, `ClaimLeftover` and the surplus close each sent our token's `Sweep { definition, to, at_least }`, which moves a holding's whole balance and refuses a balance below `at_least`. A donation to a vault was therefore paid to whoever the sweep paid. ADR-089 moves the engine to upstream's token, which has `Transfer { to, amount }` and no message that moves a whole balance. The engine must not depend on a message its token will not have. This change is made while the engine is still on our token, so that the later change of token is mechanical (plan item T5-7).
+
+**Options**
+- (A) Keep the sweeps by reading the vault's balance first and transferring what was read. Rejected for the auction vault: a read costs a reply and a `Proceed` step in every emptying bid and every claim, to pay out tokens the books do not know.
+- (B) Transfer exactly the amount on the engine's books. Chosen.
+
+**Decision**
+- A bid that empties the lot transfers exactly `collateral_out` from the auction vault, as every other bid does. The two branches are one.
+- `ClaimLeftover` transfers exactly `leftover_claimable − leftover_claimed`.
+- The surplus close is unchanged in effect. It already reads the surplus vault's balance before it pays, and it now transfers exactly the balance it read, so the whole balance still returns to the buffer and is booked in `total_surplus_returned`.
+- A vault that holds less than the booked amount fails the transfer and the transaction reverts, as the sweep's `at_least` did.
+- The engine no longer builds a `Sweep` (`engine/token.rs`). `TokenMsg::Sweep` stays in our token program, and the mock host still uses it for its own seizure.
+- ADR-033 is amended in its first two clauses only. `settle_debt` still burns from the buffer's read balance, `settle_empty` still moves nothing, and balances are still compared with `>=` only.
+
+**Trade-offs**
+- Tokens sent to an auction vault by mistake are not recoverable through the engine. No message pays them out: the bid and the claim pay booked amounts, and a second claim fails with `NothingToClaim`. This includes a donation made to a host vault before the seizure, which arrives in the auction vault unbooked. It is the donor's loss and changes no booked number.
+- The surplus vault is the exception, because its close reads the balance first. A donation made after the close stays there like any other.
+- A settled auction's vault is no longer known to be empty. The R6 invariant was already a floor (the vault holds at least what the books say is still owed), so it did not change.
+- The engine's image changes.
+
+**Evidence**
+- `v04/harness/tests/bid.rs`: `lot_emptying_final_bid_pays_the_booked_lot_leaves_a_donation_and_books_the_shortfall`, `a_lot_emptying_bid_pays_the_booked_lot_to_the_named_account_and_leaves_a_donation` and `claim_leftover_only_by_the_owner_once_pays_the_booked_leftover_and_leaves_a_donation` donate 7 to the vault and find the recipient paid the booked amount and 7 left in the vault. Their new assertions failed against the sweeping engine before the change.
+- `v04/harness/tests/surplus.rs`: `donation_to_a_future_surplus_vault_is_returned_and_booked`, unchanged, still finds the whole balance returned.
+- Run on 2026-12-20 in dev mode, on our token: all 44 harness test targets and all 12 SDK test targets pass, and clippy reports nothing.
+- Not run: anything on upstream's token or on a sequencer.
+
+**Status**
+Accepted 2026-12-20 (Plan 16, T5-7). Amends ADR-033.
+
+---

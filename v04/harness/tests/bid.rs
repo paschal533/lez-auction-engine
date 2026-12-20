@@ -6,7 +6,7 @@
 //! `min(5 + 600, 50, 60_000) × 0.5 = 25`, lot 499_975, discount 2 % at t = 0. A bidder holds
 //! 1_000_000 stablecoin.
 //!
-//! The lot-emptying case (Sweep) uses 400_000 / 600_000 at R = oracle = 2 (the mock host judges
+//! The lot-emptying case uses 400_000 / 600_000 at R = oracle = 2 (the mock host judges
 //! safety by the oracle price, so v0.2.4's 500_000 position would be safe at 2): reward 100,
 //! lot 399_900, and the lot binds at `ceil(399_900 × 0.98 / 2) = 195_951`.
 
@@ -205,7 +205,7 @@ fn partial_bid_then_final_bid_settles_once() {
     assert_eq!(
         vault_balance(&w, position),
         left,
-        "the target binds: no sweep"
+        "the target binds: the lot is not emptied"
     );
     assert_eq!(
         (
@@ -346,7 +346,7 @@ fn a_stale_feed_stops_the_bid() {
 }
 
 #[test]
-fn lot_emptying_final_bid_sweeps_the_vault_and_books_the_shortfall() {
+fn lot_emptying_final_bid_pays_the_booked_lot_leaves_a_donation_and_books_the_shortfall() {
     let (mut w, position, bidder) = liquidated_at(2 * RAY, 400_000);
     let lot = 400_000 - 100;
     assert_eq!(vault_balance(&w, position), lot);
@@ -370,10 +370,14 @@ fn lot_emptying_final_bid_sweeps_the_vault_and_books_the_shortfall() {
     assert_eq!(w.stable_balance(bidder.account), FUNDS - charged);
     assert_eq!(
         w.collateral_balance(bidder.account),
-        lot + 7,
-        "the sweep pays the donation too (ADR-033)"
+        lot,
+        "the bidder is paid exactly the booked lot (ADR-090)"
     );
-    assert_eq!(vault_balance(&w, position), 0);
+    assert_eq!(
+        vault_balance(&w, position),
+        7,
+        "the donation stays in the vault"
+    );
     let acc = accounting(&w);
     assert_eq!(
         (
@@ -426,9 +430,10 @@ fn a_bid_pays_the_collateral_to_the_named_account() {
     assert_eq!(vault_balance(&w, position), LOT - OUT_100K);
 }
 
-/// The lot-emptying fill's `Sweep` goes to the named account too, donation included.
+/// The lot-emptying fill pays the named account too: exactly the booked lot, and a donation
+/// stays in the vault (ADR-090).
 #[test]
-fn a_lot_emptying_bid_sweeps_the_vault_to_the_named_account() {
+fn a_lot_emptying_bid_pays_the_booked_lot_to_the_named_account_and_leaves_a_donation() {
     let (mut w, position, bidder) = liquidated_at(2 * RAY, 400_000);
     let recipient = w.chain.key("collateral-recipient").1;
     donate_to_vault(&mut w, position, 7);
@@ -440,14 +445,19 @@ fn a_lot_emptying_bid_sweeps_the_vault_to_the_named_account() {
             w.collateral_balance(recipient),
             w.collateral_balance(bidder.account)
         ),
-        (400_000 - 100 + 7, 0)
+        (400_000 - 100, 0)
     );
     assert_eq!(w.stable_balance(bidder.account), FUNDS - 195_951);
-    assert_eq!(vault_balance(&w, position), 0);
+    assert_eq!(
+        vault_balance(&w, position),
+        7,
+        "the donation stays in the vault"
+    );
 }
 
-/// The owner names another account for the leftover (Plan 16, T5): the sweep pays it, not the
-/// owner. Who may claim is unchanged (`claim_leftover_only_by_the_owner_and_only_once`).
+/// The owner names another account for the leftover (Plan 16, T5): the transfer pays it, not the
+/// owner. Who may claim is unchanged
+/// (`claim_leftover_only_by_the_owner_once_pays_the_booked_leftover_and_leaves_a_donation`).
 #[test]
 fn claim_leftover_pays_the_named_account() {
     let (mut w, position, bidder) = liquidated();
@@ -470,7 +480,7 @@ fn claim_leftover_pays_the_named_account() {
 }
 
 #[test]
-fn claim_leftover_only_by_the_owner_and_only_once() {
+fn claim_leftover_only_by_the_owner_once_pays_the_booked_leftover_and_leaves_a_donation() {
     let (mut w, position, bidder) = liquidated();
     let owner = w.owner_of(position).account;
     expect_revert(
@@ -501,10 +511,14 @@ fn claim_leftover_only_by_the_owner_and_only_once() {
     invariants::check(&w);
     assert_eq!(
         w.collateral_balance(owner),
-        owner_before + leftover + 7,
-        "the claim sweeps the vault"
+        owner_before + leftover,
+        "the claim pays exactly the booked leftover (ADR-090)"
     );
-    assert_eq!(vault_balance(&w, position), 0);
+    assert_eq!(
+        vault_balance(&w, position),
+        7,
+        "the donation stays in the vault"
+    );
     let a = auction(&w, position);
     assert_eq!(a.leftover_claimed, leftover);
 
@@ -513,6 +527,11 @@ fn claim_leftover_only_by_the_owner_and_only_once() {
         &fail_text(EngineError::NothingToClaim),
     );
     assert_eq!(auction(&w, position), a);
+    assert_eq!(
+        (w.collateral_balance(owner), vault_balance(&w, position)),
+        (owner_before + leftover, 7),
+        "a second claim cannot reach the donation"
+    );
     invariants::check(&w);
 }
 

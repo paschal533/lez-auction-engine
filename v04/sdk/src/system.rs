@@ -23,7 +23,7 @@
 //! the keeper re-plans from fresh state.
 //!
 //! A declared actor the run does not reach costs nothing: it does not execute. Everything else is
-//! exact. Where it depends on state the attacker cannot steer cheaply (a sweep only of a
+//! exact. Where it depends on state the attacker cannot steer cheaply (a transfer back only from a
 //! non-empty vault, the accounting only if `SetEngineParams` changes a locked field, a start's
 //! auction only if the start succeeds), the plan reads `source` and runs the engine's own pure
 //! computation (`engine_core::system`) at the claimed time; a plan whose state then changes fails
@@ -304,7 +304,7 @@ pub fn plan_take_surplus(d: &Deployment, args: TakeArgs) -> Result<Plan, SdkErro
 
 /// `CloseSurplus` at the config, permissionless: config, clock, the auction, its vault's
 /// stablecoin holding (read), the accounting; and, if the vault holds anything, the vault's
-/// token actor and the buffer's stablecoin holding (the sweep). No evidence.
+/// token actor and the buffer's stablecoin holding (the transfer back). No evidence.
 ///
 /// # Errors
 /// [`SdkError::MissingState`] if the vault holding does not decode; [`SdkError::Encode`].

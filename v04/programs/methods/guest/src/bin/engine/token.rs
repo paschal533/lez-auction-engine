@@ -21,16 +21,6 @@ pub fn transfer(from: Actor, definition: AccountId, to: AccountId, amount: u128)
     SyncMessage::new(from, &msg)
 }
 
-/// The whole of `from`'s holding of `definition` to `to`'s; it must be at least `at_least`.
-pub fn sweep(from: Actor, definition: AccountId, to: AccountId, at_least: u128) -> SyncMessage {
-    let msg = TokenMsg::Sweep {
-        definition,
-        to,
-        at_least,
-    };
-    SyncMessage::new(from, &msg)
-}
-
 /// `amount` of `definition` destroyed from `from`'s holding.
 pub fn burn(from: Actor, definition: AccountId, amount: u128) -> SyncMessage {
     SyncMessage::new(from, &TokenMsg::Burn { definition, amount })

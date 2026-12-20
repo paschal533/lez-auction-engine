@@ -21,8 +21,8 @@
 //!      with the same grant;
 //!    - the payout from the vault to `collateral_to`'s holding (the bidder's own unless it named
 //!      another account; VAULT seed, R-8b's token exception): `Transfer(collateral_out)`,
-//!      or for the lot-emptying fill `Sweep { at_least: collateral_out }`, which pays donations
-//!      too (ADR-033) and refuses a vault below the booked remainder (R6 floor, ruling R-5e);
+//!      exactly the booked fill, for the lot-emptying fill too (ADR-090). A vault below the
+//!      booked amount fails the transfer (R6 floor, ruling R-5e); a donation stays in the vault;
 //!    - at a chain end: `Settled` to the accounting, `Release` to the collateral actor and the
 //!      config.
 //! 3. `Settled` at the accounting, from exactly the auction `(config, position, nonce)` of the
@@ -147,21 +147,13 @@ pub fn on_bid_ctx(input: &ReceiveInput, c: &BidCtxArgs) -> Response {
         response = response.send(penalty.with_grants(lent));
     }
     let vault = vault_holding(e, a.token, me);
-    let payout = if outcome.lot_empties {
-        token::sweep(
-            vault,
-            a.collateral_def,
-            c.collateral_to,
-            fill.collateral_out,
-        )
-    } else {
-        token::transfer(
-            vault,
-            a.collateral_def,
-            c.collateral_to,
-            fill.collateral_out,
-        )
-    };
+    // ADR-090: exactly the booked fill, also when it empties the lot.
+    let payout = token::transfer(
+        vault,
+        a.collateral_def,
+        c.collateral_to,
+        fill.collateral_out,
+    );
     response = response.send(payout.with_pda_seeds([vault_seed(me)]));
     match outcome.end {
         Some(end) => chain_end(response, e, &outcome.next, end),

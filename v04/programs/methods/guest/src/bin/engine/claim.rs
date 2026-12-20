@@ -2,10 +2,10 @@
 //! proxy `(owner, E)` forwards the claim to the auction, which accepts it only from exactly
 //! `(owner recorded at liquidation, E)` (v0.2.4 `NotOwner`), books
 //! `leftover_claimed = leftover_claimable` (v0.2.4 `NothingToClaim` unless settled with something
-//! left), then sweeps the whole vault to the holding of the recipient `to` the owner named (its
-//! own, or any other account's) with `at_least = claimable − claimed` (VAULT seed, R-8b's token
-//! exception). The sweep pays any donation too (ADR-033) and replaces v0.2.4's vault read
-//! (design note §4.3 a).
+//! left), then transfers exactly `claimable − claimed` from the vault to the holding of the
+//! recipient `to` the owner named (its own, or any other account's; VAULT seed, R-8b's token
+//! exception). A vault below that amount fails the transfer; a donation stays in the vault
+//! (ADR-090, amending ADR-033). There is no vault read (design note §4.3 a).
 
 use crate::{admin::engine, token};
 use auction_engine_params::EngineError;
@@ -36,6 +36,6 @@ pub fn on_claim(
     let (next, amount) = claim(&a).unwrap_or_else(|err| fail(err));
     let me = input.receiver.account_id;
     let vault = vault_holding(e, a.token, me);
-    let sweep = token::sweep(vault, a.collateral_def, to, amount);
-    Response::set_state(next.encode()).send(sweep.with_pda_seeds([vault_seed(me)]))
+    let payout = token::transfer(vault, a.collateral_def, to, amount);
+    Response::set_state(next.encode()).send(payout.with_pda_seeds([vault_seed(me)]))
 }

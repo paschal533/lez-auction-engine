@@ -5,7 +5,8 @@
 //!   auction's vault and opens `surplus_actor(E, K, nonce)`.
 //! - `TakeSurplus` / `CloseSurplus` are roots at `K` too, which probes the auction and hands it
 //!   the config's context; a take burns the taker's protocol tokens for the filled stablecoin, a
-//!   close after the TTL sweeps the vault back to the buffer and books what it returned.
+//!   close after the TTL transfers the vault's balance back to the buffer and books what it
+//!   returned.
 //!
 //! `harness::invariants::check` after every send.
 

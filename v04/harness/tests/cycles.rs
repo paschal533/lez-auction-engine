@@ -174,7 +174,7 @@ fn every_slice_instruction_fits_the_gas_cap() {
 /// - `TakeSurplus`: config, clock read, probe, `SurplusTake`, the protocol `Burn`, the vault's
 ///   `Transfer`, `SurplusTaken`, the config's `Proceed`.
 /// - `CloseSurplus` (non-empty vault): config, clock read, probe, `SurplusClose`, vault read,
-///   `Proceed`, the vault's `Sweep`, `SurplusReturned`, the config's `Proceed`.
+///   `Proceed`, the vault's `Transfer`, `SurplusReturned`, the config's `Proceed`.
 /// - `StartDebt` (no burn, no reference oracle): config, clock read, `System`, buffer read,
 ///   `Proceed`, `DebtOpen`, the config's `Proceed`.
 /// - `TakeDebt`: config, clock read, probe, `DebtTake`, the stablecoin `Burn`, `DebtTaken`,

@@ -4,6 +4,7 @@
 //! crates, so every byte and every layout here is pinned against the real ones by a harness
 //! test.
 
+use auction_core::units::RAY;
 use auction_engine_params::EngineError;
 use borsh::BorshDeserialize;
 use lee_core::account::{AccountId, Actor};
@@ -125,26 +126,37 @@ impl OraclePrice {
 }
 
 /// What the engine takes from the stablecoin's engine state for a claim `now_ms` the clock
-/// holds within `slack_ms`: the redemption price projected to `now_ms` (ADR-089), and the fee
-/// accumulator's bounds for a seizure in the same transaction, from the stored value to the
-/// value projected to `now_ms + slack_ms`.
+/// holds within `slack_ms`. The stablecoin reads the clock itself, later in the same
+/// transaction, at a time from `now_ms` to `now_ms + slack_ms`; both of its lazily compounded
+/// values are monotone over that window, so each bound is one of the window's two ends:
+///
+/// - the redemption price (ADR-089) is the least the stablecoin can project: at `now_ms` while
+///   its rate is one or more, at `now_ms + slack_ms` while it is below one. The price band is
+///   then never above the stablecoin's own, so collateral is never sold for less;
+/// - the fee accumulator's bounds for a seizure are the stored value and its projection to
+///   `now_ms + slack_ms`, whichever way round. Upstream refuses a fee below one
+///   (`assert_stability_fee_in_band`), so the stored value is the lower one in practice.
+///
+/// `Init` claims no time and reads only the three ids and the oracle: it passes `(0, 0)`.
 ///
 /// # Errors
 /// [`EngineError::Math`] if a projection does not fit.
 pub fn host_view(head: &EngineHead, now_ms: u64, slack_ms: u64) -> Result<HostView, EngineError> {
     let (parameters, fee, redemption) = (&head.parameters, &head.fee, &head.redemption);
+    let latest_ms = now_ms.saturating_add(slack_ms);
+    let rate = redemption.redemption_rate_per_millisecond;
     let redemption_ray = upstream_math::project(
         redemption.redemption_price_at_last_update,
-        redemption.redemption_rate_per_millisecond,
+        rate,
         redemption.last_updated_at,
-        now_ms,
+        if rate < RAY { latest_ms } else { now_ms },
     )?;
     let stored = fee.accumulated_rate_at_last_accrual;
     let latest = upstream_math::project(
         stored,
         parameters.stability_fee_per_millisecond,
         fee.last_accrued_at,
-        now_ms.saturating_add(slack_ms),
+        latest_ms,
     )?;
     Ok(HostView {
         stable_def: parameters.stablecoin_definition_id,
@@ -156,8 +168,8 @@ pub fn host_view(head: &EngineHead, now_ms: u64, slack_ms: u64) -> Result<HostVi
         ),
         redemption_ray,
         min_cr_ray: parameters.minimum_collateralization_ratio,
-        accumulator_lo_ray: stored,
-        accumulator_hi_ray: latest.max(stored),
+        accumulator_lo_ray: stored.min(latest),
+        accumulator_hi_ray: stored.max(latest),
     })
 }
 

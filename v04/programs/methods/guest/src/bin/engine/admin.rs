@@ -414,6 +414,11 @@ pub fn on_set_collateral(
     args.validate(config.global_cap)
         .unwrap_or_else(|err| fail(err));
     validate_risk(risk, args).unwrap_or_else(|err| fail(err));
+    // Decision D5: a type must not claim what its host's kind cannot honour.
+    config
+        .host_kind
+        .check_collateral(args.oracle_scale, risk)
+        .unwrap_or_else(|err| fail(err));
     let k = input.receiver.account_id;
     let configure = EngineMsg::Configure {
         collateral_def,

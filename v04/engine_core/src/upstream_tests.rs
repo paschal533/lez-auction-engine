@@ -476,10 +476,46 @@ fn the_host_view_of_a_still_engine_is_its_stored_values() {
     assert_eq!(view.redemption_ray, RAY / 2);
     assert_eq!(view.accumulator_lo_ray, RAY + 15);
     assert_eq!(view.accumulator_hi_ray, RAY + 15);
-    // A fee below one never lowers the upper bound under the stored value.
-    head.parameters.stability_fee_per_millisecond = RAY - 1;
-    let view = host_view(&head, 1_000, 0).expect("fits");
-    assert_eq!(view.accumulator_hi_ray, view.accumulator_lo_ray);
+}
+
+/// Upstream refuses a stability fee below one (`stablecoin/src/checks.rs`,
+/// `assert_stability_fee_in_band`), so its accumulator never falls. The bounds do not lean on
+/// that: were the fee below one, the stored value would be the most and the projection the least.
+#[test]
+fn a_falling_accumulator_lowers_the_lower_bound_and_keeps_the_upper() {
+    let mut head = head();
+    head.parameters.stability_fee_per_millisecond = RAY - RAY / 1_000_000;
+    let (now_ms, slack_ms) = (1_000_u64, 50_u64);
+    let view = host_view(&head, now_ms, slack_ms).expect("fits");
+    assert_eq!(view.accumulator_hi_ray, RAY + 15, "the stored accumulator");
+    assert_eq!(
+        Ok(view.accumulator_lo_ray),
+        project(RAY + 15, RAY - RAY / 1_000_000, 16, now_ms + slack_ms)
+    );
+    assert!(view.accumulator_lo_ray < view.accumulator_hi_ray);
+}
+
+/// The stablecoin projects its redemption price to its own clock read, anywhere from the claim
+/// to the claim plus the slack. The engine takes the lower end of what that can be: the claim
+/// while the price rises, the claim plus the slack while it falls.
+#[test]
+fn the_redemption_price_is_the_least_the_stablecoin_can_project() {
+    let mut head = head();
+    let (now_ms, slack_ms) = (1_000_u64, 50_u64);
+    let rising = host_view(&head, now_ms, slack_ms).expect("fits");
+    assert_eq!(
+        Ok(rising.redemption_ray),
+        project(RAY / 2, RAY + 18, 20, now_ms)
+    );
+    let falling_rate = RAY - RAY / 1_000_000;
+    head.redemption.redemption_rate_per_millisecond = falling_rate;
+    let falling = host_view(&head, now_ms, slack_ms).expect("fits");
+    assert_eq!(
+        Ok(falling.redemption_ray),
+        project(RAY / 2, falling_rate, 20, now_ms + slack_ms)
+    );
+    let at_the_claim = project(RAY / 2, falling_rate, 20, now_ms).expect("fits");
+    assert!(falling.redemption_ray < at_the_claim);
 }
 
 #[test]

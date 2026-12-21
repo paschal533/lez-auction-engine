@@ -9,7 +9,9 @@
 //!    collateral definition, which the transaction must declare;
 //! 4. the seizure (`host::seize`, custody the auction's vault, the report to the auction) to
 //!    the host (which checks `from == (K, E)`, moves exactly the seized part of the position
-//!    vault to custody, then reports `Seized`);
+//!    vault to custody, then reports `Seized`); on upstream's stablecoin it goes to the
+//!    position's own actor, its limits converted with the accumulator bounds the observation
+//!    saw (`LiqCtx.host_seen`);
 //! 5. `Finish` to the auction: depth-first order runs it after every earlier subtree, so it sees
 //!    the whole conversation (Sentinel).
 //!
@@ -24,6 +26,7 @@ use engine_core::{
         vault_seed,
     },
     check::{expect_from, fail},
+    host::HostSeen,
     msg::EngineMsg,
     state::{CollateralState, ConfigState, LiquidationRecordState, TAG_LIQREC},
 };
@@ -46,6 +49,7 @@ pub struct LiqCtx {
     pub now_ms: u64,
     pub price_ray: u128,
     pub min_cr_ray: u128,
+    pub host_seen: Option<HostSeen>,
 }
 
 /// At the config: the observed liquidation from exactly `collateral_actor(E, K, def)`.
@@ -72,7 +76,7 @@ pub fn on_liq_ctx(input: &ReceiveInput, c: &LiqCtx, collateral: CollateralState)
         max_debt,
         min_remainder: collateral.debt_floor,
     };
-    let seize = host::seize(cfg.host_kind, cfg.host, &seizure);
+    let seize = host::seize(cfg.host_kind, cfg.host, &seizure, c.host_seen.as_ref());
     seeded_sends((e, k.account_id), c, &cfg, collateral, (auction, vault))
         .send(seize)
         .send_sync(auction, &EngineMsg::Finish)

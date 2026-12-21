@@ -26,6 +26,7 @@ use engine_core::{
     actors::collateral_actor,
     check::{clock_reply_holds, expect_from, expect_root, fail},
     feed, gate,
+    host::HostSeen,
     msg::{ClockMsg, EngineMsg},
     state::{BidRequestRec, CollateralState, ObserveThen, PendingObserve},
 };
@@ -120,6 +121,7 @@ pub fn start(
         then,
         min_cr_ray: None,
         clock_ok: false,
+        host_seen: None,
     };
     let next = CollateralState {
         pending: Some(pending),
@@ -143,7 +145,11 @@ pub fn on_reply(input: &ReceiveInput) -> Option<Response> {
     let mut pending = coll.pending.clone()?;
     let from = input.from?;
     if from == coll.ctx.host && pending.redemption_ray.is_none() {
-        let view = host::view(coll.ctx.host_kind, input);
+        let claim = host::Claim {
+            now_ms: pending.now_ms,
+            slack_ms: coll.ctx.slack_ms,
+        };
+        let view = host::view(coll.ctx.host_kind, input, claim);
         // Ruling R-F2: the type must be the collateral the host holds, or the engine would price
         // and auction the host's collateral under another type's parameters.
         if view.collateral_def != coll.collateral_definition_id {
@@ -155,8 +161,14 @@ pub fn on_reply(input: &ReceiveInput) -> Option<Response> {
         }
         pending.redemption_ray = Some(view.redemption_ray);
         pending.min_cr_ray = Some(view.min_cr_ray);
+        pending.host_seen = host::seen(coll.ctx.host_kind, &view);
     } else if from == coll.ctx.oracle && pending.reading.is_none() {
-        pending.reading = Some(host::reading(coll.ctx.host_kind, input));
+        pending.reading = Some(host::reading(
+            coll.ctx.host_kind,
+            input,
+            pending.host_seen.as_ref(),
+            coll.collateral_definition_id,
+        ));
     } else if from == coll.ctx.clock && !pending.clock_ok {
         let ctx = coll.ctx;
         clock_reply_holds(
@@ -213,6 +225,7 @@ pub fn proceed(input: &ReceiveInput, coll: CollateralState) -> Response {
         r_ray,
         min_cr_ray,
         now_ms,
+        host_seen: pending.host_seen,
     };
     let response = Response::set_state(seen.observed.encode());
     match pending.then {
@@ -227,13 +240,15 @@ pub fn proceed(input: &ReceiveInput, coll: CollateralState) -> Response {
 }
 
 /// What `proceed` observed: the state it writes (pause clock and ring updated, scratch cleared),
-/// the observation, the redemption price, the host's minimum ratio and the clock claim.
+/// the observation, the redemption price, the host's minimum ratio, the clock claim and what
+/// else the host told (`host::seen`).
 struct Seen {
     observed: CollateralState,
     obs: feed::Observed,
     r_ray: u128,
     min_cr_ray: u128,
     now_ms: u64,
+    host_seen: Option<HostSeen>,
 }
 
 /// `Bid`'s continuation: the bid price (`gate::bid_pricing`: live, or the D4 fallback on an
@@ -274,6 +289,7 @@ fn liquidate_then(
         price_ray,
         collateral: Box::new(seen.observed.for_quote()),
         min_cr_ray: seen.min_cr_ray,
+        host_seen: seen.host_seen,
     };
     response.send_sync(config, &ctx)
 }

@@ -6,7 +6,7 @@ use auction_core::price::OracleReading;
 use borsh::{BorshDeserialize, BorshSerialize};
 use lee_core::account::{AccountId, Actor};
 
-use crate::state::CollateralState;
+use crate::{host::HostSeen, state::CollateralState};
 
 /// One oracle publication as the engine reads it (v0.2.4 `OracleReading`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, BorshSerialize, BorshDeserialize)]
@@ -41,8 +41,11 @@ pub struct PendingObserve {
     /// The host's minimum collateral ratio, once its reply is in (Plan 11).
     pub min_cr_ray: Option<u128>,
     /// Whether the clock's reply is in and the claim `now_ms` held against it (ruling R13-4);
-    /// `Proceed` refuses without it (6078). Appended last.
+    /// `Proceed` refuses without it (6078).
     pub clock_ok: bool,
+    /// What else the host's reply told, on a host kind that needs it (Plan 16 step 5); `None`
+    /// on the mock. Appended last.
+    pub host_seen: Option<HostSeen>,
 }
 
 /// What the collateral actor does once an observation is complete.

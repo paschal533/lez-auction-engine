@@ -54,7 +54,9 @@ fn init_succeeds_with_matching_host() {
 }
 
 /// `Init` naming upstream's stablecoin as the kind of a host that is the mock host is refused,
-/// and nothing is created: the config cannot hold a kind its host does not answer as.
+/// and nothing is created: the config cannot hold a kind its host does not answer as. The
+/// engine speaks upstream's bytes on that kind, and the first actor it reads, our own oracle,
+/// does not decode the standard price read.
 #[test]
 fn init_naming_the_upstream_kind_against_the_mock_host_is_refused() {
     let mut w = World::bare();
@@ -64,7 +66,7 @@ fn init_naming_the_upstream_kind_against_the_mock_host_is_refused() {
                 *host_kind = HostKind::UpstreamStablecoin;
             }
         }),
-        &fail_text(EngineError::HostMismatch),
+        "message must decode from borsh",
     );
     assert_nothing_created(&w);
     // The same `Init` naming the mock kind is accepted and records it.

@@ -99,7 +99,7 @@ fn on_oracle_reply(input: &ReceiveInput, config: ConfigState) -> Response {
 /// The host's reply (ADR-065): it must hold the host's state (`host::view`), whose stablecoin,
 /// token and oracle are the config's.
 fn on_host_reply(input: &ReceiveInput, config: ConfigState) -> Response {
-    let view = host::view(config.host_kind, input);
+    let view = host::view(config.host_kind, input, host::Claim::NONE);
     host_params_match(&config, view.stable_def, view.token, view.oracle)
         .unwrap_or_else(|err| fail(err));
     let read = ConfigState {

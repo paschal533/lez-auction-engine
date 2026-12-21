@@ -44,8 +44,11 @@ pub struct PendingObserve {
     /// `Proceed` refuses without it (6078).
     pub clock_ok: bool,
     /// What else the host's reply told, on a host kind that needs it (Plan 16 step 5); `None`
-    /// on the mock. Appended last.
-    pub host_seen: Option<HostSeen>,
+    /// on the mock. Appended last. Boxed so that the mock kind, which never has one, does not
+    /// carry the room for it through every move of a collateral state (measured: about 4,400
+    /// cycles per observation, `v04/CYCLES.md`, 2026-12-21); the bytes on the wire are those
+    /// of the value itself.
+    pub host_seen: Option<Box<HostSeen>>,
 }
 
 /// What the collateral actor does once an observation is complete.

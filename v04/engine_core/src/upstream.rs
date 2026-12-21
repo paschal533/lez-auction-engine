@@ -7,7 +7,10 @@
 use auction_core::units::RAY;
 use auction_engine_params::EngineError;
 use borsh::BorshDeserialize;
-use lee_core::account::{AccountId, Actor};
+use lee_core::{
+    account::{AccountId, Actor},
+    program::SystemProgramName,
+};
 
 use crate::{host::HostView, state::OracleReadingRec, upstream_math};
 
@@ -22,6 +25,20 @@ pub const READ_STATE: [u8; 1] = [24];
 
 /// The standard price read `ReadPrice`: the first 8 bytes of `sha256("lez_oracle::ReadPrice")`.
 pub const READ_PRICE: [u8; 8] = [79, 122, 236, 94, 108, 240, 101, 249];
+
+/// The clock the stablecoin reads: the chain's one clock actor, `clock_core::clock_actor()` at
+/// LEZ v0.4.1 (the clock account under the clock system program), mirrored so the guest does
+/// not depend on `clock_core`. The stablecoin reads it unrounded (`stablecoin/src/clock.rs`).
+/// The engine's bounds on what the stablecoin sees at a seizure (the accumulator, the
+/// redemption price) hold only if the config's clock is this one, so `Init` of this kind
+/// refuses any other ([`crate::host::HostKind::check_clock`]).
+#[must_use]
+pub fn clock() -> Actor {
+    Actor::new(
+        AccountId::new(*b"/LEZ/ClockProgramAccount/0000000"),
+        AccountId::from_system_program_name(&SystemProgramName::new(b"clock")),
+    )
+}
 
 /// Borsh index of `StablecoinState::Engine`.
 const ENGINE_STATE_INDEX: u8 = 0;

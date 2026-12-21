@@ -176,7 +176,8 @@ pub struct Deployment {
     pub config: Actor,
     pub admin: AccountId,
     pub salt: u64,
-    /// The bound host actor: on the mock kind its params actor.
+    /// The bound host actor: on the mock kind its params actor, on upstream's kind the
+    /// stablecoin's engine actor ([`crate::upstream::stablecoin_engine`]).
     pub host: Actor,
     /// Which program the host is, as the config recorded it at `Init`.
     pub host_kind: HostKind,
@@ -353,7 +354,9 @@ pub struct InitArgs {
     /// [`recommended_clock_granularity`].
     pub clock_granularity_ms: u64,
     /// Which program `host` is. The config keeps it for its life, and `Init` is refused unless
-    /// the host answers as that kind. Only [`HostKind::Mock`] is accepted by this engine build.
+    /// the host and the oracle answer as that kind. On [`HostKind::UpstreamStablecoin`] the
+    /// other fields are those [`crate::upstream`] describes, and `clock` must be the chain's
+    /// clock actor.
     pub host_kind: HostKind,
 }
 
@@ -478,6 +481,11 @@ pub fn plan_set_collateral_with(
 
 /// What the caller knows of the oracle's own answer bounds (ruling R10-8): a feed that answers at
 /// either bound is pinned there, not priced (E3, code 6076).
+///
+/// The unit is the reading as the engine takes it. On the mock kind that is the oracle's raw
+/// number. On upstream's kind it is RAY, collateral per coin, after the pair's order is
+/// resolved: an oracle bound stated in `Q64.64`, or for the inverse pair, must be converted
+/// first (and for the inverse pair the oracle's largest answer is the smallest reading).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum OracleBounds {
     /// The oracle states no bounds: the pinned check stays off.
@@ -567,7 +575,9 @@ pub fn plan_set_pause_level(
 
 /// `Liquidate` at the keeper's proxy, signed by the keeper. `host_actors` are the actors the
 /// bound host touches when it seizes the position (host-specific; for the mock host: the
-/// position `(position, H)` and the owner's host vault, a collateral holding). The plan adds the
+/// position `(position, H)` and the owner's host vault, a collateral holding; for upstream's
+/// stablecoin, where `position` is the owner's account:
+/// [`upstream_host_actors`](crate::upstream::upstream_host_actors)). The plan adds the
 /// auction vault (initialised here, credited the seizure, debited the keeper reward), the
 /// collateral definition (the vault's initialisation asks it) and the keeper's own token actor,
 /// which must be an initialised collateral holding: the reward is paid there.

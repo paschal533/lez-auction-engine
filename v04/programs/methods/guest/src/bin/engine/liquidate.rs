@@ -49,7 +49,7 @@ pub struct LiqCtx {
     pub now_ms: u64,
     pub price_ray: u128,
     pub min_cr_ray: u128,
-    pub host_seen: Option<HostSeen>,
+    pub host_seen: Option<Box<HostSeen>>,
 }
 
 /// At the config: the observed liquidation from exactly `collateral_actor(E, K, def)`.
@@ -76,7 +76,7 @@ pub fn on_liq_ctx(input: &ReceiveInput, c: &LiqCtx, collateral: CollateralState)
         max_debt,
         min_remainder: collateral.debt_floor,
     };
-    let seize = host::seize(cfg.host_kind, cfg.host, &seizure, c.host_seen.as_ref());
+    let seize = host::seize(cfg.host_kind, cfg.host, &seizure, c.host_seen.as_deref());
     seeded_sends((e, k.account_id), c, &cfg, collateral, (auction, vault))
         .send(seize)
         .send_sync(auction, &EngineMsg::Finish)

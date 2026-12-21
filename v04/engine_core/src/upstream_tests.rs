@@ -562,3 +562,10 @@ proptest! {
         prop_assert!(limit <= floor);
     }
 }
+
+/// The clock upstream's stablecoin reads is the chain's one clock actor
+/// (`clock_core::clock_actor()`, `stablecoin/src/clock.rs`); the mirror is that actor.
+#[test]
+fn the_clock_is_the_chain_s_clock_actor() {
+    assert_eq!(crate::upstream::clock(), clock_core::clock_actor());
+}

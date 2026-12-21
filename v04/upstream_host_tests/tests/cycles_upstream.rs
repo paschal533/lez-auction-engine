@@ -1,0 +1,227 @@
+//! Plan 16 step 5, task 9: the cycles of the upstream kind's transactions, each built by the
+//! SDK and simulated on the chain against the real stablecoin. A figure is the whole
+//! transaction: the engine's guest, the stablecoin's, the token's, the clock's and the price
+//! source's (a probe guest here, not upstream's TWAP oracle). No budget is set for this kind
+//! (decision D4): the rows are printed and each is only required to simulate and to fit the
+//! gas cap. Run with `--nocapture` to see them; `v04/CYCLES.md` records them.
+
+use engine_core::{host::HostKind, msg::EngineMsg};
+use harness::{Chain, Key};
+use lee::{AccountId, Actor};
+use risk_core::EngineExtArgs;
+use sdk::{
+    BidArgs, Deployment, InitArgs, LiquidateArgs, MAX_GAS_EXEC, Plan, StateSource, plan_bid,
+    plan_check_solvency, plan_claim_leftover, plan_init, plan_liquidate, plan_observe_feed,
+    plan_set_collateral,
+    upstream::{stablecoin_definition, stablecoin_engine, upstream_host_actors},
+};
+use upstream_host_tests::{
+    CLOCK_GRANULARITY_MS, Owner, RAY, SALT, SLACK_MS, Setup, T0, UpstreamWorld,
+};
+
+const COLLATERAL: u128 = 300_000;
+const DEBT: u128 = 100_000;
+const DAY_MS: u64 = 86_400_000;
+/// About 100 % a year, the top of upstream's band.
+const FEE_PER_MS: u128 = RAY + 21_965_000_000_000_000;
+
+struct InProcess<'c>(&'c Chain);
+
+impl StateSource for InProcess<'_> {
+    fn actor_state(&self, actor: Actor) -> Option<Vec<u8>> {
+        self.0.raw_state(actor)
+    }
+
+    fn account_exists(&self, account: AccountId) -> bool {
+        self.0.account_exists(account)
+    }
+}
+
+fn message(plan: &Plan) -> EngineMsg {
+    borsh::from_slice(&plan.message).expect("an engine message")
+}
+
+/// Prints the cycles of `plan` simulated on the world's chain, signed by `keys`; it must
+/// succeed and fit the gas cap.
+fn row(w: &UpstreamWorld, name: &str, plan: &Plan, keys: &[&Key]) {
+    let (cycles, outcome) = w
+        .chain
+        .cycles(plan.root, &plan.actors, keys, &message(plan));
+    outcome.unwrap_or_else(|err| panic!("{name} does not simulate: {err:?}"));
+    assert!(
+        cycles > 0 && cycles < MAX_GAS_EXEC,
+        "{name}: {cycles} cycles against a cap of {MAX_GAS_EXEC}"
+    );
+    println!("CYCLES | {name} | {cycles} |");
+}
+
+/// Prints `plan`'s row, then applies it.
+fn row_then_apply(w: &mut UpstreamWorld, name: &str, plan: &Plan, keys: &[&Key]) {
+    row(w, name, plan, keys);
+    w.chain
+        .send_with_evidence(
+            plan.root,
+            &plan.actors,
+            keys,
+            &plan.evidence,
+            &message(plan),
+        )
+        .unwrap_or_else(|err| panic!("{name} applies: {err}"));
+}
+
+fn deployment(w: &UpstreamWorld) -> Deployment {
+    Deployment::load(&InProcess(&w.chain), w.engine, w.config.account_id).expect("config loads")
+}
+
+fn liquidation(w: &UpstreamWorld, d: &Deployment, owner: AccountId) -> Plan {
+    let args = LiquidateArgs {
+        keeper: w.keeper,
+        collateral_def: w.collateral_def,
+        position: owner,
+        nonce: 0,
+        now_ms: w.now_ms,
+    };
+    plan_liquidate(d, &args, &upstream_host_actors(d, owner)).expect("liquidate plan")
+}
+
+fn bid(w: &UpstreamWorld, d: &Deployment, payer: &Owner, position: AccountId, max: u128) -> Plan {
+    let args = BidArgs {
+        bidder: payer.coins,
+        collateral_to: payer.collateral,
+        collateral_def: w.collateral_def,
+        position,
+        nonce: 0,
+        max_debt_in: max,
+        min_collateral_out: 1,
+        now_ms: w.now_ms,
+    };
+    plan_bid(d, &args).expect("bid plan")
+}
+
+/// `Init`, `SetCollateral`, `ObserveFeed`, then a liquidation with no fee accrued (no fee
+/// mint) on a stablecoin without a stability fee.
+#[test]
+fn setup_rows_and_a_liquidation_without_accrued_fees() {
+    let mut w = UpstreamWorld::bare();
+    let admin_key = w.admin_key.clone();
+    let args = InitArgs {
+        salt: SALT,
+        params: UpstreamWorld::engine_params(),
+        host: stablecoin_engine(w.stable.program),
+        token: w.token,
+        stable_def: stablecoin_definition(w.stable.program),
+        oracle: w.oracle,
+        clock: w.chain.clock(),
+        slack_ms: SLACK_MS,
+        ref_oracle: None,
+        protocol_genesis: None,
+        ext: EngineExtArgs::legacy(),
+        clock_granularity_ms: CLOCK_GRANULARITY_MS,
+        host_kind: HostKind::UpstreamStablecoin,
+    };
+    let init = plan_init(w.engine, w.admin, args).expect("init plan");
+    row_then_apply(&mut w, "Init", &init, &[&admin_key]);
+    let d = deployment(&w);
+    let configure = plan_set_collateral(
+        &d,
+        w.collateral_def,
+        UpstreamWorld::collateral_args(),
+        w.now_ms,
+    )
+    .expect("set-collateral plan");
+    row_then_apply(&mut w, "SetCollateral", &configure, &[&admin_key]);
+    let observe = plan_observe_feed(&d, w.collateral_def, w.now_ms).expect("observe plan");
+    row(
+        &w,
+        "ObserveFeed (no time since the stablecoin's last accrual)",
+        &observe,
+        &[],
+    );
+
+    let (stable, config) = (w.stable.clone(), w.config);
+    w.bind(&stable, config).expect("the binding");
+    let owner = w.open_position("owner", COLLATERAL, DEBT);
+    w.raise_ratio();
+    let keeper_key = w.keeper_key.clone();
+    let liquidate = liquidation(&w, &d, owner.account);
+    row(
+        &w,
+        "Liquidate (no fee accrued, no fee mint)",
+        &liquidate,
+        &[&keeper_key],
+    );
+}
+
+/// A liquidation after a day of stability fees (the stablecoin accrues and mints the fee
+/// inside it), then a partial bid, the bid that completes the auction and the owner's claim.
+#[test]
+fn a_liquidation_after_a_day_of_fees_then_bids_and_the_claim() {
+    let mut w = UpstreamWorld::new_with(Setup {
+        fee_per_ms: FEE_PER_MS,
+        ..Setup::default()
+    });
+    let d = deployment(&w);
+    let owner = w.open_position("owner", COLLATERAL, DEBT);
+    let lender = w.open_position("lender", 4 * COLLATERAL, 2 * DEBT);
+    w.raise_ratio();
+    w.set_now_ms(T0 + DAY_MS);
+    w.publish_ray(RAY);
+    let keeper_key = w.keeper_key.clone();
+    let observe = plan_observe_feed(&d, w.collateral_def, w.now_ms).expect("observe plan");
+    row(
+        &w,
+        "ObserveFeed (a day after the stablecoin's last accrual)",
+        &observe,
+        &[],
+    );
+    let liquidate = liquidation(&w, &d, owner.account);
+    row_then_apply(
+        &mut w,
+        "Liquidate (a day of fees accrued and minted)",
+        &liquidate,
+        &[&keeper_key],
+    );
+    let to_raise = w
+        .auction_state(owner.account, 0)
+        .expect("an auction")
+        .amount_to_raise;
+    let partial = bid(&w, &d, &lender, owner.account, 50_000);
+    row_then_apply(&mut w, "Bid (partial)", &partial, &[&lender.coins_key]);
+    let last = bid(&w, &d, &lender, owner.account, to_raise);
+    row_then_apply(&mut w, "Bid (final)", &last, &[&lender.coins_key]);
+    let claim = plan_claim_leftover(&d, (owner.account, owner.collateral), owner.account, 0)
+        .expect("claim plan");
+    row(&w, "ClaimLeftover", &claim, &[&owner.key]);
+}
+
+/// `CheckSolvency` that freezes new debt at the stablecoin (the scenario of
+/// `a_booked_shortfall_freezes_new_debt_at_the_stablecoin`), and one that finds nothing to do.
+#[test]
+fn check_solvency_with_and_without_a_freeze() {
+    const BIG_DEBT: u128 = 1_000_000;
+    const BIG_COLLATERAL: u128 = 1_100_000;
+    let mut w = UpstreamWorld::new_with(Setup {
+        min_ratio_ray: RAY * 11 / 10,
+        ..Setup::default()
+    });
+    let d = deployment(&w);
+    let quiet = plan_check_solvency(&InProcess(&w.chain), &d, w.now_ms).expect("solvency plan");
+    row(&w, "CheckSolvency (nothing to do)", &quiet, &[]);
+    let owner = w.open_position("owner", BIG_COLLATERAL, BIG_DEBT);
+    w.raise_ratio();
+    w.publish_ray(RAY * 11 / 10);
+    w.liquidate(owner.account, 0).expect("the liquidation");
+    let takes_the_lot = bid(&w, &d, &owner, owner.account, BIG_DEBT);
+    row_then_apply(
+        &mut w,
+        "Bid (final, books a shortfall)",
+        &takes_the_lot,
+        &[&owner.coins_key],
+    );
+    let check = plan_check_solvency(&InProcess(&w.chain), &d, w.now_ms).expect("solvency plan");
+    row_then_apply(&mut w, "CheckSolvency (Freeze)", &check, &[]);
+    assert!(
+        w.stable_engine().parameters.is_frozen,
+        "the freeze reached the stablecoin"
+    );
+}

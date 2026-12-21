@@ -148,14 +148,14 @@ fn upstream_view(input: &ReceiveInput, claim: Claim) -> HostView {
 
 /// What an observation keeps of `view` for the price reply and the seizure, on a kind that
 /// needs it.
-pub fn seen(kind: HostKind, view: &HostView) -> Option<HostSeen> {
+pub fn seen(kind: HostKind, view: &HostView) -> Option<Box<HostSeen>> {
     match kind {
         HostKind::Mock => None,
-        HostKind::UpstreamStablecoin => Some(HostSeen {
+        HostKind::UpstreamStablecoin => Some(Box::new(HostSeen {
             stable_def: view.stable_def,
             accumulator_lo_ray: view.accumulator_lo_ray,
             accumulator_hi_ray: view.accumulator_hi_ray,
-        }),
+        })),
     }
 }
 

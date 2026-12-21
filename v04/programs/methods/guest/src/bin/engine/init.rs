@@ -108,6 +108,10 @@ fn init_config(input: &ReceiveInput, c: &InitConfig<'_>) -> Response {
     nonzero(c.stable_def);
     nonzero_actor(c.oracle);
     nonzero_actor(c.clock);
+    // On upstream's kind the clock must be the one the stablecoin itself reads.
+    c.host_kind
+        .check_clock(c.clock)
+        .unwrap_or_else(|err| fail(err));
     not_the_protocol_def(input, c.stable_def);
     let k = input.receiver.account_id;
     let ref_oracle = ref_oracle_slot(

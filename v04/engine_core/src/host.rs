@@ -47,6 +47,21 @@ impl HostKind {
             Err(EngineError::InvalidConfig)
         }
     }
+
+    /// Whether a config of this kind may read time from `clock`. Upstream's stablecoin reads
+    /// the chain's one clock actor ([`crate::upstream::clock`]); what the engine concludes
+    /// from its own clock claim about the time the stablecoin will see holds only if both
+    /// read the same clock, so that kind takes no other. The mock kind takes any clock.
+    ///
+    /// # Errors
+    /// [`EngineError::WrongAccount`]`("clock")` on upstream's kind for any other actor.
+    pub fn check_clock(self, clock: Actor) -> Result<(), EngineError> {
+        match self {
+            Self::Mock => Ok(()),
+            Self::UpstreamStablecoin if clock == crate::upstream::clock() => Ok(()),
+            Self::UpstreamStablecoin => Err(EngineError::WrongAccount("clock")),
+        }
+    }
 }
 
 /// What an observation keeps of the host's reply, beside the redemption price and the minimum
@@ -133,6 +148,85 @@ mod tests {
             assert_eq!(kind.check_collateral(0, &risk), refused);
             assert_eq!(HostKind::Mock.check_collateral(1, &risk), Ok(()));
         }
+    }
+
+    /// What an observation keeps of the host's reply travels as one presence byte and then
+    /// the definition and the two bounds, 65 bytes, at the end of the pending observation
+    /// and of `LiqCtx`; absent it is the one byte 0. The in-memory form of the field (boxed
+    /// or inline) is not part of the layout.
+    #[test]
+    fn what_the_host_told_is_a_presence_byte_and_64_bytes() {
+        use crate::{
+            msg::EngineMsg,
+            state::{ObserveThen, PendingObserve, fixtures::coll},
+        };
+        let seen = HostSeen {
+            stable_def: AccountId::new([7; 32]),
+            accumulator_lo_ray: 0x0102_0304_0506_0708_090a_0b0c_0d0e_0f10,
+            accumulator_hi_ray: 0x1112_1314_1516_1718_191a_1b1c_1d1e_1f20,
+        };
+        let mut tail = vec![1];
+        tail.extend([7; 32]);
+        tail.extend(seen.accumulator_lo_ray.to_le_bytes());
+        tail.extend(seen.accumulator_hi_ray.to_le_bytes());
+        assert_eq!(tail.len(), 65);
+        let pending = |host_seen| PendingObserve {
+            now_ms: 1,
+            redemption_ray: Some(2),
+            reading: None,
+            then: ObserveThen::Record,
+            min_cr_ray: Some(3),
+            clock_ok: true,
+            host_seen,
+        };
+        let liq_ctx = |host_seen| EngineMsg::LiqCtx {
+            position: AccountId::new([1; 32]),
+            nonce: 2,
+            keeper: AccountId::new([3; 32]),
+            now_ms: 4,
+            price_ray: 5,
+            collateral: Box::new(coll()),
+            min_cr_ray: 6,
+            host_seen,
+        };
+        let with = borsh::to_vec(&pending(Some(seen.into()))).expect("encodes");
+        let without = borsh::to_vec(&pending(None)).expect("encodes");
+        assert!(with.ends_with(&tail));
+        assert_eq!(with.len(), without.len() + 64);
+        assert_eq!(without.last(), Some(&0));
+        assert_eq!(
+            borsh::from_slice::<PendingObserve>(&with).ok(),
+            Some(pending(Some(seen.into())))
+        );
+        let with = borsh::to_vec(&liq_ctx(Some(seen.into()))).expect("encodes");
+        let without = borsh::to_vec(&liq_ctx(None)).expect("encodes");
+        assert!(with.ends_with(&tail));
+        assert_eq!(with.len(), without.len() + 64);
+        assert_eq!(without.last(), Some(&0));
+        assert_eq!(
+            borsh::from_slice::<EngineMsg>(&with).ok(),
+            Some(liq_ctx(Some(seen.into())))
+        );
+    }
+
+    /// The engine's bounds on what the stablecoin will see hold only if both read one clock:
+    /// a config of upstream's kind names the chain's clock actor or is refused. The mock kind
+    /// takes any clock, as before.
+    #[test]
+    fn the_upstream_kind_takes_only_the_chain_s_clock() {
+        let chain = crate::upstream::clock();
+        let other = Actor::new(chain.account_id, AccountId::new([9; 32]));
+        let twin = Actor::new(AccountId::new([9; 32]), chain.program_account_id);
+        let kind = HostKind::UpstreamStablecoin;
+        assert_eq!(kind.check_clock(chain), Ok(()));
+        for clock in [other, twin] {
+            assert_eq!(
+                kind.check_clock(clock),
+                Err(EngineError::WrongAccount("clock"))
+            );
+            assert_eq!(HostKind::Mock.check_clock(clock), Ok(()));
+        }
+        assert_eq!(HostKind::Mock.check_clock(chain), Ok(()));
     }
 
     #[test]

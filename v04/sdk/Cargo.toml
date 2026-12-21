@@ -26,10 +26,11 @@ common.workspace = true
 sequencer_service_rpc.workspace = true
 wallet.workspace = true
 tokio = { workspace = true, features = ["time"] }
-# The examples' live session (`session`, behind the `session` feature): the mock host's messages, the clock and derived keys.
+# The addresses of upstream's stablecoin (`upstream`), which are sha256 seeds; the session's derived keys.
+sha2.workspace = true
+# The examples' live session (`session`, behind the `session` feature): the mock host's messages and the clock.
 mock_host_core = { workspace = true, optional = true }
 clock_core = { workspace = true, optional = true }
-sha2 = { workspace = true, optional = true }
 
 [dev-dependencies]
 harness.workspace = true
@@ -38,7 +39,7 @@ tokio = { workspace = true, features = ["rt-multi-thread", "macros", "time", "te
 [features]
 default = []
 # The e2e examples' live session (`sdk::session`); pulls in the mock host.
-session = ["dep:mock_host_core", "dep:clock_core", "dep:sha2"]
+session = ["dep:mock_host_core", "dep:clock_core"]
 
 [[example]]
 name = "slice"

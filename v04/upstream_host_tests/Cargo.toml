@@ -34,9 +34,13 @@ methods = { path = "../programs/methods" }
 engine_core = { path = "../engine_core" }
 risk_core = { path = "../risk_core", features = ["borsh", "presets"] }
 auction_engine_params = { path = "../params", features = ["borsh"] }
+# The SDK's plans are sent to the real stablecoin here (`tests/sdk_plans.rs`): the one place they
+# can be, since the `v04` workspace cannot hold the stablecoin.
+sdk = { path = "../sdk" }
 # The same sources as `v04/Cargo.toml` names.
 lee = { git = "https://github.com/logos-blockchain/logos-execution-zone.git", tag = "v0.4.1", features = ["test-utils"] }
 lee_core = { git = "https://github.com/logos-blockchain/logos-execution-zone.git", tag = "v0.4.1", features = ["host"] }
+clock_core = { git = "https://github.com/logos-blockchain/logos-execution-zone.git", tag = "v0.4.1" }
 upstream_token_core = { git = "https://github.com/logos-blockchain/lez-programs.git", rev = "1bcbaa2c3e58be66fc38f98f601664aa01a3d481", package = "token_core" }
 upstream_token_methods = { git = "https://github.com/logos-blockchain/lez-programs.git", rev = "1bcbaa2c3e58be66fc38f98f601664aa01a3d481", package = "token-methods" }
 borsh = { version = "1.5.7", features = ["derive"] }

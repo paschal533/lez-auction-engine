@@ -17,6 +17,7 @@ pub mod scan;
 pub mod session;
 pub mod simulate;
 pub mod system;
+pub mod upstream;
 
 use std::fmt;
 
@@ -40,6 +41,8 @@ pub use system::{
     plan_close_surplus, plan_observe_feed, plan_set_engine_params, plan_set_slack,
     plan_settle_debt, plan_start_debt, plan_start_surplus, plan_take_debt, plan_take_surplus,
 };
+
+pub use upstream::upstream_host_actors;
 
 /// What can go wrong building, simulating or sending a plan.
 #[derive(Debug, Clone, PartialEq, Eq)]

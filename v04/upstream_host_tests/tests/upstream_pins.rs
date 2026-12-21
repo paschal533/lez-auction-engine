@@ -17,7 +17,10 @@ use stablecoin_core::{
     Engine, LiquidationEngine, Message, Pending, Position, ProtocolParameters,
     RedemptionPriceState, StabilityFeeAccumulator, StablecoinState,
     debt_limits::meets_debt_floor,
-    liquidation::{SEIZED_REPORT_INDEX, SeizeOrder, nominal_debt_rounded_up, seized_report},
+    liquidation::{
+        SEIZED_REPORT_INDEX, SeizeOrder, SeizeParts, nominal_debt_rounded_up, seize_parts,
+        seized_report,
+    },
     math,
 };
 use twap_oracle_core::{PriceReply, ReadPrice};
@@ -352,4 +355,29 @@ fn the_seizure_limits_hold_against_upstream_s_rounding() {
             assert!(meets_debt_floor(least, accumulator, floor));
         }
     }
+}
+
+/// The clock the stablecoin reads (`clock_core::clock_actor()`, `stablecoin/src/clock.rs`) is
+/// the one a config of this kind must name.
+#[test]
+fn the_clock_mirror_is_the_clock_the_stablecoin_reads() {
+    assert_eq!(upstream::clock(), clock_core::clock_actor());
+}
+
+/// Beside the two floors, upstream takes the whole position when the part's collateral would
+/// floor to zero (debt with no collateral behind it). The engine sees it as it sees the
+/// floors' widening: a report above the limit it sent, which the quote's cap check books or
+/// refuses (`host_kind_limits.rs`).
+#[test]
+fn a_part_whose_collateral_floors_to_zero_is_the_whole_position() {
+    let whole = SeizeParts {
+        collateral: 1,
+        normalized_debt: 100_000,
+    };
+    assert_eq!(seize_parts(1, 100_000, 40_000, 0), whole);
+    let part = SeizeParts {
+        collateral: 1,
+        normalized_debt: 40_000,
+    };
+    assert_eq!(seize_parts(3, 100_000, 40_000, 0), part);
 }

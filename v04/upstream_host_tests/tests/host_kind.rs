@@ -93,6 +93,28 @@ fn init_naming_another_oracle_is_refused() {
     assert_eq!(w.config_state(), None);
 }
 
+/// The stablecoin reads the chain's one clock actor; the engine's bounds on what the stablecoin
+/// will see at a seizure hold only if the config reads the same clock, so `Init` of this kind
+/// refuses any other.
+#[test]
+fn init_naming_another_clock_is_refused() {
+    let mut w = UpstreamWorld::bare();
+    let chain = w.chain.clock();
+    for other in [
+        Actor::new(chain.account_id, w.relay),
+        Actor::new(w.admin, chain.program_account_id),
+    ] {
+        let result = init_with(&mut w, |msg| {
+            if let EngineMsg::Init { clock, .. } = msg {
+                *clock = other;
+            }
+        });
+        refused(result, EngineError::WrongAccount("clock"));
+        assert_eq!(w.config_state(), None);
+    }
+    w.init().expect("with the chain's clock it is accepted");
+}
+
 /// The stablecoin does not answer the mock host's messages: a config of the mock kind cannot be
 /// created against it.
 #[test]

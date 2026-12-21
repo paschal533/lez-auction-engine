@@ -166,7 +166,7 @@ pub fn on_reply(input: &ReceiveInput) -> Option<Response> {
         pending.reading = Some(host::reading(
             coll.ctx.host_kind,
             input,
-            pending.host_seen.as_ref(),
+            pending.host_seen.as_deref(),
             coll.collateral_definition_id,
         ));
     } else if from == coll.ctx.clock && !pending.clock_ok {
@@ -248,7 +248,7 @@ struct Seen {
     r_ray: u128,
     min_cr_ray: u128,
     now_ms: u64,
-    host_seen: Option<HostSeen>,
+    host_seen: Option<Box<HostSeen>>,
 }
 
 /// `Bid`'s continuation: the bid price (`gate::bid_pricing`: live, or the D4 fallback on an
@@ -289,7 +289,7 @@ fn liquidate_then(
         price_ray,
         collateral: Box::new(seen.observed.for_quote()),
         min_cr_ray: seen.min_cr_ray,
-        host_seen: seen.host_seen,
+        host_seen: seen.host_seen.clone(),
     };
     response.send_sync(config, &ctx)
 }

@@ -2,9 +2,10 @@
 
 Since Plan 13 the workspace is on LEZ `v0.4.1` (`34782113`, ADR-085). The current figures are in "Plan 13
 re-measure (LEZ v0.4.1, 2026-12-02)", "Plan 12 re-measure (2026-12-03)", "Plan 12: the `Liquidate`
-budget and the states it gates (2026-12-04)" and "Private holdings of the token (2026-12-08)" at the end (the
-last has the latest figure of every row); the sections before them are the `v0.4.0-rc1`
-records, kept as measured.
+budget and the states it gates (2026-12-04)", "Private holdings of the token (2026-12-08)" and "The engine on
+upstream's token (2026-12-21)" at the end (the last has the latest figure of every row, measured after the engine
+moved to upstream's token, ADR-091; the four before it are the engine on our own token); the sections before them
+are the `v0.4.0-rc1` records, kept as measured.
 
 Measured 2026-11-03 on LEZ `v0.4.0-rc1` (`1806e873`) and re-measured 2026-11-11 after Plan 9 (the
 legacy preset: TWAP, breaker and D4 off) by `harness/tests/cycles.rs`
@@ -13,13 +14,16 @@ legacy preset: TWAP, breaker and D4 off) by `harness/tests/cycles.rs`
 `lee::simulate_public_transaction` right before it is sent. The transactions are the ones the other
 tests send. Fresh holdings are granted by the token's `HOLDING` seed (ADR-062), so the only
 admission evidence is the buffer holding's `Pda`, on a system op that reads that holding while its
-account is absent (`StartDebt` below).
+account is absent (`StartDebt` below). On upstream's token (the last section) there are no holding PDAs and no row
+carries admission evidence.
 
 - **Gas cap:** 10,000,000 cycles per transaction (`max_gas_exec`, spike S8; on v0.4.1 `MAX_GAS_EXEC =
   2 * TARGET_GAS_EXEC` in `lez/programs/fee/core/src/market.rs`). The test asserts every row succeeds
   and stays below it. On v0.4.1 the most expensive row is `Liquidate` at a price of 2,000,000, 998,889
   (9.99 %, Plan 13 re-measure); after Plan 12, measured again after the token's private holdings, it is
-  1,005,517 (10.06 %), and 1,048,426 (10.48 %) while a collateral change is queued (the last section). On rc1 the most expensive measured instruction, `Liquidate` under the
+  1,005,517 (10.06 %), and 1,048,426 (10.48 %) while a collateral change is queued ("Private holdings of the
+  token"). On upstream's token (2026-12-21, the last section) the same two rows are 1,001,442 (10.01 %) and
+  1,044,351 (10.44 %). On rc1 the most expensive measured instruction, `Liquidate` under the
   Tier 2 preset with a full ring, uses under 10% of it, at the price 0.5 (926,673) and at a price
   of 2,000,000 (933,428; Plan 11 re-measure, the rc1 column of the Plan 13 table; Plan 10's figures
   were 909,608 and 913,706, Plan 9's 884,567 and 888,662, see "Price and cost" in the Tier 2 section).
@@ -28,7 +32,8 @@ account is absent (`StartDebt` below).
 - **Executions** are counted from the message sequences: every message delivered in the
   transaction, replies included (a `ReadState` is two: the read and its `StateReply`; a token debit
   is three: the owner's token actor, its holding, then the credit or the definition's
-  `SupplyDown`). The simulator reports cycles only.
+  `SupplyDown`; on upstream's token, since 2026-12-21, a `Transfer` or a `Burn` is two, see the last section).
+  The simulator reports cycles only.
 - **Fee** is cycles x the base fee of 8. Storage bytes are charged separately at `base_fee_stor`
   and are not included. **Base fees move with demand:** the fee column is a snapshot, not a quote.
 
@@ -880,3 +885,153 @@ committed.
   the fee a privacy transaction pays.
 - How the 754 to 1,162 cycles added to the engine's rows split between the token's larger message types and the
   image layout.
+
+## The engine on upstream's token (2026-12-21)
+
+The engine, the mock host and the SDK moved from our token to upstream's token (ADR-089, ADR-091; `lez-programs`
+at `1bcbaa2c`). On it a holding is the token actor `(account, T)` itself: a payment is transferred into an engine
+holding (the buffer or the protocol sink) and burnt there, the engine initialises its own holdings, and no row
+carries admission evidence. LEZ `v0.4.1`, risc0-zkvm 3.1.0, the same scenarios as the sections above. Every figure
+is in dev mode (`RISC0_DEV_MODE=1`) and in-process, on the tree committed as `03893d4` (the tables were written
+before the commit; no source file under `v04/` was changed after them).
+
+- **Source of the figures.** The tables the tests wrote to the target directory on 2026-12-21
+  (`$HOME/lez-target/v041/cycles-v04*.md`, nine files) in the full harness run of that day: in WSL from `v04/`, one
+  target at a time, `cargo test -p harness --test cycles`, `--test cycles_plan12` and `--test cycles_tier2` (4, 2
+  and 5 passed). That run did not pass `--nocapture`, so the figures the tests only print (ring fill, the private
+  rows) are from an earlier run of the same three targets on 2026-12-21 with the tables printed (4, 2 and 5 passed),
+  taken before the execution labels were recounted. Its cycles are the same as the written tables' in every row.
+- **"Before"** is the figure in "Private holdings of the token (2026-12-08)".
+- **Executions** are recounted by hand from the as-built message sequences (`cycles.rs`, `cycles_tier2.rs`,
+  `cycles_plan12.rs`); the simulator still reports cycles only. On upstream's token a `Transfer` is two executions
+  (the holding, then the recipient's `IncreaseBalance`), a `Burn` two (the holding, its definition's
+  `DecreaseSupply`), a `Mint` three (the authority's actor, the definition's `IncreaseSupply`, the credit), a
+  `NewDefinition` two and an `InitializeHolding` three on an empty account and one on a holding of the same
+  definition. A debit was three on our token. The old `Init` label of 9 was one short on our token (as built it was
+  10: the definition's creation was never added to it).
+
+### Result: no budget moved, none is breached
+
+Every budgeted row is inside its budget with the budgets unchanged (`LIQUIDATE_BUDGET` is still 1,100,000). The worst
+`Liquidate`, a collateral loosening queued at the high price, is 1,044,351 (10.44 % of the gas cap) with 55,649 of
+headroom. The least headroom of any budgeted row is the high-price partial `Bid`, 13,693 under 520,000; the next is
+`TakeDebt (bucket on)`, 14,655 under 420,000 (it was 41,650).
+
+### Slice (legacy preset), `cycles.rs`
+
+| Instruction | Executions before | Executions now | Cycles 2026-12-08 | Cycles now | Delta | Fee at base fee 8 |
+|---|---|---|---|---|---|---|
+| Init | 9 | 17 | 296,765 | 420,901 | +124,136 | 3,367,208 |
+| SetCollateral | 12 | 12 | 389,390 | 391,904 | +2,514 | 3,135,232 |
+| Liquidate | 30 | 31 | 955,579 | 951,503 | -4,076 | 7,612,024 |
+| Bid (partial) | 16 | 16 | 485,196 | 479,920 | -5,276 | 3,839,360 |
+| Bid (final) | 22 | 19 | 675,348 | 610,771 | -64,577 | 4,886,168 |
+| ClaimLeftover | 6 | 5 | 150,685 | 125,593 | -25,092 | 1,004,744 |
+| SettleEmpty | 6 | 6 | 230,356 | 230,269 | -87 | 1,842,152 |
+
+### System, `cycles.rs`
+
+| Instruction | Executions before | Executions now | Cycles 2026-12-08 | Cycles now | Delta | Fee at base fee 8 |
+|---|---|---|---|---|---|---|
+| SetEngineParams | 6 | 6 | 229,331 | 229,720 | +389 | 1,837,760 |
+| SetSlack | 5 | 5 | 183,445 | 183,932 | +487 | 1,471,456 |
+| ObserveFeed | 8 | 8 | 218,127 | 220,538 | +2,411 | 1,764,304 |
+| SettleDebt | 8 | 7 | 227,963 | 202,296 | -25,667 | 1,618,368 |
+| StartSurplus | 12 | 14 | 358,961 | 370,916 | +11,955 | 2,967,328 |
+| TakeSurplus (partial) | 13 | 13 | 348,848 | 339,744 | -9,104 | 2,717,952 |
+| TakeSurplus (final) | 13 | 13 | 351,085 | 339,693 | -11,392 | 2,717,544 |
+| CloseSurplus | 13 | 13 | 330,180 | 314,822 | -15,358 | 2,518,576 |
+| StartDebt | 9 | 9 | 315,504 | 310,618 | -4,886 | 2,484,944 |
+| TakeDebt | 13 | 15 | 378,266 | 405,261 | +26,995 | 3,242,088 |
+| CloseDebt | 7 | 7 | 199,409 | 199,222 | -187 | 1,593,776 |
+| CheckSolvency (Healthy, burns the buffer) | 11 | 10 | 314,883 | 289,508 | -25,375 | 2,316,064 |
+| CheckSolvency (Freeze) | 10 | 10 | 333,121 | 325,519 | -7,602 | 2,604,152 |
+
+### Tier 2, `RiskArgs::recommended()`, ring full, `cycles_tier2.rs`
+
+| Instruction | Executions before | Executions now | Cycles 2026-12-08 | Cycles now | Delta | Budget | Headroom |
+|---|---|---|---|---|---|---|---|
+| Liquidate | 30 | 31 | 998,762 | 994,686 | -4,076 | <= 1,100,000 | 105,314 |
+| Bid (partial) | 16 | 16 | 508,429 | 503,121 | -5,308 | <= 520,000 | 16,879 |
+| Bid (final) | 22 | 19 | 702,048 | 637,439 | -64,609 | <= 720,000 | 82,561 |
+| ObserveFeed | 8 | 8 | 231,616 | 234,027 | +2,411 | gas cap | - |
+| SetCollateral | 12 | 12 | 435,689 | 438,596 | +2,907 | gas cap | - |
+| SetPauseLevel | 13 | 13 | 433,628 | 436,703 | +3,075 | <= 470,000 | 33,297 |
+
+### `Liquidate` rows and the high-price `Bid`
+
+Each `Liquidate` row is 31 executions (30 before); the high-price partial `Bid` is 16, as before.
+
+| Row | Cycles 2026-12-08 | Cycles now | Delta | Budget | Headroom | Share of the gas cap |
+|---|---|---|---|---|---|---|
+| Liquidate (price 2,000,000) | 1,005,517 | 1,001,442 | -4,075 | <= 1,100,000 | 98,558 | 10.01 % |
+| Bid (partial) (price 2,000,000) | 511,615 | 506,307 | -5,308 | <= 520,000 | 13,693 | 5.06 % |
+| Liquidate (chunk) | 999,508 | 995,443 | -4,065 | <= 1,100,000 | 104,557 | 9.95 % |
+| Liquidate (grace configured, inactive) | 998,671 | 994,595 | -4,076 | <= 1,100,000 | 105,405 | 9.95 % |
+| Liquidate (price 2,000,000, delay on, nothing booked or queued) | 1,005,489 | 1,001,414 | -4,075 | <= 1,100,000 | 98,586 | 10.01 % |
+| Liquidate (price 2,000,000, a shortfall booked) | 1,010,011 | 1,003,648 | -6,363 | <= 1,100,000 | 96,352 | 10.04 % |
+| Liquidate (price 2,000,000, an engine loosening queued) | 1,020,332 | 1,016,477 | -3,855 | <= 1,100,000 | 83,523 | 10.16 % |
+| Liquidate (price 2,000,000, a collateral loosening queued) | 1,048,426 | 1,044,351 | -4,075 | <= 1,100,000 | 55,649 | 10.44 % |
+
+### Queue and bucket rows, `cycles_plan12.rs`
+
+| Instruction | Executions before | Executions now | Cycles 2026-12-08 | Cycles now | Delta | Budget | Headroom |
+|---|---|---|---|---|---|---|---|
+| SetEngineParams (queued) | 6 | 6 | 222,821 | 222,633 | -188 | <= 270,000 | 47,367 |
+| SetPauseLevel (lower, queued) | 6 | 6 | 189,263 | 189,113 | -150 | <= 230,000 | 40,887 |
+| ApplyPending (engine) | 6 | 6 | 210,811 | 211,263 | +452 | <= 260,000 | 48,737 |
+| ApplyPending (pause level) | 11 | 11 | 346,914 | 350,031 | +3,117 | <= 390,000 | 39,969 |
+| ApplyPending (collateral) | 11 | 11 | 376,991 | 380,291 | +3,300 | <= 420,000 | 39,709 |
+| CancelPending (config) | 3 | 3 | 114,015 | 113,952 | -63 | <= 160,000 | 46,048 |
+| TakeDebt (bucket on) | 13 | 15 | 378,350 | 405,345 | +26,995 | <= 420,000 | 14,655 |
+
+- **Where the counts moved** (from the recount in `cycles.rs`). `Init` 17: the protocol token's `NewDefinition`
+  (2) and the buffer's and the protocol sink's `InitializeHolding` (3 each) are new. `Liquidate` 31: the auction
+  vault's `InitializeHolding` is new (+3), and the host's transfer into the vault and the keeper's reward are one
+  less each. `Bid (partial)` 16: the payment's `Transfer` into the buffer, the buffer's `Burn` and the payout are 2
+  each where the payer's burn and the payout were 3 each. `Bid (final)` 19: the same three messages, where the burn,
+  the penalty's transfer and the payout were 3 each. `ClaimLeftover` 5: the payout is one less. `SettleDebt` 7 and
+  `CheckSolvency (Healthy)` 10: the buffer's `Burn` is 2. `StartSurplus` 14: the vault's `InitializeHolding` (3)
+  and the lot's `Transfer` (2). `TakeSurplus` 13 and `CloseSurplus` 13 keep their totals with different messages
+  (the take pays into the protocol sink and burns there; the close sends the buffer its pin, 1, and the vault's
+  `Transfer`, 2). `TakeDebt` 15: the taker's `Transfer` into the buffer (2), the buffer's `Burn` (2) and the
+  token's `Mint` at `(K, T)` (3), where the burn was 3 and the mint 2.
+- **Where the cycles moved.** `Init` grew by 124,136 with its eight more executions. `TakeDebt` and `TakeDebt
+  (bucket on)` grew by 26,995 each and `StartSurplus` by 11,955, each with two more executions. `Bid (final)` fell
+  by 64,577 (Tier 2: 64,609), `SettleDebt` by 25,667, `CheckSolvency (Healthy)` by 25,375 and `ClaimLeftover` by
+  25,092, each with fewer executions. Rows that send the token nothing moved by under 3,400 in either direction
+  (`SetCollateral`, `SettleEmpty`, `SetEngineParams`, `SetSlack`, `ObserveFeed`, `CloseDebt`, `SetPauseLevel`, the
+  pending rows). Not measured: how much of any delta is the message count, how much upstream's token guest, and
+  how much the engine image's layout.
+- `Liquidate` at 2,000,000 costs 6,756 more than at 0.5 (`HIGH_PRICE_EXTRA` 20,000) and a partial `Bid` 3,186 more.
+  The chunk costs 757 more than the whole `Liquidate`; the grace row is 91 below the Tier 2 row, as before.
+- **Ring fill:** a partial bid with `twap_min_obs` 1 costs 483,590 cycles with 1 sample and 503,028 with 8, a spread
+  of 19,438 (asserted at most 40,000); 2026-12-08: 488,853 and 508,336, a spread of 19,483.
+- The two `TakeDebt` rows differ by 84 cycles (405,345 and 405,261), as they did before; they are still from
+  different scenarios.
+
+### Our token's rows (`cycles.rs`): not on the engine's path any more
+
+`token_transfer_fits_its_budget` and `private_token_rows_are_reported` still deploy our own token program alone
+(`harness::private_tokens`), which the engine no longer uses. They are kept for the private-holdings work.
+
+| Instruction | Executions | Cycles 2026-12-08 | Cycles now | Budget | Headroom |
+|---|---|---|---|---|---|
+| Transfer (fresh recipient) | 3 | 54,104 | 54,104 | <= 100,000 | 45,896 |
+| Transfer (existing recipient) | 3 | 56,392 | 56,392 | <= 100,000 | 43,608 |
+
+The private rows, report-only as before, executor statistics under `RISC0_DEV_MODE=1` and not proving times: the
+first shield's public part is 36,065 cycles, 1 segment, 1,048,576 total cycles, 822,346 user cycles; the deshield to
+a fresh recipient is 16,051, 2 segments, 2,097,152 total cycles, 1,612,615 user cycles (2026-12-08: 1,612,779 to
+1,612,780; the difference was not looked into).
+
+### Not measured
+
+- Real proving time, and any real proof (`RISC0_DEV_MODE=0`).
+- A real sequencer: every figure is in-process (`lee::simulate_public_transaction` and the in-process chain). The
+  e2e (`scripts/e2e.sh all`) was not run: the SDK examples still assume our token (ADR-091). The live figures of
+  the earlier sections are for the engine on our token.
+- Upstream's token on its own: no row measures a bare `Transfer`, `Burn`, `Mint` or `InitializeHolding` of it here
+  (spike S14 has one figure for two transfers).
+- A private bid: it is not ported to upstream's token on this branch.
+- The image ids of this build are not recorded in this section.

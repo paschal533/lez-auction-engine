@@ -2635,7 +2635,7 @@ ADR-089 chose upstream's token. On it a holding is the token actor `(account, T)
 - `v04/harness/tests/token_custody.rs` (15 tests, added after an independent review of the tests): an engine holding named as the payer (the buffer, the sink, a vault) is refused by the token ("sender holding must authorize the transfer"); a penalty-only bid and a surplus close that do not declare the buffer are refused; a vault account funded before the engine initialises it cannot be paid and is still initialised; a junk-token bid against a buffer that holds penalties burns none of them. All 15 passed on their first run: they pin behaviour the engine already had.
 - `v04/sdk/tests/builder`: `undeclared_fresh_recipient_is_caught_in_simulation` pins a limit of simulation. An undeclared payer or buffer, and a declared but uninitialised recipient, are caught. An undeclared recipient passes simulation and fails only at settlement (`UnboundAsyncDestination`).
 - Run on 2026-12-21 in dev mode: all 48 harness test targets pass (385 tests, none ignored); `engine_core` 156 and `mock_host_core` 18 unit tests pass; the SDK passes with 106 tests and with the `session` feature 151, the 5 private-bid tests ignored in both; clippy reports nothing; all ten guest ELFs are within the deploy limits (engine 914,500 bytes).
-- Not run: the private bid, the SDK examples (`examples/system.rs` and the private modules still assume our token), `v04/scripts/e2e.sh`, real proofs, anything on a sequencer. `CYCLES.md` is not updated.
+- Not run: the private bid, the SDK examples (`examples/system.rs` and the private modules still assume our token), `v04/scripts/e2e.sh`, real proofs, anything on a sequencer.
 
 **Status**
 Accepted 2026-12-21 (Plan 16, T5 step 3). Builds on ADR-089 and ADR-090.

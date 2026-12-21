@@ -36,6 +36,9 @@ jobs:
       # The public-testnet run script's own tests: stub wallet and cargo, no network, no toolchain.
       - run: bash v04/scripts/tests/testnet_test.sh
         working-directory: .
+      # The 0.4 stablecoin patch series check's own tests: a throwaway upstream under /tmp, no network.
+      - run: bash v04/scripts/tests/stablecoin_patches_test.sh
+        working-directory: .
       - run: scripts/ci/free-disk.sh
         working-directory: .
       - run: sudo apt-get update && sudo apt-get install -y --no-install-recommends clang libclang-dev pkg-config libssl-dev libpcsclite-dev

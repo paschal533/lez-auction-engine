@@ -1,0 +1,3 @@
+UPSTREAM_URL=https://github.com/logos-blockchain/lez-programs.git
+UPSTREAM_BRANCH=refactor/lez-v0.4.x
+UPSTREAM_COMMIT=1bcbaa2c3e58be66fc38f98f601664aa01a3d481

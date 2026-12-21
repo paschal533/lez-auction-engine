@@ -72,6 +72,12 @@ jobs:
           git clone --filter=blob:none https://github.com/logos-blockchain/lez-programs "$RUNNER_TEMP/lez-programs"
           git -C "$RUNNER_TEMP/lez-programs" checkout -q 64c01210adecd6b557dbd021a3cc94553f243fd8
       - run: LEZ_PROGRAMS="$RUNNER_TEMP/lez-programs" scripts/check-hook-patches.sh
+      # Plan 16: the 0.4 series applies to its pinned commit. Without --drift: upstream moving on is
+      # not a failure of this repository.
+      - name: 0.4 stablecoin series applies to its pin
+        run: |
+          git -C "$RUNNER_TEMP/lez-programs" fetch -q origin refactor/lez-v0.4.x
+          v04/scripts/check-stablecoin-patches.sh "$RUNNER_TEMP/lez-programs"
 
   coverage:
     runs-on: ubuntu-22.04

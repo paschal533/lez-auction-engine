@@ -9,6 +9,7 @@ use lee_core::account::{AccountId, Actor};
 use risk_core::{EngineExtArgs, RiskArgs};
 
 use crate::{
+    host::HostKind,
     pending::{CollateralPendingOp, PendingTarget},
     state::{CollateralState, ObserveCtx},
     system_state::{SystemCtx, SystemOp},
@@ -26,7 +27,8 @@ pub enum EngineMsg {
     ///    while `params.protocol_token_enabled`; `ref_oracle` fills the reference-oracle slot,
     ///    present iff `params.ref_oracle_enabled`. `ext` is the engine's reference-oracle and
     ///    relist parameters (Plan 10, R10-1). `clock_granularity_ms` is the step the clock's
-    ///    timestamp is read at, `1..=slack_ms + 1` (ruling R13-2), appended last.
+    ///    timestamp is read at, `1..=slack_ms + 1` (ruling R13-2). `host_kind` is which program
+    ///    `host` is (Plan 16 step 5), appended last.
     Init {
         salt: u64,
         params: Box<EngineParamsArgs>,
@@ -40,6 +42,7 @@ pub enum EngineMsg {
         protocol_genesis: Option<ProtocolGenesis>,
         ext: Box<EngineExtArgs>,
         clock_granularity_ms: u64,
+        host_kind: HostKind,
     },
     /// 1. Sets (or replaces) a collateral type's parameters, then observes the feed with the new
     ///    admin flag at the clock claim `now_ms` (row 2). `risk` is the type's Tier 2 parameters

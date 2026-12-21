@@ -3,7 +3,7 @@
 //! and the queueing claim of `SetEngineParams` / `SetSlack`. A child module of `msg`.
 
 use super::*;
-use crate::state::fixtures::id;
+use crate::{host::HostKind, state::fixtures::id};
 use auction_engine_params::args::EngineParamsArgs;
 
 /// `index`, then each of `ids` as its 32 bytes: the head of a message whose first fields are
@@ -194,5 +194,38 @@ fn set_engine_params_and_set_slack_carry_now_ms_last() {
         assert_eq!(bytes.first(), Some(&index), "{msg:?}");
         assert!(bytes.ends_with(&tail), "{msg:?}");
         assert_eq!(EngineMsg::try_from_slice(&bytes).expect("decodes"), msg);
+    }
+}
+
+/// `Init` carries `host_kind` as its last byte (Plan 16 step 5), after `clock_granularity_ms`, so
+/// the fields before it keep their layout; a kind the engine does not know does not decode.
+#[test]
+fn init_carries_the_host_kind_last() {
+    let g = 0x0102_0304_0506_0708_u64;
+    for (host_kind, byte) in [(HostKind::Mock, 0_u8), (HostKind::UpstreamStablecoin, 1)] {
+        let init = EngineMsg::Init {
+            salt: 1,
+            params: Box::new(EngineParamsArgs::defaults_for_tests()),
+            host: Actor::new(id(1), id(2)),
+            token: id(3),
+            stable_def: id(4),
+            oracle: Actor::new(id(5), id(6)),
+            clock: Actor::new(id(7), id(8)),
+            slack_ms: 9,
+            ref_oracle: None,
+            protocol_genesis: None,
+            ext: Box::new(EngineExtArgs::legacy()),
+            clock_granularity_ms: g,
+            host_kind,
+        };
+        let mut bytes = borsh::to_vec(&init).expect("encodes");
+        let mut tail = g.to_le_bytes().to_vec();
+        tail.push(byte);
+        assert!(bytes.ends_with(&tail), "{host_kind:?}");
+        assert_eq!(EngineMsg::try_from_slice(&bytes).expect("decodes"), init);
+        if let Some(last) = bytes.last_mut() {
+            *last = 2;
+        }
+        assert!(EngineMsg::try_from_slice(&bytes).is_err(), "kind 2");
     }
 }

@@ -12,6 +12,7 @@ pub mod classify;
 pub mod ext;
 pub mod feed;
 pub mod gate;
+pub mod host;
 pub mod liquidation;
 #[cfg(test)]
 mod liquidation_health_tests;
@@ -24,6 +25,8 @@ pub mod system;
 #[cfg(test)]
 mod system_ref_tests;
 pub mod system_state;
+pub mod upstream;
+pub mod upstream_math;
 
 pub use risk_core;
 pub use system_state::{RefReading, SystemCtx, SystemOp, SystemPending};

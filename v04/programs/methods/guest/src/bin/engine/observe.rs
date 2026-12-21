@@ -2,9 +2,9 @@
 //! v0.2.4 `feed.rs` / `observe.rs`), shared by `SetCollateral`, `ObserveFeed`, `Liquidate` and
 //! `Bid`:
 //!
-//! 1. `start` stores a [`PendingObserve`] and sends `ReadState` to the host params actor
+//! 1. `start` stores a [`PendingObserve`] and sends the state read to the host
 //!    (redemption price; its oracle must be ours, ADR-028, and its collateral definition the
-//!    type's, ruling R-F2), `ReadState` to the oracle,
+//!    type's, ruling R-F2), the price read to the oracle (both encoded by `host`),
 //!    `ReadTimestamp { granularity }` to the clock (ADR-083), and `Proceed` to itself; for a
 //!    `Bid`, `Proceed` and then `BidCtx` carry the bidder's grants (ADR-084, `grants::lend`).
 //! 2. `on_reply` takes each reading only from exactly the actor asked, once; the clock's reply
@@ -22,25 +22,22 @@
 //! own `Proceed` (design note §4.3 c, guard 2).
 
 use auction_engine_params::EngineError;
-use borsh::BorshDeserialize;
 use engine_core::{
     actors::collateral_actor,
     check::{clock_reply_holds, expect_from, expect_root, fail},
     feed, gate,
     msg::{ClockMsg, EngineMsg},
-    state::{BidRequestRec, CollateralState, ObserveThen, OracleReadingRec, PendingObserve},
+    state::{BidRequestRec, CollateralState, ObserveThen, PendingObserve},
 };
 use lee_core::{
     account::{AccountId, Actor},
-    program::{ReceiveInput, Response, StateReply, SyncMessage},
+    program::{ReceiveInput, Response, SyncMessage},
 };
-use mock_host_core::{HostMsg, Params};
-use oracle_core::{OracleMsg, OracleState};
 use risk_core::RiskError;
 
 use crate::{
     admin::{engine, engine_sender},
-    grants,
+    grants, host,
 };
 
 /// A keeper's `Liquidate`, as the proxy forwarded it.
@@ -132,8 +129,8 @@ pub fn start(
         granularity: ctx.clock_granularity_ms,
     };
     Response::set_state(next.encode())
-        .send_sync(ctx.host, &HostMsg::ReadState)
-        .send_sync(ctx.oracle, &OracleMsg::ReadState)
+        .send(host::read_state(ctx.host_kind, ctx.host))
+        .send(host::read_price(ctx.host_kind, ctx.oracle))
         .send_sync(ctx.clock, &read)
         .send(SyncMessage::new(input.receiver, &EngineMsg::Proceed).with_grants(lent))
 }
@@ -146,25 +143,20 @@ pub fn on_reply(input: &ReceiveInput) -> Option<Response> {
     let mut pending = coll.pending.clone()?;
     let from = input.from?;
     if from == coll.ctx.host && pending.redemption_ray.is_none() {
-        let params = reply_state(input, Params::decode, EngineError::HostMismatch);
+        let view = host::view(coll.ctx.host_kind, input);
         // Ruling R-F2: the type must be the collateral the host holds, or the engine would price
         // and auction the host's collateral under another type's parameters.
-        if params.collateral_def != coll.collateral_definition_id {
+        if view.collateral_def != coll.collateral_definition_id {
             fail(EngineError::HostMismatch);
         }
         // ADR-028: the price comes from the oracle the host's health gate uses.
-        if params.oracle != coll.ctx.oracle {
+        if view.oracle != coll.ctx.oracle {
             fail(EngineError::OracleMismatch);
         }
-        pending.redemption_ray = Some(params.redemption_price_ray);
-        pending.min_cr_ray = Some(params.min_cr_ray);
+        pending.redemption_ray = Some(view.redemption_ray);
+        pending.min_cr_ray = Some(view.min_cr_ray);
     } else if from == coll.ctx.oracle && pending.reading.is_none() {
-        let oracle = reply_state(input, OracleState::decode, EngineError::OracleMismatch);
-        pending.reading = Some(OracleReadingRec {
-            price_raw: oracle.price_ray,
-            confidence_raw: oracle.confidence,
-            timestamp_ms: oracle.timestamp_ms,
-        });
+        pending.reading = Some(host::reading(coll.ctx.host_kind, input));
     } else if from == coll.ctx.clock && !pending.clock_ok {
         let ctx = coll.ctx;
         clock_reply_holds(
@@ -183,12 +175,6 @@ pub fn on_reply(input: &ReceiveInput) -> Option<Response> {
         ..coll
     };
     Some(Response::set_state(next.encode()))
-}
-
-/// The `StateReply`'s state decoded with `decode`, or `err`.
-fn reply_state<T>(input: &ReceiveInput, decode: fn(&[u8]) -> Option<T>, err: EngineError) -> T {
-    let reply = StateReply::try_from_slice(&input.message).unwrap_or_else(|_| fail(err));
-    decode(reply.state.as_ref()).unwrap_or_else(|| fail(err))
 }
 
 /// The sentinel at the collateral actor (the caller checked it came from the actor itself), with

@@ -46,6 +46,7 @@ use engine_core::{
         debt_actor, protocol_def, protocol_sink_holding, record_actor, surplus_actor,
         surplus_vault_holding, vault_holding,
     },
+    host::HostKind,
     msg::{EngineMsg, ProtocolGenesis},
     state::ConfigState,
 };
@@ -175,8 +176,10 @@ pub struct Deployment {
     pub config: Actor,
     pub admin: AccountId,
     pub salt: u64,
-    /// The bound host's params actor.
+    /// The bound host actor: on the mock kind its params actor.
     pub host: Actor,
+    /// Which program the host is, as the config recorded it at `Init`.
+    pub host_kind: HostKind,
     /// The token program `T`.
     pub token: AccountId,
     pub stable_def: AccountId,
@@ -225,6 +228,7 @@ impl Deployment {
             admin: state.admin,
             salt: state.salt,
             host: state.host,
+            host_kind: state.host_kind,
             token: state.token,
             stable_def: state.stablecoin_definition_id,
             oracle: state.oracle,
@@ -348,6 +352,9 @@ pub struct InitArgs {
     /// The step the engine reads the clock in, ms (ruling R13-2), in `1..=slack_ms + 1`; see
     /// [`recommended_clock_granularity`].
     pub clock_granularity_ms: u64,
+    /// Which program `host` is. The config keeps it for its life, and `Init` is refused unless
+    /// the host answers as that kind. Only [`HostKind::Mock`] is accepted by this engine build.
+    pub host_kind: HostKind,
 }
 
 /// The keeper's `Liquidate`.
@@ -423,6 +430,7 @@ pub fn plan_init(engine: AccountId, admin: AccountId, args: InitArgs) -> Result<
         protocol_genesis: args.protocol_genesis,
         ext: Box::new(args.ext),
         clock_granularity_ms: args.clock_granularity_ms,
+        host_kind: args.host_kind,
     };
     let marks = Marks::Init { proxy, holding };
     Plan::new(proxy, actors, marks, Vec::new(), &msg)

@@ -5,9 +5,11 @@
 //! - `proxy`: root `Init` / `SetEngineParams` / `SetSlack` / `SetCollateral` / `SetPauseLevel` /
 //!   `CancelPending` / `Liquidate` / `ClaimLeftover` / `SettleEmpty` at the signer's own engine
 //!   actor `(signer, E)`, forwarded only if the signer signed (Proxy block).
-//! - `admin`: the config, accounting and collateral handlers of `Init` / `SetEngineParams` /
-//!   `SetCollateral` (with the protocol definition, `AssertCapAtMost` and `AssertSystemIdle`),
-//!   each accepting only the one actor that may send it (Relay block, whole-actor checks).
+//! - `admin`: the config, accounting and collateral handlers of `SetEngineParams` / `SetSlack` /
+//!   `SetCollateral` (with `AssertCapAtMost` and `AssertSystemIdle`), each accepting only the
+//!   one actor that may send it (Relay block, whole-actor checks).
+//! - `init`: the config's `Init` and `InitReads` (the oracle and host reads, the accounting, the
+//!   protocol definition).
 //! - `read`: the config's oracle read at `Init` (Read block), the `Proceed` sentinels, and the
 //!   routing of every `StateReply` to the actor kind awaiting it.
 //! - `observe`: the collateral actor's Observe block (host, oracle and clock reads,
@@ -34,6 +36,7 @@
 //!   protocol sink.
 //! - `token`: every message to the token program (upstream's, ADR-089) and every token state
 //!   read.
+//! - `host`: every message to the host and to the oracles, and every reply of theirs.
 //! - `pending`: the pending slots (spec §3.8): queueing a loosening admin change at the config,
 //!   root `ApplyPending`, the admin's `CancelPending`, and the collateral actor's
 //!   `CollateralPending`.
@@ -55,6 +58,10 @@ mod debt;
 mod genesis;
 #[path = "engine/grants.rs"]
 mod grants;
+#[path = "engine/host.rs"]
+mod host;
+#[path = "engine/init.rs"]
+mod init;
 #[path = "engine/liquidate.rs"]
 mod liquidate;
 #[path = "engine/observe.rs"]
@@ -98,7 +105,7 @@ fn handle_message(input: &ReceiveInput) -> Response {
         return response;
     }
     match message {
-        EngineMsg::Init { .. } => admin::on_init(input, &message),
+        EngineMsg::Init { .. } => init::on_init(input, &message),
         EngineMsg::SetCollateral {
             salt,
             collateral_def,
@@ -122,7 +129,7 @@ fn handle_message(input: &ReceiveInput) -> Response {
             now_ms,
             loosen_delay_ms,
         ),
-        EngineMsg::InitReads => admin::on_init_reads(input),
+        EngineMsg::InitReads => init::on_init_reads(input),
         EngineMsg::Observe { now_ms } => observe::on_observe(input, now_ms),
         EngineMsg::Probe { kind } => proxy::probe(input, kind),
         EngineMsg::Liquidate {

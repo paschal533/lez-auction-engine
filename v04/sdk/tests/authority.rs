@@ -151,6 +151,7 @@ fn init_args(w: &World, protocol_genesis: Option<ProtocolGenesis>) -> InitArgs {
         protocol_genesis,
         ext: risk_core::EngineExtArgs::legacy(),
         clock_granularity_ms: CLOCK_GRANULARITY_MS,
+        host_kind: sdk::HostKind::Mock,
     }
 }
 

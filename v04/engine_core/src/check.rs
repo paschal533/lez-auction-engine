@@ -68,9 +68,9 @@ pub fn clock_reply_holds(
     }
 }
 
-/// What the host's parameters must say about the config that names it (ADR-065): its stablecoin
-/// definition and token program are the config's, and its oracle is the config's oracle. This
-/// reads the mock host's `Params` layout, so it is re-pointed when the upstream host lands.
+/// What the host's state must say about the config that names it (ADR-065): its stablecoin
+/// definition and token program are the config's, and its oracle is the config's oracle. The
+/// three values come from the host's view ([`crate::host::HostView`]), whichever host it is.
 ///
 /// # Errors
 /// [`EngineError::HostMismatch`] if `stable_def` or `token` differ;

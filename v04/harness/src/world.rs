@@ -12,6 +12,7 @@ use engine_core::{
         accounting_actor, auction_actor, buffer_holding, collateral_actor, config_actor,
         protocol_def, protocol_sink_holding, record_actor, vault_holding,
     },
+    host::HostKind,
     msg::{EngineMsg, ProtocolGenesis},
     state::ConfigState,
 };
@@ -369,6 +370,7 @@ impl World {
             protocol_genesis: genesis,
             ext: Box::new(ext),
             clock_granularity_ms: CLOCK_GRANULARITY_MS,
+            host_kind: HostKind::Mock,
         }
     }
 

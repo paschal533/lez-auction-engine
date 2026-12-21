@@ -10,6 +10,7 @@ use engine_core::ext::{CollateralExt, ConfigExt};
 use engine_core::{
     actors::config_actor,
     check::fail_text,
+    host::HostKind,
     msg::EngineMsg,
     state::{
         AccountingState, CollateralState, ConfigState, ObserveCtx, SchedulePointRec,
@@ -73,6 +74,7 @@ fn expected_config(w: &World) -> ConfigState {
         ext: ConfigExt::new(risk_core::EngineExtArgs::legacy()),
         clock_granularity_ms: 1,
         pending_clock: None,
+        host_kind: HostKind::Mock,
     }
 }
 
@@ -120,6 +122,7 @@ fn expected_collateral(w: &World) -> CollateralState {
             clock: w.chain.clock(),
             slack_ms: SLACK_MS,
             clock_granularity_ms: 1,
+            host_kind: HostKind::Mock,
         },
         pending: None,
         // `SetCollateral` observes the feed and `record` stores the reading time (Plan 10, R10-10).

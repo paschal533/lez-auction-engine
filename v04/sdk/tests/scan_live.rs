@@ -35,6 +35,7 @@ fn deployment() -> Deployment {
         admin: AccountId::new([0xAD; 32]),
         salt: 1,
         host: actor(0x01),
+        host_kind: sdk::HostKind::Mock,
         token: AccountId::new([0x70; 32]),
         stable_def: AccountId::new([0x5D; 32]),
         oracle: actor(0x02),

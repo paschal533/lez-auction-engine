@@ -2,7 +2,7 @@
 //! part of the wire format (appended only), pinned one by one. A child module of `msg`.
 
 use super::*;
-use crate::state::fixtures::id;
+use crate::{host::HostKind, state::fixtures::id};
 use auction_engine_params::args::{CollateralArgs, EngineParamsArgs};
 
 #[test]
@@ -25,6 +25,7 @@ fn root_variant_indices_are_fixed() {
             }),
             ext: Box::new(EngineExtArgs::legacy()),
             clock_granularity_ms: 1,
+            host_kind: HostKind::Mock,
         },
         EngineMsg::SetCollateral {
             salt: 1,
@@ -157,6 +158,7 @@ fn internal_variant_indices_are_fixed() {
                 clock: actor(8, 9),
                 slack_ms: 10,
                 clock_granularity_ms: 1,
+                host_kind: HostKind::Mock,
             },
             risk: Box::new(RiskArgs::legacy()),
             now_ms: 11,
@@ -602,6 +604,7 @@ fn init_and_set_engine_params_carry_the_ext() {
         protocol_genesis: None,
         ext: Box::new(ext),
         clock_granularity_ms: 1,
+        host_kind: HostKind::Mock,
     };
     let set = EngineMsg::SetEngineParams {
         salt: 1,
@@ -617,8 +620,9 @@ fn init_and_set_engine_params_carry_the_ext() {
     }
 }
 
-/// `Init`, `SetSlack` and `SlackUpdate` carry `clock_granularity_ms` as their last field
-/// (ruling R13-2), so the fields before it keep their layout.
+/// `SlackUpdate` carries `clock_granularity_ms` as its last field (ruling R13-2) and `Init` as
+/// its last but one, before the appended `host_kind` (`init_carries_the_host_kind_last`), so the
+/// fields before it keep their layout.
 #[test]
 fn the_clock_granularity_is_the_last_field() {
     let g = 0x0102_0304_0506_0708_u64;
@@ -635,17 +639,20 @@ fn the_clock_granularity_is_the_last_field() {
         protocol_genesis: None,
         ext: Box::new(EngineExtArgs::legacy()),
         clock_granularity_ms: g,
+        host_kind: HostKind::Mock,
     };
     let update = EngineMsg::SlackUpdate {
         slack_ms: 2,
         clock_granularity_ms: g,
     };
+    let mut init_tail = g.to_le_bytes().to_vec();
+    init_tail.push(0);
     // `SetSlack` carries it last but one, before the appended `now_ms`
     // (`set_engine_params_and_set_slack_carry_now_ms_last`).
-    for (msg, index) in [(init, 0), (update, 46)] {
+    for (msg, index, tail) in [(init, 0, init_tail), (update, 46, g.to_le_bytes().to_vec())] {
         let bytes = borsh::to_vec(&msg).expect("encodes");
         assert_eq!(bytes.first(), Some(&index), "{msg:?}");
-        assert!(bytes.ends_with(&g.to_le_bytes()), "{msg:?}");
+        assert!(bytes.ends_with(&tail), "{msg:?}");
         assert_eq!(EngineMsg::try_from_slice(&bytes).expect("decodes"), msg);
     }
 }

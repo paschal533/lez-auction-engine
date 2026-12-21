@@ -7,9 +7,9 @@
 //!    (VAULT seed): on upstream's token a holding must exist, for the right definition, before it
 //!    can be paid, so the vault is created here, before the host is asked. The token asks the
 //!    collateral definition, which the transaction must declare;
-//! 4. `LiquidatePosition { custody: auction vault, reply_to: auction }` to the host (which checks
-//!    `from == (K, E)`, moves exactly the seized part of the position vault to custody, then
-//!    reports `Seized`);
+//! 4. the seizure (`host::seize`, custody the auction's vault, the report to the auction) to
+//!    the host (which checks `from == (K, E)`, moves exactly the seized part of the position
+//!    vault to custody, then reports `Seized`);
 //! 5. `Finish` to the auction: depth-first order runs it after every earlier subtree, so it sees
 //!    the whole conversation (Sentinel).
 //!
@@ -31,12 +31,11 @@ use lee_core::{
     account::{AccountId, Actor},
     program::{ReceiveInput, Response, SyncMessage},
 };
-use mock_host_core::HostMsg;
 use risk_core::{ChunkLimit, NoRoom, Room, chunk_limit};
 
 use crate::{
     admin::{engine, engine_sender},
-    token,
+    host, token,
 };
 
 /// `LiqCtx` without the collateral state.
@@ -66,16 +65,16 @@ pub fn on_liq_ctx(input: &ReceiveInput, c: &LiqCtx, collateral: CollateralState)
     let max_debt = max_chunk(&cfg, &collateral);
     let auction = auction_actor(e, k.account_id, c.position, c.nonce);
     let vault = vault_holding(e, cfg.token, auction.account_id);
-    let seize = HostMsg::LiquidatePosition {
+    let seizure = host::Seizure {
         position: c.position,
         custody: vault.account_id,
         reply_to: auction,
         max_debt,
         min_remainder: collateral.debt_floor,
     };
-    let host = cfg.host;
+    let seize = host::seize(cfg.host_kind, cfg.host, &seizure);
     seeded_sends((e, k.account_id), c, &cfg, collateral, (auction, vault))
-        .send_sync(host, &seize)
+        .send(seize)
         .send_sync(auction, &EngineMsg::Finish)
 }
 

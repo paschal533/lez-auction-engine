@@ -40,6 +40,7 @@ fn deployment() -> Deployment {
         admin: id(0xAD),
         salt: 7,
         host: Actor::new(id(0x40), id(0x41)),
+        host_kind: sdk::HostKind::Mock,
         token: id(0x70),
         stable_def: id(0x51),
         oracle: Actor::new(id(0x0A), id(0x0B)),

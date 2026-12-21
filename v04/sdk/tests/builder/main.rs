@@ -17,9 +17,9 @@ use harness::{
 };
 use lee::{AccountId, Actor};
 use sdk::{
-    BidArgs, Deployment, InitArgs, LiquidateArgs, Plan, SdkError, StateSource, fit_gas, plan_bid,
-    plan_claim_leftover, plan_init, plan_liquidate, plan_set_collateral, plan_settle_empty,
-    simulate_with,
+    BidArgs, Deployment, HostKind, InitArgs, LiquidateArgs, Plan, SdkError, StateSource, fit_gas,
+    plan_bid, plan_claim_leftover, plan_init, plan_liquidate, plan_set_collateral,
+    plan_settle_empty, simulate_with,
 };
 
 mod system;
@@ -78,6 +78,41 @@ fn run(w: &mut World, label: &str, plan: &Plan, keys: &[&Key]) {
     }
 }
 
+/// Plan 16 step 5: `plan_init` carries the host kind it is given as `Init`'s last field, and a
+/// loaded deployment reports the kind its config recorded.
+#[test]
+fn the_host_kind_goes_into_init_and_comes_back_from_the_config() {
+    let mut w = World::bare_at(RAY / 2);
+    let admin_key = w.admin_key.clone();
+    let args = |host_kind| InitArgs {
+        salt: SALT,
+        params: World::engine_params(),
+        host: w.params,
+        token: w.token,
+        stable_def: w.stable_def,
+        oracle: w.oracle,
+        clock: w.chain.clock(),
+        slack_ms: SLACK_MS,
+        ref_oracle: None,
+        protocol_genesis: None,
+        ext: risk_core::EngineExtArgs::legacy(),
+        clock_granularity_ms: CLOCK_GRANULARITY_MS,
+        host_kind,
+    };
+    for (kind, byte) in [(HostKind::Mock, 0_u8), (HostKind::UpstreamStablecoin, 1)] {
+        let plan = plan_init(w.engine, w.admin, args(kind)).expect("init plan");
+        assert_eq!(plan.message.last(), Some(&byte), "{kind:?}");
+        let msg: EngineMsg = borsh::from_slice(&plan.message).expect("an engine message");
+        assert!(
+            matches!(msg, EngineMsg::Init { host_kind, .. } if host_kind == kind),
+            "{kind:?}"
+        );
+    }
+    let init = plan_init(w.engine, w.admin, args(HostKind::Mock)).expect("init plan");
+    run(&mut w, "init", &init, &[&admin_key]);
+    assert_eq!(deployment(&w).host_kind, HostKind::Mock);
+}
+
 /// R-P3: each instruction of the slice, built by the SDK from `engine_core::actors` and state,
 /// declares exactly World's actor list and evidence, and a superset of what its run changed.
 #[test]
@@ -101,6 +136,7 @@ fn plans_declare_every_touched_actor() {
             protocol_genesis: None,
             ext: risk_core::EngineExtArgs::legacy(),
             clock_granularity_ms: CLOCK_GRANULARITY_MS,
+            host_kind: sdk::HostKind::Mock,
         },
     )
     .expect("init plan");

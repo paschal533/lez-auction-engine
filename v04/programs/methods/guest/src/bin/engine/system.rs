@@ -26,10 +26,9 @@
 //!    (`surplus::start`); `StartDebt` (its nonce and relist delay checked before the reads)
 //!    starts a debt auction (`debt::start`); `CheckSolvency` settles, then refuses while a debt
 //!    auction is live or, on a `Freeze` decision, sends `Freeze` to the config, which sends
-//!    `EngineFreezeNewDebt` to its bound host ([`on_freeze`]).
+//!    the freeze of new debt to its bound host ([`on_freeze`]).
 
 use auction_engine_params::EngineError;
-use borsh::BorshDeserialize;
 use engine_core::{
     SystemCtx, SystemOp, SystemPending,
     actors::{accounting_actor, buffer_holding, buffer_seed},
@@ -38,19 +37,17 @@ use engine_core::{
     gate,
     msg::{ClockMsg, EngineMsg},
     solvency::SolvencyDecision,
-    state::{AccountingState, ConfigState, OracleReadingRec},
+    state::{AccountingState, ConfigState},
     system::{check_solvency_op, debt_precheck, ref_price},
     system_state::RefReading,
 };
 use lee_core::{
     account::{AccountId, Actor},
-    program::{ReceiveInput, Response, StateReply},
+    program::{ReceiveInput, Response},
 };
-use mock_host_core::HostMsg;
-use oracle_core::{OracleMsg, OracleState};
 use risk_core::pause::Op;
 
-use crate::{admin::engine, debt, surplus, token};
+use crate::{admin::engine, debt, host, surplus, token};
 
 /// Root `SettleDebt` at the named config (row 9).
 pub fn on_settle_debt(input: &ReceiveInput, config: AccountId, amount: u128) -> Response {
@@ -64,11 +61,12 @@ pub fn on_check_solvency(input: &ReceiveInput, config: AccountId, now_ms: u64) -
     root(input, config, SystemOp::CheckSolvency, now_ms)
 }
 
-/// `Freeze` at the config, from exactly its accounting (`freeze_sender`): `EngineFreezeNewDebt`
-/// to the config's bound host, which accepts it only from this config actor.
+/// `Freeze` at the config, from exactly its accounting (`freeze_sender`): the freeze of new
+/// debt (`host::freeze`) to the config's bound host, which accepts it only from this config
+/// actor.
 pub fn on_freeze(input: &ReceiveInput) -> Response {
     let c = freeze_sender(input).unwrap_or_else(|err| fail(err));
-    Response::keep_state().send_sync(c.host, &HostMsg::EngineFreezeNewDebt)
+    Response::keep_state().send(host::freeze(c.host_kind, c.host))
 }
 
 /// A system root at the config `config`: reads the clock for the claim `now_ms` (except for
@@ -176,7 +174,7 @@ pub fn on_system(input: &ReceiveInput, op: SystemOp, now_ms: u64, ctx: SystemCtx
     };
     let mut response = Response::set_state(next.encode()).send(token::read(buffer));
     if let Some(oracle) = oracle {
-        response = response.send_sync(oracle, &OracleMsg::ReadState);
+        response = response.send(host::read_reference(oracle));
     }
     response.send_sync(input.receiver, &EngineMsg::Proceed)
 }
@@ -229,16 +227,7 @@ pub fn on_reply(input: &ReceiveInput) -> Option<Response> {
 
 /// The reference oracle's reading; anything but an oracle state is `Undecodable`.
 fn reference_reading(input: &ReceiveInput) -> RefReading {
-    StateReply::try_from_slice(&input.message)
-        .ok()
-        .and_then(|reply| OracleState::decode(reply.state.as_ref()))
-        .map_or(RefReading::Undecodable, |o| {
-            RefReading::Valid(OracleReadingRec {
-                price_raw: o.price_ray,
-                confidence_raw: o.confidence,
-                timestamp_ms: o.timestamp_ms,
-            })
-        })
+    host::reference(input).map_or(RefReading::Undecodable, RefReading::Valid)
 }
 
 /// The sentinel at the accounting (the caller checked it came from the actor itself): every

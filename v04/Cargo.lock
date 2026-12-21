@@ -1947,6 +1947,7 @@ dependencies = [
  "clock_core",
  "lee_core",
  "mock_host_core",
+ "proptest",
  "risk_core",
  "sha2 0.10.9",
 ]

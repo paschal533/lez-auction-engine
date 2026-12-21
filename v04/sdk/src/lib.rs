@@ -26,6 +26,7 @@ pub use builder::{
     plan_set_pause_level, plan_settle_empty, recommended_clock_granularity, recommended_risk,
     recommended_risk_for, rounded_claim_ms,
 };
+pub use engine_core::host::HostKind;
 pub use engine_core::pending::PendingTarget;
 pub use landing::{confirm, settle};
 pub use live::{Sent, Snapshot, max_fee, send, send_signed, simulate};

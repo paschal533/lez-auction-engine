@@ -1,10 +1,11 @@
 //! `Init` checks the host's parameters (R-7c, ADR-065): the config asks the host it names for its
 //! state and refuses, with the whole transaction, a host whose stablecoin or token differs
 //! (`HostMismatch`, 11) or whose oracle differs (`OracleMismatch`, 13), or a host that never
-//! answers (`HostMismatch` from the `Proceed` sentinel).
+//! answers (`HostMismatch` from the `Proceed` sentinel). `Init` also names the host's kind
+//! (Plan 16 step 5): a kind the named host does not answer as is refused the same way.
 
 use auction_engine_params::EngineError;
-use engine_core::{check::fail_text, msg::EngineMsg, state::ConfigState};
+use engine_core::{check::fail_text, host::HostKind, msg::EngineMsg, state::ConfigState};
 use harness::{
     World, expect_revert,
     impostor::{encode, script},
@@ -50,6 +51,30 @@ fn init_succeeds_with_matching_host() {
     assert!(!config.pending_host_read, "the host read completed");
     assert_eq!(config.pending_read, None);
     invariants::check(&w);
+}
+
+/// `Init` naming upstream's stablecoin as the kind of a host that is the mock host is refused,
+/// and nothing is created: the config cannot hold a kind its host does not answer as.
+#[test]
+fn init_naming_the_upstream_kind_against_the_mock_host_is_refused() {
+    let mut w = World::bare();
+    expect_revert(
+        init_with(&mut w, |init| {
+            if let EngineMsg::Init { host_kind, .. } = init {
+                *host_kind = HostKind::UpstreamStablecoin;
+            }
+        }),
+        &fail_text(EngineError::HostMismatch),
+    );
+    assert_nothing_created(&w);
+    // The same `Init` naming the mock kind is accepted and records it.
+    init_with(&mut w, |_| {}).expect("the mock kind against the mock host");
+    let config = w
+        .chain
+        .raw_state(w.config)
+        .and_then(|bytes| ConfigState::decode(&bytes))
+        .expect("the config exists");
+    assert_eq!(config.host_kind, HostKind::Mock);
 }
 
 #[test]

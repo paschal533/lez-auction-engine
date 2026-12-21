@@ -1,5 +1,6 @@
-//! `Init`, `SetEngineParams`, `SetSlack` and `SetCollateral` past the proxy (design note §4.2
-//! rows 0-2; v0.2.4 `admin.rs` `init_config` / `set_engine_params` / `set_collateral_config`).
+//! `SetEngineParams`, `SetSlack` and `SetCollateral` past the proxy (design note §4.2 rows 1-2;
+//! v0.2.4 `admin.rs` `set_engine_params` / `set_collateral_config`), and the checks `Init`
+//! (`init`) shares with them.
 //!
 //! - Config `K = config_actor(E, admin, salt)`: accepts only `from == (admin, E)` and re-derives
 //!   its own address from that sender and the salt.
@@ -7,11 +8,6 @@
 //!   their config, re-derived from the sender and checked against their own address. The config
 //!   relays a validated `SetCollateral` as `Configure` with its observe context; the collateral
 //!   actor writes the parameters and then observes with the new admin flag (row 2, ruling R-7b).
-//! - `Init` also creates, from `InitReads`, the protocol token's definition
-//!   `(protocol_def(E, K), T)` (mint authority `K`) and the config's two payment holdings, the
-//!   buffer and the protocol sink: `genesis::sends`, in that order, after the accounting and
-//!   before `Proceed` (R-8b exceptions: engine seeds on messages to the token program, whose
-//!   descendants are token actors only).
 //! - `SetEngineParams` at `K` writes the validated parameters, then asks its recorded collateral
 //!   actor for `AssertCapAtMost` and, if a locked field changes, the accounting for
 //!   `AssertSystemIdle`; both accept only their config and send nothing.
@@ -27,10 +23,7 @@ use auction_engine_params::{
     args::{CollateralArgs, EngineParamsArgs, check_ref_price_step},
 };
 use engine_core::{
-    actors::{
-        accounting_actor, accounting_seed, collateral_actor, collateral_seed, config_actor,
-        protocol_def,
-    },
+    actors::{accounting_actor, collateral_actor, collateral_seed, config_actor, protocol_def},
     assertions,
     check::{clock_in_range, expect_from, fail},
     classify::{
@@ -38,24 +31,21 @@ use engine_core::{
         slack_change_loosens,
     },
     ext::{CollateralExt, ConfigExt, validate_engine_ext, validate_risk},
-    msg::{EngineMsg, ProbeKind, ProtocolGenesis},
+    msg::{EngineMsg, ProbeKind},
     pending::{
         ConfigChange, Decision, PendingCollateralChange, changes_nothing_but_the_ref_price, decide,
     },
     state::{
-        AccountingState, CollateralState, ConfigState, ObserveCtx, SystemParamsRec, TAG_COLL,
-        TAG_CONFIG, recs_from_schedule,
+        CollateralState, ConfigState, ObserveCtx, SystemParamsRec, TAG_COLL, recs_from_schedule,
     },
 };
 use lee_core::{
     account::{AccountId, Actor},
     program::{ReceiveInput, Response, SyncMessage},
 };
-use mock_host_core::HostMsg;
-use oracle_core::OracleMsg;
 use risk_core::{EngineExtArgs, RiskArgs};
 
-use crate::{genesis, pending};
+use crate::pending;
 
 /// The engine program `E`: the receiver's program.
 pub fn engine(input: &ReceiveInput) -> AccountId {
@@ -69,13 +59,13 @@ pub fn engine_sender(input: &ReceiveInput, err: EngineError) -> AccountId {
     from.account_id
 }
 
-fn nonzero(id: AccountId) {
+pub(crate) fn nonzero(id: AccountId) {
     if id == AccountId::new([0; 32]) {
         fail(EngineError::ZeroId);
     }
 }
 
-fn nonzero_actor(actor: Actor) {
+pub(crate) fn nonzero_actor(actor: Actor) {
     nonzero(actor.account_id);
     nonzero(actor.program_account_id);
 }
@@ -90,66 +80,12 @@ pub(crate) fn expect_admin_proxy(input: &ReceiveInput, salt: u64) -> AccountId {
     admin
 }
 
-/// `Init` at the config, forwarded by the admin's proxy with the CONFIG seed.
-pub fn on_init(input: &ReceiveInput, message: &EngineMsg) -> Response {
-    let EngineMsg::Init {
-        salt,
-        params,
-        host,
-        token,
-        stable_def,
-        oracle,
-        clock,
-        slack_ms,
-        ref_oracle,
-        protocol_genesis,
-        ext,
-        clock_granularity_ms,
-    } = message
-    else {
-        panic!("engine: BadMessage")
-    };
-    let admin = expect_admin_proxy(input, *salt);
-    let config = InitConfig {
-        admin,
-        salt: *salt,
-        params,
-        host: *host,
-        token: *token,
-        stable_def: *stable_def,
-        oracle: *oracle,
-        clock: *clock,
-        slack_ms: *slack_ms,
-        ref_oracle: *ref_oracle,
-        protocol_genesis: *protocol_genesis,
-        ext: **ext,
-        clock_granularity_ms: *clock_granularity_ms,
-    };
-    init_config(input, &config)
-}
-
-struct InitConfig<'a> {
-    admin: AccountId,
-    salt: u64,
-    params: &'a EngineParamsArgs,
-    host: Actor,
-    token: AccountId,
-    stable_def: AccountId,
-    oracle: Actor,
-    clock: Actor,
-    slack_ms: u64,
-    ref_oracle: Option<Actor>,
-    protocol_genesis: Option<ProtocolGenesis>,
-    ext: EngineExtArgs,
-    clock_granularity_ms: u64,
-}
-
 /// The reference-oracle slot (v0.2.4 `optional_slot` / `check_distinct_slots`): an actor iff
 /// enabled (`ZeroId` when enabled without one, `WrongAccount("unused slot")` when given while
 /// disabled), never zero, never at one of the `distinct` accounts (the stablecoin and the
 /// protocol definitions) and never an actor of the token program `token`, so never the buffer's
 /// holding a system op reads beside it (ruling R-3b; `WrongAccount("ref_oracle")`).
-fn ref_oracle_slot(
+pub(crate) fn ref_oracle_slot(
     enabled: bool,
     actor: Option<Actor>,
     token: AccountId,
@@ -172,123 +108,15 @@ fn ref_oracle_slot(
 /// v0.2.4 `check_distinct_slots` (`WrongAccount("protocol_token")`): `def`, a stablecoin or
 /// collateral definition, is never the receiving config's own engine-mintable protocol
 /// definition `protocol_def(E, K)`, whether or not the protocol token is enabled yet.
-fn not_the_protocol_def(input: &ReceiveInput, def: AccountId) {
+pub(crate) fn not_the_protocol_def(input: &ReceiveInput, def: AccountId) {
     if def == protocol_def(engine(input), input.receiver.account_id) {
         fail(EngineError::WrongAccount("protocol_token"));
     }
 }
 
 /// The protocol token the config `k` names: its definition while enabled.
-fn protocol_token(engine: AccountId, k: AccountId, enabled: bool) -> Option<AccountId> {
+pub(crate) fn protocol_token(engine: AccountId, k: AccountId, enabled: bool) -> Option<AccountId> {
     enabled.then(|| protocol_def(engine, k))
-}
-
-/// Creates the config (v0.2.4 checks and codes) with its oracle and host reads pending, and sends
-/// nothing (ruling R-8b's shape, kept by R13-7: on LEZ v0.4.1 the seed's grant would not reach
-/// a later message anyway, since nothing is inherited). `InitReads` follows.
-fn init_config(input: &ReceiveInput, c: &InitConfig<'_>) -> Response {
-    // Uninitialised = empty state; without the proxy's seed grant the PDA is not ours to create.
-    if !input.pre_state.as_ref().is_empty() || !input.is_authorized() {
-        fail(EngineError::WrongAccount("config"));
-    }
-    let system = c.params.validate().unwrap_or_else(|err| fail(err));
-    validate_engine_ext(&c.ext).unwrap_or_else(|err| fail(err));
-    clock_in_range(c.slack_ms, c.clock_granularity_ms).unwrap_or_else(|err| fail(err));
-    nonzero_actor(c.host);
-    nonzero(c.token);
-    genesis::check_token(input, c.token, c.host);
-    nonzero(c.stable_def);
-    nonzero_actor(c.oracle);
-    nonzero_actor(c.clock);
-    not_the_protocol_def(input, c.stable_def);
-    let k = input.receiver.account_id;
-    let ref_oracle = ref_oracle_slot(
-        c.params.ref_oracle_enabled,
-        c.ref_oracle,
-        c.token,
-        &[c.stable_def, protocol_def(engine(input), k)],
-    );
-    if let Some(genesis) = c.protocol_genesis {
-        nonzero(genesis.to);
-    }
-
-    let state = ConfigState {
-        tag: TAG_CONFIG,
-        salt: c.salt,
-        admin: c.admin,
-        host: c.host,
-        token: c.token,
-        stablecoin_definition_id: c.stable_def,
-        oracle: c.oracle,
-        clock: c.clock,
-        slack_ms: c.slack_ms,
-        protocol_token: protocol_token(engine(input), k, c.params.protocol_token_enabled),
-        protocol_token_ref_price: c.params.protocol_token_ref_price,
-        protocol_token_oracle: ref_oracle,
-        ref_oracle_max_age_ms: c.params.ref_oracle_max_age_ms,
-        global_cap: c.params.global_cap,
-        global_reserved: 0,
-        freeze_on_bad_debt: c.params.freeze_on_bad_debt,
-        bad_debt_freeze_threshold: c.params.bad_debt_freeze_threshold,
-        system: SystemParamsRec::from_core(&system),
-        pending_read: Some(c.oracle),
-        pending_genesis: c.protocol_genesis,
-        collateral_def: None,
-        pending_host_read: true,
-        ext: ConfigExt::new(c.ext),
-        clock_granularity_ms: c.clock_granularity_ms,
-        pending_clock: None,
-    };
-    Response::set_state(state.encode())
-}
-
-/// `InitReads` from an engine actor: at the sender's accounting actor it is the config's
-/// creation relay; at a config just created by `Init`, it is the admin proxy's continuation:
-/// read the oracle and the host's parameters once each (ADR-065), create the accounting (ACCT seed,
-/// a message that sends nothing), create the protocol definition, the buffer and the protocol
-/// sink (`genesis::sends`; the genesis scratch is consumed), and end with the `Proceed` sentinel.
-pub fn on_init_reads(input: &ReceiveInput) -> Response {
-    let from = engine_sender(input, EngineError::NotAdmin);
-    let (e, k) = (engine(input), input.receiver);
-    if k == accounting_actor(e, from) {
-        return init_accounting(input);
-    }
-    let config = ConfigState::decode(input.pre_state.as_ref())
-        .unwrap_or_else(|| fail(EngineError::WrongAccount("config")));
-    expect_from(input, Actor::new(config.admin, e), EngineError::NotAdmin);
-    if k != config_actor(e, config.admin, config.salt)
-        || config.pending_read != Some(config.oracle)
-        || !config.pending_host_read
-    {
-        fail(EngineError::WrongAccount("config"));
-    }
-    let accounting = SyncMessage::new(accounting_actor(e, k.account_id), &EngineMsg::InitReads)
-        .with_pda_seeds([accounting_seed(k.account_id)]);
-    let first = config.pending_genesis;
-    let holding = (
-        genesis::holder(first, config.admin),
-        first.map_or(0, |g| g.supply),
-    );
-    let tokens = (config.token, config.stablecoin_definition_id);
-    let (oracle, host) = (config.oracle, config.host);
-    let consumed = ConfigState {
-        pending_genesis: None,
-        ..config
-    };
-    let response = Response::set_state(consumed.encode())
-        .send_sync(oracle, &OracleMsg::ReadState)
-        .send_sync(host, &HostMsg::ReadState)
-        .send(accounting);
-    genesis::sends(input, response, tokens, holding).send_sync(k, &EngineMsg::Proceed)
-}
-
-/// At `accounting_actor(E, K)`, relayed by `K` with the ACCT seed: creates the accounting and
-/// sends nothing.
-fn init_accounting(input: &ReceiveInput) -> Response {
-    if !input.pre_state.as_ref().is_empty() || !input.is_authorized() {
-        fail(EngineError::WrongAccount("accounting"));
-    }
-    Response::set_state(AccountingState::new().encode())
 }
 
 /// `SetEngineParams` at the config, forwarded by the admin's proxy, in v0.2.4's order: admin,
@@ -596,6 +424,7 @@ pub fn on_set_collateral(
             clock: config.clock,
             slack_ms: config.slack_ms,
             clock_granularity_ms: config.clock_granularity_ms,
+            host_kind: config.host_kind,
         },
         risk: Box::new(*risk),
         now_ms,

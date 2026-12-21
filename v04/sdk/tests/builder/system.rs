@@ -1,292 +1,23 @@
-//! The SDK's plans and simulation against the in-process harness (no sequencer): every plan
-//! declares the actors World declares and every actor its run changed; gas fitting; and a plan
-//! missing a payer or a fresh recipient holding is caught by the SDK's simulation path, while a
-//! fresh holding needs no evidence (ADR-062). The system plans declare exactly the actors their
-//! runs touch (leave-one-out) and carry the buffer's evidence only while its holding is absent.
-
-use std::collections::BTreeSet;
+//! The system instructions' plans (rows 1, 3, 9-16) against the in-process harness: each declares
+//! exactly the actors its run touches (leave-one-out), with the may-touch actors of ruling R-8b,
+//! and none carries evidence for the buffer.
 
 use auction_engine_params::args::{DEBT_RELIST_DELAY_MS, EngineParamsArgs};
 use engine_core::{msg::EngineMsg, system_state::SystemPhase};
-use harness::Key;
 use harness::{
-    Chain, World,
-    bidding::Bidder,
+    Key, World,
     system::{TAKER, TAKER_GENESIS},
-    world::{CLOCK_GRANULARITY_MS, RAY, SALT, SLACK_MS},
+    world::{RAY, SALT},
 };
-use lee::{AccountId, Actor, PublicAccountEvidence};
+use lee::Actor;
 use sdk::{
-    BidArgs, Deployment, InitArgs, LiquidateArgs, Plan, SdkError, SetEngineParamsArgs, StateSource,
-    TakeArgs, buffer_evidence, fit_gas, plan_bid, plan_check_solvency, plan_claim_leftover,
-    plan_close_debt, plan_close_surplus, plan_init, plan_liquidate, plan_observe_feed,
-    plan_set_collateral, plan_set_engine_params, plan_settle_debt, plan_settle_empty,
-    plan_start_debt, plan_start_surplus, plan_take_debt, plan_take_surplus, simulate_with,
+    Deployment, Plan, SdkError, SetEngineParamsArgs, TakeArgs, buffer_evidence, fit_gas,
+    plan_check_solvency, plan_close_debt, plan_close_surplus, plan_observe_feed,
+    plan_set_engine_params, plan_settle_debt, plan_start_debt, plan_start_surplus, plan_take_debt,
+    plan_take_surplus,
 };
-use token_core::holding_seed;
 
-const COLLATERAL: u128 = 500_000;
-const DEBT: u128 = 600_000;
-const TARGET: u128 = 660_000;
-const FUNDS: u128 = 1_000_000;
-const T: u64 = 1_000_000;
-
-/// The harness chain as the SDK's state source.
-struct InProcess<'c>(&'c Chain);
-
-impl StateSource for InProcess<'_> {
-    fn actor_state(&self, actor: Actor) -> Option<Vec<u8>> {
-        self.0.raw_state(actor)
-    }
-
-    fn account_exists(&self, account: AccountId) -> bool {
-        self.0.account_exists(account)
-    }
-}
-
-fn set(actors: &[Actor]) -> BTreeSet<Actor> {
-    actors.iter().copied().collect()
-}
-
-fn simulate(w: &World, plan: &Plan) -> Result<u64, SdkError> {
-    simulate_with(&InProcess(&w.chain), w.chain.catalog(), plan, w.admin)
-}
-
-fn deployment(w: &World) -> Deployment {
-    Deployment::load(&InProcess(&w.chain), w.engine, w.config.account_id).expect("config loads")
-}
-
-/// Simulates `plan` (it must pass), applies it in-process signed by `keys`, and checks every
-/// actor the run changed is declared. (LEZ itself only lets declared actors change, so the
-/// subset check guards that contract; what pins the plan to the harness is the set equality with
-/// World's own actor lists asserted before each `run`, plus the plan simulating and applying.)
-fn run(w: &mut World, label: &str, plan: &Plan, keys: &[&Key]) {
-    let cycles = simulate(w, plan).unwrap_or_else(|err| panic!("{label} simulates: {err}"));
-    assert!(cycles > 0, "{label}: no cycles");
-    fit_gas(cycles).unwrap_or_else(|err| panic!("{label} fits the gas cap: {err}"));
-    let msg: EngineMsg = borsh::from_slice(&plan.message).expect("an engine message");
-    w.chain
-        .send_with_evidence(plan.root, &plan.actors, keys, &plan.evidence, &msg)
-        .unwrap_or_else(|err| panic!("{label} applies: {err}"));
-    let changed = w.chain.changed_actors();
-    assert!(!changed.is_empty(), "{label} changed nothing");
-    let declared = set(&plan.actors);
-    for actor in changed {
-        assert!(
-            declared.contains(&actor),
-            "{label}: changed {actor:?} is not declared"
-        );
-    }
-}
-
-/// R-P3: each instruction of the slice, built by the SDK from `engine_core::actors` and state,
-/// declares exactly World's actor list and evidence, and a superset of what its run changed.
-#[test]
-fn plans_declare_every_touched_actor() {
-    let mut w = World::bare_at(RAY / 2);
-    let (admin_key, keeper_key) = (w.admin_key.clone(), w.keeper_key.clone());
-
-    let init = plan_init(
-        w.engine,
-        w.admin,
-        InitArgs {
-            salt: SALT,
-            params: World::engine_params(),
-            host: w.params,
-            token: w.token,
-            stable_def: w.stable_def,
-            oracle: w.oracle,
-            clock: w.chain.clock(),
-            slack_ms: SLACK_MS,
-            ref_oracle: None,
-            protocol_genesis: None,
-            ext: risk_core::EngineExtArgs::legacy(),
-            clock_granularity_ms: CLOCK_GRANULARITY_MS,
-        },
-    )
-    .expect("init plan");
-    assert_eq!(init.message, borsh::to_vec(&w.init_msg()).expect("encodes"));
-    assert_eq!(init.root, Actor::new(w.admin, w.engine));
-    assert_eq!(init.signers, vec![w.admin]);
-    assert!(init.evidence.is_empty());
-    assert_eq!(
-        set(&init.actors),
-        set(&w.proxy_actors(w.admin, &w.init_msg()))
-    );
-    run(&mut w, "init", &init, &[&admin_key]);
-
-    let d = deployment(&w);
-    assert_eq!(d.config, w.config);
-    let set_msg = w.set_collateral_msg(World::collateral_args());
-    let setc = plan_set_collateral(&d, w.collateral_def, World::collateral_args(), w.now_ms)
-        .expect("set-collateral plan");
-    assert_eq!(setc.message, borsh::to_vec(&set_msg).expect("encodes"));
-    assert_eq!(setc.root, Actor::new(w.admin, w.engine));
-    assert_eq!(setc.signers, vec![w.admin]);
-    assert!(setc.evidence.is_empty());
-    assert_eq!(set(&setc.actors), set(&w.proxy_actors(w.admin, &set_msg)));
-    run(&mut w, "set_collateral", &setc, &[&admin_key]);
-    w.bind_host().expect("the host binds the config actor");
-
-    w.set_now_ms(T);
-    let position = w.open_unsafe_position(COLLATERAL, DEBT);
-    w.set_price(RAY / 2);
-    let host_vault = w.host_vault(position);
-    let host_actors = [
-        Actor::new(position, w.host_prog),
-        host_vault,
-        w.holding(host_vault.account_id, w.collateral_def),
-    ];
-    let liq = plan_liquidate(
-        &d,
-        &LiquidateArgs {
-            keeper: w.keeper,
-            collateral_def: w.collateral_def,
-            position,
-            nonce: 0,
-            now_ms: T,
-        },
-        &host_actors,
-    )
-    .expect("liquidate plan");
-    let liq_msg = w.liquidate_msg(position, 0, T);
-    assert_eq!(liq.message, borsh::to_vec(&liq_msg).expect("encodes"));
-    assert_eq!(liq.root, Actor::new(w.keeper, w.engine));
-    assert_eq!(liq.signers, vec![w.keeper]);
-    assert!(
-        liq.evidence.is_empty(),
-        "the fresh vault holding is granted"
-    );
-    assert_eq!(set(&liq.actors), set(&w.proxy_actors(w.keeper, &liq_msg)));
-    run(&mut w, "liquidate", &liq, &[&keeper_key]);
-
-    let bidder: Bidder = w.fund_bidder("bidder", FUNDS);
-    for (label, max_debt_in) in [("partial bid", 100_000), ("final bid", TARGET)] {
-        let args = BidArgs {
-            bidder: bidder.account,
-            collateral_to: bidder.account,
-            collateral_def: w.collateral_def,
-            position,
-            nonce: 0,
-            max_debt_in,
-            min_collateral_out: 0,
-            now_ms: T,
-        };
-        let bid = plan_bid(&d, &args).expect("bid plan");
-        let bid_msg = w.bid_msg(bidder.account, position, 0, (max_debt_in, 0), T);
-        assert_eq!(bid.message, borsh::to_vec(&bid_msg).expect("encodes"));
-        assert_eq!(bid.root, w.collateral);
-        assert_eq!(bid.signers, vec![bidder.account]);
-        assert!(bid.evidence.is_empty(), "{label}");
-        assert_eq!(
-            set(&bid.actors),
-            set(&w.bid_actors(bidder.account, position, 0))
-        );
-        run(&mut w, label, &bid, &[&bidder.key]);
-    }
-
-    let owner = w.owner_of(position);
-    let (owner_account, owner_key) = (owner.account, owner.key.clone());
-    let claim = plan_claim_leftover(
-        &d,
-        w.collateral_def,
-        (owner_account, owner_account),
-        position,
-        0,
-    )
-    .expect("claim plan");
-    let claim_msg = w.claim_msg(position, 0);
-    assert_eq!(claim.message, borsh::to_vec(&claim_msg).expect("encodes"));
-    assert_eq!(claim.root, Actor::new(owner_account, w.engine));
-    assert_eq!(claim.signers, vec![owner_account]);
-    assert!(claim.evidence.is_empty());
-    assert_eq!(
-        set(&claim.actors),
-        set(&w.proxy_actors(owner_account, &claim_msg))
-    );
-    run(&mut w, "claim_leftover", &claim, &[&owner_key]);
-
-    // An empty-lot auction (ruling R-9a numbers): only SettleEmpty settles it.
-    let empty = w.open_unsafe_position(3, 10_000);
-    w.set_price(RAY / 2);
-    w.liquidate(empty, 0).expect("the reward takes the lot");
-    let settle = plan_settle_empty(&d, w.collateral_def, empty, 0).expect("settle plan");
-    assert_eq!(
-        settle.message,
-        borsh::to_vec(&w.settle_empty_msg(empty, 0)).expect("encodes")
-    );
-    assert_eq!(settle.root, w.config);
-    assert!(settle.signers.is_empty());
-    assert!(settle.evidence.is_empty());
-    assert_eq!(set(&settle.actors), set(&w.settle_empty_actors(empty, 0)));
-    run(&mut w, "settle_empty", &settle, &[]);
-}
-
-/// Review Focus 4: a bid plan that leaves out the bidder's token actor (the payer of the charge)
-/// or the fresh buffer stablecoin holding (the penalty's recipient) is caught by the SDK's
-/// simulation path as `WouldRevert` naming the actor, without a panic; the plan as built carries
-/// no evidence (the fresh holding is granted by the token's `HOLDING` seed) and simulates.
-#[test]
-fn undeclared_fresh_recipient_is_caught_in_simulation() {
-    let mut w = World::new_at(RAY / 2);
-    w.set_now_ms(T);
-    let position = w.open_unsafe_position(COLLATERAL, DEBT);
-    w.set_price(RAY / 2);
-    w.liquidate(position, 0).expect("the keeper liquidates");
-    let bidder = w.fund_bidder("bidder", FUNDS);
-    let d = deployment(&w);
-    let args = BidArgs {
-        bidder: bidder.account,
-        collateral_to: bidder.account,
-        collateral_def: w.collateral_def,
-        position,
-        nonce: 0,
-        max_debt_in: TARGET,
-        min_collateral_out: 0,
-        now_ms: T,
-    };
-    let plan = plan_bid(&d, &args).expect("bid plan");
-    let buffer_stable = w.holding(w.buffer().account_id, w.stable_def);
-    assert!(
-        !w.chain.account_exists(buffer_stable.account_id),
-        "the buffer holding is fresh before the first bid"
-    );
-    assert!(
-        plan.evidence.is_empty(),
-        "a fresh holding needs no evidence"
-    );
-
-    for (label, left_out) in [
-        ("bidder's token actor", Actor::new(bidder.account, w.token)),
-        ("fresh buffer holding", buffer_stable),
-    ] {
-        let without = Plan {
-            actors: plan
-                .actors
-                .iter()
-                .copied()
-                .filter(|actor| *actor != left_out)
-                .collect(),
-            ..plan.clone()
-        };
-        match simulate(&w, &without) {
-            Err(SdkError::WouldRevert(reason)) => {
-                println!("undeclared {label}: {reason}");
-                assert!(
-                    reason.contains("UndeclaredActor")
-                        && reason.contains(&left_out.account_id.to_string()),
-                    "the revert names the undeclared {label}: {reason}"
-                );
-            }
-            other => panic!("expected WouldRevert for the undeclared {label}, got {other:?}"),
-        }
-    }
-
-    let cycles = simulate(&w, &plan).expect("the plan as built simulates");
-    assert!(cycles > 0);
-}
-
-// System instructions (rows 1, 3, 9-16).
+use super::{InProcess, T, deployment, set, simulate, without};
 
 /// The lot-3 shortfall `World::book_shortfall` books.
 const U: u128 = 10_000;
@@ -316,32 +47,75 @@ fn system_world(params: EngineParamsArgs) -> World {
 /// one the run reads or writes; then applies it signed by `keys` and checks every actor it
 /// changed is declared. Together: the declared actors are exactly the touched ones.
 fn run_exact(w: &mut World, label: &str, plan: &Plan, keys: &[&Key]) {
-    run_may(w, label, plan, keys, &[]);
+    run_with(w, label, plan, keys, &Touch::default());
 }
 
 /// [`run_exact`] for a path whose plan also declares the may-touch actors `may` (ruling R-8b:
 /// actors the run reaches only if another party moves state first). Each must be declared; they
 /// are exempt from the leave-one-out, every other declared actor stays exact.
 fn run_may(w: &mut World, label: &str, plan: &Plan, keys: &[&Key], may: &[Actor]) {
-    for actor in may {
+    let touch = Touch {
+        may,
+        ..Touch::default()
+    };
+    run_with(w, label, plan, keys, &touch);
+}
+
+/// [`run_exact`] for a take, which pays the holding `credited` and sends it nothing else. The
+/// token's credit is an async message, bound at settlement and not in simulation (plan risk R2),
+/// so the leave-one-out of that actor is made by sending: the plan without it is refused
+/// `UnboundAsyncDestination` naming it. Every other declared actor is checked as in [`run_exact`].
+fn run_paying(w: &mut World, label: &str, plan: &Plan, keys: &[&Key], credited: Actor) {
+    let touch = Touch {
+        credited: &[credited],
+        ..Touch::default()
+    };
+    run_with(w, label, plan, keys, &touch);
+}
+
+/// The declared actors of a plan that the leave-one-out by simulation does not cover.
+#[derive(Default)]
+struct Touch<'a> {
+    /// Reached only if another party moves state first: exempt.
+    may: &'a [Actor],
+    /// Reached only by an async credit: left out, the send (not the simulation) is refused.
+    credited: &'a [Actor],
+}
+
+fn run_with(w: &mut World, label: &str, plan: &Plan, keys: &[&Key], touch: &Touch<'_>) {
+    for actor in touch.may.iter().chain(touch.credited) {
         assert!(
             plan.actors.contains(actor),
-            "{label}: may-touch {actor:?} undeclared"
+            "{label}: {actor:?} is not declared"
         );
     }
     let cycles = simulate(w, plan).unwrap_or_else(|err| panic!("{label} simulates: {err}"));
     fit_gas(cycles).unwrap_or_else(|err| panic!("{label} fits the gas cap: {err}"));
-    for left_out in plan.actors.iter().filter(|actor| !may.contains(actor)) {
-        let without = Plan {
-            actors: plan
-                .actors
-                .iter()
-                .copied()
-                .filter(|actor| actor != left_out)
-                .collect(),
-            ..plan.clone()
-        };
-        match simulate(w, &without) {
+    let msg: EngineMsg = borsh::from_slice(&plan.message).expect("an engine message");
+    for left_out in plan
+        .actors
+        .iter()
+        .filter(|actor| !touch.may.contains(actor))
+    {
+        let narrower = without(plan, *left_out);
+        if touch.credited.contains(left_out) {
+            simulate(w, &narrower)
+                .unwrap_or_else(|err| panic!("{label} without {left_out:?} simulates: {err}"));
+            let sent =
+                w.chain
+                    .send_with_evidence(plan.root, &narrower.actors, keys, &plan.evidence, &msg);
+            let reason = match sent {
+                Err(err) => format!("{err} {err:?}"),
+                Ok(_) => panic!("{label} without the credited {left_out:?} applied"),
+            };
+            assert!(
+                reason.contains("UnboundAsyncDestination")
+                    && reason.contains(&left_out.account_id.to_string()),
+                "{label} without the credited {left_out:?}: {reason}"
+            );
+            continue;
+        }
+        match simulate(w, &narrower) {
             // LEZ refuses a message whose root is not declared before running anything.
             Err(SdkError::WouldRevert(reason)) if *left_out == plan.root => assert!(
                 reason.contains("Root actor is not declared"),
@@ -355,7 +129,6 @@ fn run_may(w: &mut World, label: &str, plan: &Plan, keys: &[&Key], may: &[Actor]
             other => panic!("{label} without {left_out:?} still simulates: {other:?}"),
         }
     }
-    let msg: EngineMsg = borsh::from_slice(&plan.message).expect("an engine message");
     w.chain
         .send_with_evidence(plan.root, &plan.actors, keys, &plan.evidence, &msg)
         .unwrap_or_else(|err| panic!("{label} applies: {err}"));
@@ -389,14 +162,15 @@ fn set_params(w: &World, params: EngineParamsArgs, ref_oracle: Option<Actor>) ->
     plan
 }
 
-/// The implicit settle's burn actors: the buffer's token actor and the stablecoin definition.
-fn burn_pair(d: &Deployment) -> [Actor; 2] {
-    [d.buffer(), d.holding(d.stable_def)]
+/// What an implicit settle's burn touches besides the buffer (which every system plan that reads
+/// it declares anyway): the stablecoin definition, whose supply the burn lowers.
+fn burn_definition(d: &Deployment) -> Actor {
+    d.holding(d.stable_def)
 }
 
-/// Important 1 (ruling R-8b): a `CheckSolvency` planned while the buffer holding is absent stays
-/// valid after anyone credits the buffer 1 unit. The plan declared the burn this now makes (and
-/// the host), so the check freezes instead of reverting at its full gas limit.
+/// Important 1 (ruling R-8b): a `CheckSolvency` planned while the buffer is empty stays valid
+/// after anyone credits the buffer 1 unit. The plan declared the burn this now makes (and the
+/// host), so the check freezes instead of reverting at its full gas limit.
 #[test]
 fn check_solvency_plan_survives_a_donation_to_the_buffer() {
     let mut w = World::new();
@@ -404,12 +178,9 @@ fn check_solvency_plan_survives_a_donation_to_the_buffer() {
     assert_eq!(w.book_shortfall(), U);
     let d = deployment(&w);
     let plan = plan_check_solvency(&InProcess(&w.chain), &d, T).expect("check plan");
-    assert_eq!(
-        plan.evidence.len(),
-        1,
-        "planned on an absent buffer holding"
-    );
     let buffer = w.buffer().account_id;
+    assert!(plan.evidence.is_empty(), "the buffer needs no evidence");
+    assert_eq!(w.stable_balance(buffer), 0, "planned on an empty buffer");
     w.donate_stable(buffer, 1);
     let msg: EngineMsg = borsh::from_slice(&plan.message).expect("an engine message");
     w.chain
@@ -436,13 +207,13 @@ fn no_token_paths() {
     assert!(observe.signers.is_empty() && observe.evidence.is_empty());
     run_exact(&mut w, "observe_feed", &observe, &[]);
 
-    // Review Focus 1: the buffer holding is absent and reads as 0, so nothing burns.
+    // Review Focus 1: the buffer is an empty holding and reads as 0, so nothing burns.
     let settle = plan_settle_debt(&InProcess(&w.chain), &d, u128::MAX).expect("settle plan");
     assert_eq!(settle.message, encode(&w.settle_debt_msg(u128::MAX)));
-    assert_eq!((settle.root, settle.evidence.len()), (w.config, 1));
+    assert_eq!((settle.root, settle.evidence.len()), (w.config, 0));
     assert!(settle.signers.is_empty());
-    let burn = burn_pair(&d);
-    run_may(&mut w, "settle_debt (absent buffer)", &settle, &[], &burn);
+    let burn = [burn_definition(&d)];
+    run_may(&mut w, "settle_debt (empty buffer)", &settle, &[], &burn);
 
     // No locked field changes: the accounting is not asked.
     let threshold_u = EngineParamsArgs {
@@ -464,10 +235,10 @@ fn no_token_paths() {
     let healthy = plan_check_solvency(&InProcess(&w.chain), &d, T).expect("check plan");
     assert_eq!(healthy.message, encode(&w.check_solvency_msg()));
     // No protocol token: the config can always freeze, so the host is declared (may-touch).
-    let burn_or_freeze = [burn[0], burn[1], w.params];
+    let burn_or_freeze = [burn[0], w.params];
     run_may(
         &mut w,
-        "check_solvency (Healthy, absent buffer)",
+        "check_solvency (Healthy, empty buffer)",
         &healthy,
         &[],
         &burn_or_freeze,
@@ -523,18 +294,19 @@ fn surplus_paths() {
 
     let start = plan_start_surplus(&InProcess(&w.chain), &d, 0, T).expect("start plan");
     assert!(start.evidence.is_empty() && start.actors.contains(&ref_oracle));
-    assert!(
-        !start.actors.contains(&d.holding(d.stable_def)),
-        "no debt to settle, nothing burns"
-    );
+    // No debt to settle, so nothing burns; the definition is declared all the same, since the
+    // new vault's initialisation asks it (the leave-one-out below shows it is needed).
+    assert!(start.actors.contains(&d.holding(d.stable_def)));
     run_exact(&mut w, "start_surplus", &start, &[]);
+    // The taker's own account holds the protocol token; its stablecoin is paid elsewhere.
+    let pay_to = w.holding_account(taker, w.stable_def);
     for (label, amount_coin) in [
         ("take_surplus (partial)", 250),
         ("take_surplus (final)", 250),
     ] {
         let args = TakeArgs {
             taker,
-            pay_to: taker,
+            pay_to,
             nonce: 0,
             amount_coin,
             limit: TAKER_GENESIS,
@@ -545,7 +317,7 @@ fn surplus_paths() {
             (take.signers.clone(), take.evidence.len()),
             (vec![taker], 0)
         );
-        run_exact(&mut w, label, &take, &[&taker_key]);
+        run_paying(&mut w, label, &take, &[&taker_key], d.holding(pay_to));
     }
     assert_eq!(w.surplus_state(0).phase, SystemPhase::Ended);
 
@@ -583,17 +355,21 @@ fn debt_paths() {
         ..token_params()
     });
     assert_eq!(w.book_shortfall(), U);
-    let (taker_key, taker) = w.chain.key(TAKER);
+    // The taker's own account holds the protocol token (the genesis), so it pays a debt take
+    // from another account, its stablecoin holding, which signs.
+    let (_, identity) = w.chain.key(TAKER);
     w.fund_bidder(TAKER, 1_000);
+    let taker = w.holding_account(identity, w.stable_def);
+    let taker_key = w.holding_key(identity, w.stable_def).expect("its key");
     let d = deployment(&w);
     let ref_oracle = d.ref_oracle.expect("a reference oracle");
-    let burn = burn_pair(&d);
+    let burn = [burn_definition(&d)];
 
     let check = plan_check_solvency(&InProcess(&w.chain), &d, T).expect("check plan");
-    assert_eq!(check.evidence.len(), 1, "the buffer holding is absent");
+    assert!(check.evidence.is_empty(), "the buffer needs no evidence");
     assert!(check.actors.contains(&ref_oracle));
     // `freeze_on_bad_debt`: the config can freeze, so the host is declared (may-touch).
-    let burn_or_freeze = [burn[0], burn[1], w.params];
+    let burn_or_freeze = [burn[0], w.params];
     run_may(
         &mut w,
         "check_solvency (NoAction)",
@@ -601,10 +377,11 @@ fn debt_paths() {
         &[],
         &burn_or_freeze,
     );
-    // The evidenced read left the buffer holding's account in state (with no token state), so
-    // settlement now admits it as an existing account: no evidence, and it still reads as 0.
-    let holding = w.holding(d.buffer().account_id, d.stable_def);
-    assert!(w.chain.account_exists(holding.account_id) && w.chain.raw_state(holding).is_none());
+    // The buffer is still an empty holding: it reads as 0 and nothing burns.
+    assert_eq!(
+        w.token_holding(d.buffer().account_id).map(|h| h.balance),
+        Some(0)
+    );
     let start = plan_start_debt(&InProcess(&w.chain), &d, 0, T).expect("start plan");
     assert!(start.evidence.is_empty() && start.actors.contains(&ref_oracle));
     run_may(&mut w, "start_debt (empty buffer)", &start, &[], &burn);
@@ -614,7 +391,7 @@ fn debt_paths() {
     ] {
         let args = TakeArgs {
             taker,
-            pay_to: taker,
+            pay_to: identity,
             nonce: 0,
             amount_coin,
             limit,
@@ -625,7 +402,7 @@ fn debt_paths() {
             (take.signers.clone(), take.evidence.len()),
             (vec![taker], 0)
         );
-        run_exact(&mut w, label, &take, &[&taker_key]);
+        run_paying(&mut w, label, &take, &[&taker_key], d.holding(identity));
     }
 
     let relist = T + DEBT_RELIST_DELAY_MS;
@@ -661,38 +438,35 @@ fn buffer_readers(w: &World, d: &Deployment) -> Vec<(&'static str, Plan)> {
     .collect()
 }
 
-/// Review Focus 1: the plans whose accounting reads the buffer carry the `Pda` evidence for its
-/// stablecoin holding while that holding is absent (without it the simulation cannot admit it),
-/// and none once it exists; takes and closes never carry evidence. (`start_surplus` reverts on
+/// Review Focus 1 on upstream's token (plan finding F9; this test was
+/// `system_plans_attach_buffer_evidence_only_when_absent`): the buffer is a stablecoin holding
+/// from `Init` on, so the plans whose accounting reads it carry no evidence, whether it is empty
+/// or holds something, and simulate as built. What the read needs is the buffer declared: without
+/// it the simulation names it. Takes and closes never carry evidence. (`start_surplus` reverts on
 /// the shortfall either way: its simulation must report the engine's error.)
 #[test]
-fn system_plans_attach_buffer_evidence_only_when_absent() {
+fn system_plans_carry_no_buffer_evidence() {
     let mut w = system_world(token_params());
     assert_eq!(w.book_shortfall(), U);
     let d = deployment(&w);
-    let buffer = d.buffer().account_id;
-    let pda = PublicAccountEvidence::Pda {
-        program: w.token,
-        seed: holding_seed(buffer, d.stable_def),
-    };
+    let buffer = d.buffer();
 
-    assert!(
-        !w.chain
-            .account_exists(w.holding(buffer, d.stable_def).account_id)
+    assert_eq!(
+        w.token_holding(buffer.account_id)
+            .map(|held| (held.definition_id, held.balance)),
+        Some((d.stable_def, 0)),
+        "an empty stablecoin holding"
     );
-    assert_eq!(buffer_evidence(&InProcess(&w.chain), &d), vec![pda.clone()]);
+    assert!(buffer_evidence(&InProcess(&w.chain), &d).is_empty());
     for (label, plan) in buffer_readers(&w, &d) {
-        assert_eq!(plan.evidence, vec![pda.clone()], "{label}");
-        let bare = Plan {
-            evidence: Vec::new(),
-            ..plan.clone()
-        };
-        match simulate(&w, &bare) {
+        assert!(plan.evidence.is_empty(), "{label}");
+        match simulate(&w, &without(&plan, buffer)) {
             Err(SdkError::WouldRevert(reason)) => assert!(
-                reason.contains("UnadmittedPublicActor"),
-                "{label} without evidence: {reason}"
+                reason.contains("UndeclaredActor")
+                    && reason.contains(&buffer.account_id.to_string()),
+                "{label} without the buffer: {reason}"
             ),
-            other => panic!("{label} without evidence: {other:?}"),
+            other => panic!("{label} without the buffer: {other:?}"),
         }
         match (label, simulate(&w, &plan)) {
             // A refused op declares only what runs before the refusal: the simulation reports
@@ -708,10 +482,10 @@ fn system_plans_attach_buffer_evidence_only_when_absent() {
         }
     }
 
-    w.donate_stable(buffer, 100);
+    w.donate_stable(buffer.account_id, 100);
     assert!(buffer_evidence(&InProcess(&w.chain), &d).is_empty());
     for (label, plan) in buffer_readers(&w, &d) {
-        assert!(plan.evidence.is_empty(), "{label}: the holding exists");
+        assert!(plan.evidence.is_empty(), "{label}: the buffer holds 100");
         if label != "start_surplus" {
             simulate(&w, &plan).unwrap_or_else(|err| panic!("{label}: {err}"));
         }

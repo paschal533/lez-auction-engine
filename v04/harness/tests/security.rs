@@ -35,7 +35,7 @@ use harness::{
 };
 use lee::{AccountId, Actor};
 use risk_core::RiskArgs;
-use token_core::TokenMsg;
+use upstream_token_core::Message as TokenMessage;
 
 const COLLATERAL: u128 = 500_000;
 const DEBT: u128 = 600_000;
@@ -322,13 +322,28 @@ fn impostor_program_at_the_config_account_cannot_send_internal_messages() {
         .into_iter()
         .map(|(to, message, needle)| (imp, to, message, needle))
         .collect();
-    // `Mint`: the stablecoin's only minter is the host's params actor, not anything at `K`.
-    let mint = TokenMsg::MintTo {
-        to: w.keeper,
+    // `Mint`: the stablecoin is minted only through the host's mint authority, not by anything
+    // at `K`. Upstream's token refuses it at the definition and at the authority's actor.
+    let mint = TokenMessage::Mint {
+        definition: w.stable_def,
+        to: w
+            .holding(w.owner_of(position).account, w.stable_def)
+            .account_id,
         amount: 1_000_000,
     };
     let sdef = Actor::new(w.stable_def, w.token);
-    cases.push((imp, sdef, encode(&mint), "token: NotMinter".to_owned()));
+    cases.push((
+        imp,
+        sdef,
+        encode(&mint),
+        "definition must authorize minting as its own authority".to_owned(),
+    ));
+    cases.push((
+        imp,
+        w.mint_authority_actor(),
+        encode(&mint),
+        "mint authority must authorize".to_owned(),
+    ));
     expect_all_refused(&mut w, position, cases);
 }
 
@@ -342,11 +357,10 @@ fn impostors_at_other_engine_and_host_accounts_cannot_either() {
     let at_collateral = w.impostor(w.collateral.account_id);
     let at_auction = w.impostor(auction.account_id);
     let at_position = w.impostor(position);
-    // Drain the auction vault: the token wants the VAULT seed, which only the engine's auction
-    // actor can attach.
-    let drain = TokenMsg::Transfer {
-        definition: w.collateral_def,
-        to: w.keeper,
+    // Drain the auction vault: the token wants the vault's own authorisation (the VAULT seed),
+    // which only the engine's auction actor can attach.
+    let drain = TokenMessage::Transfer {
+        to: w.holding(w.keeper, w.collateral_def).account_id,
         amount: COLLATERAL - 45,
     };
     let cases = vec![
@@ -396,7 +410,7 @@ fn impostors_at_other_engine_and_host_accounts_cannot_either() {
             at_auction,
             w.vault(position, 0),
             encode(&drain),
-            "token: Unauthorized".to_owned(),
+            "sender holding must authorize the transfer".to_owned(),
         ),
         (
             at_position,
@@ -445,14 +459,19 @@ fn engine_actor_at_an_attacker_account_cannot_either() {
         w.claim_as(attacker, &[&attacker_key], position, 0),
         &fail_text(EngineError::NotOwner),
     );
-    // 2. A rogue config's oracle read, delivered to the victim's collateral actor.
+    // 2. A rogue config's oracle read, delivered to the victim's collateral actor. A second
+    //    attacker signer creates this config: on upstream's token an `Init` without a genesis
+    //    makes its admin's account the first protocol holding, so one account cannot be the
+    //    admin of two configs (step 3 is the first signer's).
+    let (second_key, second) = w.chain.key("attacker-oracle");
+    w.chain.fund(second, 1);
     let mut init = w.init_msg();
     if let EngineMsg::Init { salt, oracle, .. } = &mut init {
         *salt = SALT + 1;
         *oracle = w.collateral;
     }
     expect_revert(
-        w.send_engine(attacker, &[&attacker_key], &init),
+        w.send_engine(second, &[&second_key], &init),
         "engine: BadMessage",
     );
     assert_eq!(victim_engine_state(&w, position), victim);
@@ -461,7 +480,7 @@ fn engine_actor_at_an_attacker_account_cannot_either() {
     if let EngineMsg::Init { oracle, .. } = &mut init {
         *oracle = w.oracle;
     }
-    w.send_engine(attacker, &[&attacker_key], &init)
+    w.send_engine(second, &[&second_key], &init)
         .expect("the same rogue Init with the real oracle");
 
     // 3. Every internal emitter under K'. Its liquidation sends `Bump`, `Open`, then (from its
@@ -547,7 +566,7 @@ fn engine_actor_at_an_attacker_account_cannot_either() {
 }
 
 /// The victim engine's own states: config, collateral, accounting, and `position`'s record,
-/// auction 0 and its vault (token actor and collateral holding).
+/// auction 0 and its vault (a collateral holding: the state at its token actor).
 fn victim_engine_state(w: &World, position: AccountId) -> Vec<Option<Vec<u8>>> {
     let vault = w.vault(position, 0);
     [
@@ -616,9 +635,8 @@ fn rogue_config_of_the_same_engine_cannot_seize() {
         rogue_auction,
         Actor::new(position, w.host_prog),
         w.host_vault(position),
-        w.holding(w.host_vault(position).account_id, w.collateral_def),
         rogue_vault,
-        w.holding(rogue_vault.account_id, w.collateral_def),
+        Actor::new(w.collateral_def, w.token),
         w.holding(w.keeper, w.collateral_def),
     ];
     let before = snapshot_host(&w, position);
@@ -641,8 +659,8 @@ fn rogue_config_of_the_same_engine_cannot_seize() {
     invariants::check(&w);
 }
 
-/// The host position, its vault (token actor and collateral holding) and the keeper's
-/// collateral holding.
+/// The host position, its vault (a collateral holding: the state at its token actor) and the
+/// keeper's collateral holding.
 fn snapshot_host(w: &World, position: AccountId) -> Vec<Option<Vec<u8>>> {
     let host_vault = w.host_vault(position);
     [

@@ -1,17 +1,19 @@
 //! A world whose token program `T` is the `token_probe` stand-in (ADR-084): the host and the
 //! engine both name it, so every debit the engine sends lands on the stand-in, which records the
-//! grants each one carried ([`debits_seen`]). It moves no balance, so a holding the engine reads
-//! is seeded with [`World::seed_holding`], and accounts the real token would have created are
-//! funded before each send ([`World::send_funded`]).
+//! grants each one carried ([`debits_seen`]). It speaks upstream's token messages and moves no
+//! balance, so a holding the engine reads is seeded with [`World::seed_holding`], and accounts
+//! the real token's holders would have made are funded before each send
+//! ([`World::send_funded`]). One actor is both the holding read and the actor debited, so the
+//! stand-in's state is a record of both.
 
 use std::borrow::Cow;
 
 use auction_engine_params::args::EngineParamsArgs;
-use borsh::BorshSerialize;
+use borsh::{BorshDeserialize, BorshSerialize};
 use lee::{AccountId, Actor, error::LeeError, program::Program};
 use lee_core::program::TransactionEvent;
-use mock_host_core::{HostMsg, position_id};
-use token_core::{Holding, TAG_HOLDING};
+use mock_host_core::{HostMsg, position_id, vault_id};
+use upstream_token_core::{TokenHolding, TokenState};
 
 use crate::{Key, World, world::Owner};
 
@@ -21,10 +23,22 @@ fn token_probe_program() -> AccountId {
     AccountId::from_builtin_program(program.id())
 }
 
+/// The stand-in's state at one actor, as the `token_probe` guest writes it.
+#[derive(BorshDeserialize)]
+struct Record {
+    /// What a read replies with: empty, or the bytes [`World::seed_holding`] stored.
+    #[expect(dead_code, reason = "the guest's layout; only `seen` is read here")]
+    holding: Vec<u8>,
+    /// The grants each debit (`Transfer` or `Burn`) delivered here carried, in order.
+    seen: Vec<Vec<Actor>>,
+}
+
 /// The grant sets the stand-in recorded at `actor`, one per debit delivered there, in order.
 pub fn debits_seen(w: &World, actor: Actor) -> Vec<Vec<Actor>> {
     w.chain.raw_state(actor).map_or_else(Vec::new, |bytes| {
-        borsh::from_slice(&bytes).expect("a token_probe record")
+        borsh::from_slice::<Record>(&bytes)
+            .expect("a token_probe record")
+            .seen
     })
 }
 
@@ -91,7 +105,14 @@ impl World {
             message: Box::new(message),
         };
         let open = proxied(HostMsg::OpenPosition { owner, collateral });
-        let actors = [proxy, params, position, Actor::new(owner, self.token)];
+        let actors = [
+            proxy,
+            params,
+            position,
+            Actor::new(owner, self.token),
+            Actor::new(vault_id(host, owner), self.token),
+            Actor::new(self.collateral_def, self.token),
+        ];
         self.send_funded(proxy, &actors, &[&key], &open)
             .expect("the position opens");
         let generate = proxied(HostMsg::GenerateDebt {
@@ -102,7 +123,9 @@ impl World {
             proxy,
             params,
             position,
+            self.mint_authority_actor(),
             Actor::new(self.stable_def, self.token),
+            Actor::new(owner, self.token),
         ];
         self.send_funded(proxy, &actors, &[&key], &generate)
             .expect("debt is generated");
@@ -114,18 +137,16 @@ impl World {
         position.account_id
     }
 
-    /// The stand-in's holding of `definition` for `owner` reads `balance`.
+    /// The stand-in's holding at `owner`'s own token actor reads as `balance` of `definition`.
     ///
     /// # Panics
     /// If the root message fails.
     pub fn seed_holding(&mut self, owner: AccountId, definition: AccountId, balance: u128) {
-        let holding = self.holding(owner, definition);
-        let state = Holding {
-            tag: TAG_HOLDING,
-            owner,
-            definition,
+        let holding = Actor::new(owner, self.token);
+        let state = TokenState::Holding(TokenHolding {
+            definition_id: definition,
             balance,
-        };
+        });
         self.send_funded(holding, &[holding], &[], &state)
             .expect("the stand-in stores the holding");
     }

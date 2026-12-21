@@ -146,6 +146,7 @@ fn surplus_take_pays_the_coin_to_the_named_account() {
     donate_buffer(&mut w, 1_500);
     start(&mut w, 0).expect("starts");
     let recipient = w.chain.key("coin-recipient").1;
+    w.ensure_holding(recipient, w.stable_def);
     let sent = w.take_surplus_to(recipient, 0, 500, 263);
     checked(&w, sent).expect("takes the lot");
     let taker = taker(&mut w);
@@ -349,16 +350,34 @@ fn unpublished_reference_oracle_falls_back_to_the_admin_price() {
     assert_eq!(w.surplus_state(0).ref_ray, 2 * RAY, "a foreign state");
 }
 
-/// Review Focus 2: a donation to the predictable vault of nonce 0 before the start stays there;
-/// a take moves only the filled amount; the close returns the whole balance and books it.
+/// Review Focus 2 on upstream's token (ADR-089; first half of what was
+/// `donation_to_a_future_surplus_vault_is_returned_and_booked`): the predictable vault of nonce 0
+/// is no holding before the start, so nobody can pay it; the start then moves exactly the lot.
 #[test]
-fn donation_to_a_future_surplus_vault_is_returned_and_booked() {
+fn donation_to_a_future_surplus_vault_is_refused() {
     let mut w = world();
-    let vault = w.surplus_vault(0).account_id;
-    w.donate_stable(vault, 7);
+    let (vault, sdef) = (w.surplus_vault(0), w.stable_def);
+    let donor = w.fund_bidder("early-donor", 7);
+    let sent = w.transfer(donor.account, sdef, vault.account_id, 7);
+    expect_revert(sent, "UnadmittedPublicActor");
+    assert_eq!(w.chain.raw_state(vault), None, "no vault yet");
+    assert_eq!(w.stable_balance(donor.account), 7);
     invariants::check(&w);
     donate_buffer(&mut w, 1_500);
     start(&mut w, 0).expect("starts");
+    assert_eq!(vault_balance(&w, 0), 500, "the lot only");
+}
+
+/// Review Focus 2 (second half): a donation to the live vault stays there; a take moves only the
+/// filled amount; the close returns the whole balance and books it.
+#[test]
+fn donation_to_a_live_surplus_vault_is_returned_and_booked() {
+    let mut w = world();
+    donate_buffer(&mut w, 1_500);
+    start(&mut w, 0).expect("starts");
+    let vault = w.surplus_vault(0).account_id;
+    w.donate_stable(vault, 7);
+    invariants::check(&w);
     assert_eq!(vault_balance(&w, 0), 507);
     take(&mut w, 0, 250, u128::MAX).expect("a partial take");
     let taker = taker(&mut w);

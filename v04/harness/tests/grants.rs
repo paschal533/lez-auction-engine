@@ -4,7 +4,7 @@
 //! `(payer, T)` to the hops that end in its debit, and nothing else:
 //!
 //! - a bid or a take whose payer did not mark its token actor is refused by the token
-//!   (`token: Unauthorized`) and moves nothing; marking only the token actor is enough;
+//!   (upstream's token: `sender holding must authorize the transfer`) and moves nothing; marking only the token actor is enough;
 //! - a bid cannot spend another signer's holding;
 //! - no grant reaches the host or the oracle (`grant_probe` stand-ins panic `probe: authorized`
 //!   on any delivery that carries one);
@@ -37,7 +37,9 @@ const FUNDS: u128 = 1_000_000;
 const T: u64 = 1_000_000;
 /// The taker's stablecoin in the debt world, minted by the host.
 const TAKER_STABLE: u128 = 1_000;
-const UNAUTHORIZED: &str = "token: Unauthorized";
+/// Upstream's token refusing the pull out of the payer's holding (ADR-089; our token said
+/// `token: Unauthorized`).
+const UNAUTHORIZED: &str = "sender holding must authorize the transfer";
 /// S10 §3 (R13-8): the pre-execution refusal of a `Signer` mark its account does not sign for.
 const UNSIGNED_MARK: &str = "carries signer authority its account does not sign for";
 
@@ -236,18 +238,26 @@ fn system_world() -> World {
     w
 }
 
-/// The `"taker"` sends the take `msg` at its config, signing; its token actor marked `Signer`
-/// only if `mark`.
+/// The `"taker"` sends the take `msg` at its config, signing (its paying holding signs too when
+/// it is a derived account); the paying holding's token actor marked `Signer` only if `mark`.
 fn take_marked(w: &mut World, msg: &EngineMsg, mark: bool) -> Sent {
-    let (key, taker) = w.chain.key(TAKER);
+    let taker = w.chain.key(TAKER).1;
     if !w.chain.account_exists(taker) {
         w.chain.fund(taker, 1);
     }
-    let token = Actor::new(taker, w.token);
+    let (EngineMsg::TakeSurplus { taker: payer, .. } | EngineMsg::TakeDebt { taker: payer, .. }) =
+        msg
+    else {
+        panic!("a take");
+    };
+    let token = Actor::new(*payer, w.token);
     let actors = w.system_actors(msg);
+    assert!(actors.contains(&token), "the payer's holding is declared");
     let marked = marks(&actors, |actor| mark && actor == token);
     let root = *actors.first().expect("the root config");
-    w.chain.send_marked(root, &marked, &[&key], msg)
+    let keys = w.system_signers(msg, TAKER);
+    let signers: Vec<&Key> = keys.iter().collect();
+    w.chain.send_marked(root, &marked, &signers, msg)
 }
 
 /// A take refused without the taker's token grant, then settled with it.
@@ -269,9 +279,10 @@ fn a_taker_pays_only_with_its_own_grant() {
     w.donate_stable(buffer, 1_500);
     w.start_surplus(0).expect("starts");
     let taker = w.chain.key(TAKER).1;
+    // The taker's account is its protocol holding; its stablecoin is in a derived account.
     let take = EngineMsg::TakeSurplus {
         taker,
-        coin_to: taker,
+        coin_to: w.holding_account(taker, w.stable_def),
         config: w.config.account_id,
         nonce: 0,
         amount_coin: 500,
@@ -288,7 +299,7 @@ fn a_taker_pays_only_with_its_own_grant() {
     w.fund_bidder(TAKER, TAKER_STABLE);
     w.start_debt(0).expect("starts");
     let take = EngineMsg::TakeDebt {
-        taker,
+        taker: w.holding_account(taker, w.stable_def),
         protocol_to: taker,
         config: w.config.account_id,
         nonce: 0,
@@ -364,6 +375,10 @@ fn no_grant_reaches_the_host_or_the_oracle() {
             w.config,
             w.record(position),
             w.auction(position, 0),
+            // The config initialises the vault (asking the collateral definition) before it
+            // messages the host.
+            w.vault_of(w.config.account_id, position),
+            Actor::new(w.collateral_def, w.token),
             probe.target,
         ],
         &all_of(&w, w.keeper),
@@ -435,9 +450,11 @@ fn probe_take(w: &mut World, msg: &EngineMsg) -> Actor {
     Actor::new(taker, w.token)
 }
 
-/// R13-6a at the bid's debits: with the bidder's proxy and token actor both marked, the `Burn`
-/// and the penalty `Transfer` at `(bidder, T)` each carry exactly `{(bidder, T)}`. The collateral
-/// actor lends both grants on (`lend`); the auction must narrow (`lend_actor`).
+/// R13-6a at the bid's debits, on upstream's token (ADR-089): with the bidder's proxy and token
+/// actor both marked, the one `Transfer` at `(bidder, T)` (the whole payment, into the buffer)
+/// carries exactly `{(bidder, T)}`, and the `Burn` of the debt part is at the buffer, carrying
+/// exactly the buffer's own grant (its seed), never the bidder's. The collateral actor lends both
+/// grants on (`lend`); the auction must narrow (`lend_actor`).
 #[test]
 fn a_bids_debits_carry_only_the_bidders_token_grant() {
     let mut w = probe_world(RAY / 2, World::engine_params());
@@ -456,14 +473,21 @@ fn a_bids_debits_carry_only_the_bidders_token_grant() {
     let token = Actor::new(bidder, w.token);
     assert_eq!(
         debits_seen(&w, token),
-        vec![vec![token], vec![token]],
-        "the Burn and the penalty Transfer each carry exactly the bidder's token grant"
+        vec![vec![token]],
+        "the payment Transfer carries exactly the bidder's token grant"
+    );
+    let buffer = w.buffer();
+    assert_eq!(
+        debits_seen(&w, buffer),
+        vec![vec![buffer]],
+        "the Burn is at the buffer, under the buffer's own grant only"
     );
 }
 
-/// R13-6a at the surplus take's `Burn` (surplus.rs numbers: a 500 lot for 263 tokens).
+/// R13-6a at the surplus take's payment (surplus.rs numbers: a 500 lot for 263 tokens): the
+/// taker's `Transfer` into the protocol sink carries the taker's grant; the `Burn` is the sink's.
 #[test]
-fn a_surplus_takes_burn_carries_only_the_takers_token_grant() {
+fn a_surplus_takes_payment_carries_only_the_takers_token_grant() {
     let mut w = probe_world(RAY, protocol_params());
     let (buffer, sdef) = (w.buffer().account_id, w.stable_def);
     w.seed_holding(buffer, sdef, 1_500);
@@ -488,12 +512,21 @@ fn a_surplus_takes_burn_carries_only_the_takers_token_grant() {
     };
     let token = probe_take(&mut w, &take);
     assert_eq!(debits_seen(&w, token), vec![vec![token]]);
+    // The burn is at the protocol sink, under the sink's own grant only.
+    let sink = w.protocol_sink();
+    assert!(
+        debits_seen(&w, sink)
+            .iter()
+            .all(|grants| grants == &vec![sink])
+    );
+    assert_eq!(debits_seen(&w, sink).len(), 1);
 }
 
-/// R13-6a at the debt take's `Burn` (debt.rs numbers: Plan 5's lot-3 shortfall, a 500 lot for
-/// 250 tokens).
+/// R13-6a at the debt take's payment (debt.rs numbers: Plan 5's lot-3 shortfall, a 500 lot for
+/// 250 tokens): the taker's `Transfer` into the buffer carries the taker's grant; the `Burn` is at
+/// the buffer, under the buffer's own grant only.
 #[test]
-fn a_debt_takes_burn_carries_only_the_takers_token_grant() {
+fn a_debt_takes_payment_carries_only_the_takers_token_grant() {
     let mut w = probe_world(RAY, protocol_params());
     let position = w.open_probe_position("short", 3, 10_000);
     w.set_price(RAY);
@@ -523,4 +556,10 @@ fn a_debt_takes_burn_carries_only_the_takers_token_grant() {
     };
     let token = probe_take(&mut w, &take);
     assert_eq!(debits_seen(&w, token), vec![vec![token]]);
+    let buffer = w.buffer();
+    assert_eq!(
+        debits_seen(&w, buffer),
+        vec![vec![buffer]],
+        "the Burn is at the buffer, under the buffer's own grant only"
+    );
 }

@@ -31,18 +31,68 @@ fn transfer_moves_the_amount_and_conserves_the_supply() {
 
 #[test]
 fn transfer_from_an_account_with_no_key_is_refused() {
-    let mut w = World::bare();
-    let (cdef, whale) = (w.collateral_def, w.whale);
+    // The buffer is a stablecoin holding from `Init` on; before that nobody can pay it.
+    let mut w = World::new();
+    let sdef = w.stable_def;
     let buffer = w.buffer().account_id;
-    w.transfer(whale, cdef, buffer, 10)
-        .expect("anyone may pay a derived account");
+    w.donate_stable(buffer, 10);
+    let payee = w.fund_bidder("payee", 1);
 
-    assert_eq!(w.holding_key(buffer, cdef), None, "nobody signs for a PDA");
+    assert_eq!(w.holding_key(buffer, sdef), None, "nobody signs for a PDA");
     assert!(
-        w.transfer(buffer, cdef, whale, 10).is_err(),
+        w.transfer(buffer, sdef, payee.account, 10).is_err(),
         "an unsigned transfer is refused"
     );
-    assert_eq!(w.balance(buffer, cdef), 10);
+    assert_eq!(w.balance(buffer, sdef), 10);
+}
+
+/// Upstream's token creates no holding on a credit: an account that was never initialised
+/// cannot be paid, and `ensure_holding` is what initialises it.
+#[test]
+fn a_holding_must_be_initialised_before_it_is_paid() {
+    let mut w = World::bare();
+    let (cdef, whale) = (w.collateral_def, w.whale);
+    let (_, stranger) = w.chain.key("stranger");
+    assert!(w.transfer(whale, cdef, stranger, 10).is_err());
+    assert_eq!(w.balance(stranger, cdef), 0);
+
+    w.ensure_holding(stranger, cdef);
+    w.transfer(whale, cdef, stranger, 10)
+        .expect("an initialised holding is paid");
+
+    assert_eq!(w.balance(stranger, cdef), 10);
+    w.ensure_holding(stranger, cdef);
+    assert_eq!(
+        w.balance(stranger, cdef),
+        10,
+        "a second call changes nothing"
+    );
+}
+
+/// An identity's own account holds its home definition; any other definition is held by an
+/// account derived from the pair, with its own key.
+#[test]
+fn a_bidder_holds_stablecoin_itself_and_collateral_in_a_derived_account() {
+    let mut w = World::new();
+    let (cdef, sdef) = (w.collateral_def, w.stable_def);
+    let bidder = w.fund_bidder("bidder", 500);
+
+    assert_eq!(w.home(bidder.account), Some(sdef));
+    assert_eq!(w.holding_account(bidder.account, sdef), bidder.account);
+    let derived = w.holding_account(bidder.account, cdef);
+    assert_ne!(derived, bidder.account);
+    assert_eq!(
+        w.holding_account(derived, cdef),
+        derived,
+        "mapping twice changes nothing"
+    );
+    assert_eq!(
+        w.holding_key(bidder.account, cdef).map(|key| key.account()),
+        Some(derived)
+    );
+    assert_eq!(w.signer_for(derived), w.holding_key(bidder.account, cdef));
+    assert_eq!(w.balance(bidder.account, sdef), 500);
+    assert_eq!(w.balance(bidder.account, cdef), 0);
 }
 
 #[test]
@@ -54,8 +104,8 @@ fn supply_of_an_account_that_is_no_definition_is_none() {
     assert_eq!(w.mint_authority(w.collateral_def), None);
     assert_eq!(
         w.mint_authority(w.stable_def),
-        Some(w.params.account_id),
-        "the host mints the stablecoin"
+        Some(w.mint_authority_actor().account_id),
+        "the host mints the stablecoin through its own authority account"
     );
 }
 

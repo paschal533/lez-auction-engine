@@ -134,3 +134,39 @@ fn init_refuses_a_matching_params_reply_from_an_actor_that_is_not_the_host() {
     expect_revert(w.chain.send(root, &actors, &[&key], &init), "BadMessage");
     assert_nothing_created(&w);
 }
+
+/// The config's `Init` with the token program replaced by `token`, against a host that names the
+/// same program (so the host check cannot be what refuses).
+fn init_naming_token(
+    token: impl FnOnce(&World) -> AccountId,
+) -> (World, Result<Vec<TransactionEvent>, lee::error::LeeError>) {
+    let probe = World::bare();
+    let token = token(&probe);
+    let mut w = World::bare_with_host(|host| host.token = token);
+    let result = init_with(&mut w, |init| {
+        if let EngineMsg::Init { token: named, .. } = init {
+            *named = token;
+        }
+    });
+    (w, result)
+}
+
+/// Security review of Plan 16 step 3 (LOW): `Init` lends a grant down to the messages it sends
+/// the token program, and sends token-message bytes to `(protocol_def, token)`. A config that
+/// names the engine itself as its token would deliver those bytes to engine actors.
+#[test]
+fn init_refuses_the_engine_itself_as_the_token_program() {
+    let (w, result) = init_naming_token(|w| w.engine);
+    expect_revert(result, &fail_text(EngineError::WrongAccount("token")));
+    assert_eq!(w.chain.raw_state(w.config), None, "no config");
+    assert_eq!(w.chain.raw_state(w.accounting), None, "no accounting");
+}
+
+/// The same for the host's program: the token must be a program of its own.
+#[test]
+fn init_refuses_the_host_program_as_the_token_program() {
+    let (w, result) = init_naming_token(|w| w.host_prog);
+    expect_revert(result, &fail_text(EngineError::WrongAccount("token")));
+    assert_eq!(w.chain.raw_state(w.config), None, "no config");
+    assert_eq!(w.chain.raw_state(w.accounting), None, "no accounting");
+}

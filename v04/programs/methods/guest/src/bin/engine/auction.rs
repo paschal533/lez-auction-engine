@@ -5,14 +5,16 @@
 //! - `Seized` (ruling R-5d): only in `AwaitingSeize` and only from exactly
 //!   `expected_seized_sender` = `(requested position, H)`. Quotes the REPORTED amounts with v0.2.4's
 //!   code (ruling R-5e), moves to `Auctioning`, then sends: the keeper reward from the vault (VAULT
-//!   seed) to the keeper's own holding (ruling R-3a), `Reserve` to the collateral actor and the
-//!   config, and `ReadState` to the vault's collateral holding (ADR-062).
-//! - The holding's `StateReply`: the vault must hold at least `seized − reward` (R6 as a floor).
+//!   seed) to the keeper's own token actor `(keeper, T)`, which must already be a collateral
+//!   holding (ruling R-3a; the token refuses the credit otherwise), `Reserve` to the collateral
+//!   actor and the config, and `ReadState` to the vault `(pda(E, VAULT), T)`, the auction's
+//!   collateral holding the config initialised before the host was asked (`liquidate`).
+//! - The vault's `StateReply`: it must be a holding of the auction's collateral definition with
+//!   at least `seized − reward` (R6 as a floor).
 //! - `Finish` (from `K`, the conversation's last message): the auction must be `Auctioning` with
 //!   its vault check done; a host that never reported or a vault that never answered fails here.
 
 use auction_engine_params::EngineError;
-use borsh::BorshDeserialize;
 use engine_core::{
     actors::{auction_actor, collateral_actor, vault_holding, vault_seed},
     check::{expect_from, expected_seized_sender, fail},
@@ -22,7 +24,7 @@ use engine_core::{
 };
 use lee_core::{
     account::{AccountId, Actor},
-    program::{ReceiveInput, Response, StateReply, SyncMessage},
+    program::{ReceiveInput, Response},
 };
 
 use crate::{
@@ -107,10 +109,9 @@ pub fn on_seized(
     let (e, me) = (engine(input), input.receiver.account_id);
     let vault = vault_holding(e, a.token, me);
     let definition = a.collateral_def;
-    let vault_collateral = token::holding(a.token, vault.account_id, definition);
     let state = AuctionState {
         scratch: Some(AuctionScratch::VaultRead {
-            vault: vault_collateral,
+            vault,
             definition,
             at_least: quote.lot,
         }),
@@ -118,7 +119,7 @@ pub fn on_seized(
     };
     let mut response = Response::set_state(state.encode());
     if quote.keeper_reward > 0 {
-        let reward = token::transfer(vault, definition, a.keeper, quote.keeper_reward);
+        let reward = token::transfer(vault, a.keeper, quote.keeper_reward);
         response = response.send(reward.with_pda_seeds([vault_seed(me)]));
     }
     let reserve = EngineMsg::Reserve {
@@ -129,14 +130,17 @@ pub fn on_seized(
     response
         .send_sync(collateral_actor(e, a.config, definition), &reserve)
         .send_sync(Actor::new(a.config, e), &reserve)
-        .send(token::read(vault_collateral))
+        .send(token::read(vault))
 }
 
-/// The vault's collateral balance, from exactly its holding, while the check is pending.
+/// The vault's balance of the auction's collateral definition, from exactly the vault, while the
+/// check is pending.
 pub fn on_vault_reply(input: &ReceiveInput) -> Option<Response> {
     let a = AuctionState::decode(input.pre_state.as_ref())?;
     let Some(AuctionScratch::VaultRead {
-        vault, at_least, ..
+        vault,
+        definition,
+        at_least,
     }) = a.scratch
     else {
         return None;
@@ -144,7 +148,7 @@ pub fn on_vault_reply(input: &ReceiveInput) -> Option<Response> {
     if input.from != Some(vault) {
         return None;
     }
-    let held = token::balance(input, EngineError::VaultBelowBook);
+    let held = token::balance(input, definition, EngineError::VaultBelowBook);
     if held < at_least {
         fail(EngineError::VaultBelowBook);
     }

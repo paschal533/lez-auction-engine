@@ -13,16 +13,22 @@
 //!    `apply_bid` (`engine_core::bid::quote`), with a fallback price held at the auction's stale
 //!    floor and the discount frozen over the open pause. Every refusal of the quote (`NotAuctioning`,
 //!    `ZeroFill`, `Slippage`, `BelowMinBid`, `DustRemainder`) happens here, before any token
-//!    moves. Then, in order (debt first, ADR-010):
-//!    - `Burn(debt part)` at the bidder's holding `(bidder, T)`, carrying exactly the grant over
-//!      `(bidder, T)` that the bidder's signature gave the root and `Proceed` and `BidCtx` lent
-//!      on (ADR-084); without it the token refuses (`token: Unauthorized`);
-//!    - `Transfer(penalty part)` from the bidder's holding to the buffer `(pda(E, BUFFER), T)`,
-//!      with the same grant;
-//!    - the payout from the vault to `collateral_to`'s holding (the bidder's own unless it named
-//!      another account; VAULT seed, R-8b's token exception): `Transfer(collateral_out)`,
-//!      exactly the booked fill, for the lot-emptying fill too (ADR-090). A vault below the
-//!      booked amount fails the transfer (R6 floor, ruling R-5e); a donation stays in the vault;
+//!    moves. Then, in order ([`pull_charge`]; the charge is paid before any collateral moves):
+//!    - only when the charge has no debt part: `InitializeHolding { stablecoin }` at the buffer
+//!      `(pda(E, BUFFER), T)` (BUFFER seed), a no-op that makes the transaction declare the
+//!      buffer, so the credit below cannot be left undelivered;
+//!    - `Transfer(debt part + penalty part)` from the bidder's holding `(bidder, T)` to the
+//!      buffer, carrying exactly the grant over `(bidder, T)` that the bidder's signature gave the
+//!      root and `Proceed` and `BidCtx` lent on (ADR-084); without it the token refuses. The
+//!      buffer is a stablecoin holding since `Init`, so a bidder holding any other token is
+//!      refused by the token's credit ("recipient holds another token");
+//!    - `Burn(debt part)` at the buffer (BUFFER seed), never at the bidder's holding: a `Burn`
+//!      names no definition and would burn whatever token a caller-named holding holds;
+//!    - the payout from the vault to `collateral_to`'s token actor (the bidder names it; it must
+//!      already be a collateral holding; VAULT seed, R-8b's token exception):
+//!      `Transfer(collateral_out)`, exactly the booked fill, for the lot-emptying fill too
+//!      (ADR-090). A vault below the booked amount fails the transfer (R6 floor, ruling R-5e); a
+//!      donation stays in the vault;
 //!    - at a chain end: `Settled` to the accounting, `Release` to the collateral actor and the
 //!      config.
 //! 3. `Settled` at the accounting, from exactly the auction `(config, position, nonce)` of the
@@ -31,8 +37,8 @@
 use auction_engine_params::EngineError;
 use engine_core::{
     actors::{
-        accounting_actor, auction_actor, buffer_holding, collateral_actor, vault_holding,
-        vault_seed,
+        accounting_actor, auction_actor, buffer_holding, buffer_seed, collateral_actor,
+        vault_holding, vault_seed,
     },
     bid::{BidQuote, ChainEnd, SettledTotals, fold_settled, quote},
     check::{expect_from, expect_root, fail},
@@ -133,32 +139,51 @@ pub fn on_bid_ctx(input: &ReceiveInput, c: &BidCtxArgs) -> Response {
     let outcome = quote(&a, &c.quote).unwrap_or_else(|err| fail(err));
     let fill = outcome.fill;
     let me = input.receiver.account_id;
-    let holding = Actor::new(c.bidder, a.token);
-    // ADR-084: each debit carries exactly the bidder's token-actor grant, if it was lent.
-    let lent = grants::lend_actor(input, holding);
-    let mut response = Response::set_state(outcome.next.encode());
-    if fill.debt_part > 0 {
-        let burn = token::burn(holding, a.stable_def, fill.debt_part);
-        response = response.send(burn.with_grants(lent));
-    }
-    if fill.penalty_part > 0 {
-        let buffer = buffer_holding(e, a.token, a.config).account_id;
-        let penalty = token::transfer(holding, a.stable_def, buffer, fill.penalty_part);
-        response = response.send(penalty.with_grants(lent));
-    }
+    let response = Response::set_state(outcome.next.encode());
+    let charge = (fill.debt_part, fill.penalty_part);
+    let mut response = pull_charge(input, response, &a, c.bidder, charge);
     let vault = vault_holding(e, a.token, me);
     // ADR-090: exactly the booked fill, also when it empties the lot.
-    let payout = token::transfer(
-        vault,
-        a.collateral_def,
-        c.collateral_to,
-        fill.collateral_out,
-    );
+    let payout = token::transfer(vault, c.collateral_to, fill.collateral_out);
     response = response.send(payout.with_pda_seeds([vault_seed(me)]));
     match outcome.end {
         Some(end) => chain_end(response, e, &outcome.next, end),
         None => response,
     }
+}
+
+/// The bidder's payment, appended to `response` (Plan 16 step 3, F1 and F2): the whole charge
+/// is transferred from `(bidder, T)` into the config's buffer, and the debt part is burnt there
+/// under the BUFFER seed; the penalty part stays. Nothing is burnt at the bidder's holding.
+/// The buffer always gets a sync message here (the burn, or with no debt part a no-op
+/// `InitializeHolding`), so the transaction must declare it and its credit is delivered or
+/// fails the transaction.
+fn pull_charge(
+    input: &ReceiveInput,
+    response: Response,
+    a: &AuctionState,
+    bidder: AccountId,
+    (debt_part, penalty_part): (u128, u128),
+) -> Response {
+    let charge = debt_part
+        .checked_add(penalty_part)
+        .unwrap_or_else(|| fail(EngineError::Math));
+    if charge == 0 {
+        return response;
+    }
+    let buffer = buffer_holding(engine(input), a.token, a.config);
+    let at_buffer = |msg: SyncMessage| msg.with_pda_seeds([buffer_seed(a.config)]);
+    let payer = Actor::new(bidder, a.token);
+    // ADR-084: the debit carries exactly the bidder's token-actor grant, if it was lent.
+    let pull = token::transfer(payer, buffer.account_id, charge)
+        .with_grants(grants::lend_actor(input, payer));
+    if debt_part == 0 {
+        let pin = token::initialize(buffer, a.stable_def);
+        return response.send(at_buffer(pin)).send(pull);
+    }
+    response
+        .send(pull)
+        .send(at_buffer(token::burn(buffer, debt_part)))
 }
 
 /// The chain-end tail (bid, `SettleEmpty`): `Settled` with the settled auction's cumulative

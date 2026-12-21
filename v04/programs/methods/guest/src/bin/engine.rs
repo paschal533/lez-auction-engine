@@ -28,7 +28,12 @@
 //!   config's `Mint` (variants 34-42, one [`debt::dispatch`] call).
 //! - `pause`: the config's `SetPauseLevel` and the collateral actor's `PauseLevelUpdate`
 //!   (ADR-073); the gates themselves are `engine_core::gate`.
-//! - `grants`: the payer's token-actor grant lent on the `Bid` and take paths (ADR-084).
+//! - `grants`: the payer's token-actor grant lent on the `Bid` and take paths (ADR-084), and
+//!   the genesis holder's at `Init`.
+//! - `genesis`: the config's token sends at `Init`: the protocol definition, the buffer and the
+//!   protocol sink.
+//! - `token`: every message to the token program (upstream's, ADR-089) and every token state
+//!   read.
 //! - `pending`: the pending slots (spec §3.8): queueing a loosening admin change at the config,
 //!   root `ApplyPending`, the admin's `CancelPending`, and the collateral actor's
 //!   `CollateralPending`.
@@ -46,6 +51,8 @@ mod bid;
 mod claim;
 #[path = "engine/debt.rs"]
 mod debt;
+#[path = "engine/genesis.rs"]
+mod genesis;
 #[path = "engine/grants.rs"]
 mod grants;
 #[path = "engine/liquidate.rs"]

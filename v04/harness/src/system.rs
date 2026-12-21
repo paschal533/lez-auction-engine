@@ -1,18 +1,18 @@
 //! System operations on the [`World`] (design note §4.2 rows 9-16): every system root is a
 //! permissionless message at a config `K = (config, E)`, which hands the operation to its
-//! accounting; the accounting reads the buffer's stablecoin holding (and the reference oracle).
+//! accounting; the accounting reads the buffer (and the reference oracle).
 //!
-//! A buffer holding that was never credited (no bid has paid a penalty yet) is an absent actor:
-//! the transaction admits it only with `Pda` evidence for the token program's holding seed
-//! ([`World::buffer_evidence`]), and it then reads as 0.
+//! The buffer is a stablecoin holding from `Init` on, so it always exists and no system root
+//! needs admission evidence (F9).
 //!
 //! The surplus auction (rows 10-12): [`World::with_system`] enables the protocol token with a
 //! genesis for the [`TAKER`] signer; `StartSurplus` / `TakeSurplus` / `CloseSurplus` are roots at
 //! the config too ([`World::start_surplus`], [`World::take_surplus`], [`World::close_surplus`]).
 //!
 //! The debt auction (rows 13-15): `StartDebt` / `TakeDebt` / `CloseDebt`, roots at the config
-//! ([`World::start_debt`], [`World::take_debt`], [`World::close_debt`]); a take burns the taker's
-//! stablecoin and mints protocol tokens through the config, the definition's minter.
+//! ([`World::start_debt`], [`World::take_debt`], [`World::close_debt`]); a take pulls the taker's
+//! stablecoin into the buffer, burns it there and mints protocol tokens through the config's own
+//! token actor `(K, T)`, the definition's mint authority.
 //!
 //! `check_solvency` (row 16): `CheckSolvency`, a root at the config ([`World::check_solvency`]);
 //! a `Freeze` decision freezes new debt at the bound host ([`World::host_frozen`]).
@@ -20,19 +20,18 @@
 use auction_engine_params::args::{CollateralArgs, EngineParamsArgs};
 use engine_core::{
     actors::{
-        accounting_actor, buffer_holding, debt_actor, protocol_def, surplus_actor,
-        surplus_vault_holding,
+        accounting_actor, buffer_holding, debt_actor, protocol_def, protocol_sink_holding,
+        surplus_actor, surplus_vault_holding,
     },
     msg::{EngineMsg, ProtocolGenesis},
     state::{AccountingState, ConfigState},
     system_state::{DebtAuctionState, SurplusAuctionState},
 };
-use lee::{AccountId, Actor, PublicAccountEvidence, error::LeeError};
+use lee::{AccountId, Actor, error::LeeError};
 use lee_core::program::TransactionEvent;
 use mock_host_core::Params;
 use oracle_core::OracleMsg;
 use risk_core::{EngineExtArgs, RiskArgs};
-use token_core::{TokenMsg, holding_seed};
 
 use crate::{Key, World, world::Forward};
 
@@ -48,7 +47,7 @@ const SHORTFALL_DEBT: u128 = 10_000;
 
 impl World {
     /// A fresh funder gets `amount` of stablecoin minted by the host (against a position of its
-    /// own) and transfers it to `to`'s stablecoin holding.
+    /// own) and transfers it to `to`'s stablecoin holding, which must exist.
     pub fn donate_stable(&mut self, to: AccountId, amount: u128) {
         let label = (0..)
             .map(|n| format!("donor-{n}"))
@@ -58,20 +57,7 @@ impl World {
             })
             .expect("a free donor label");
         let funder = self.fund_bidder(&label, amount);
-        let sdef = self.stable_def;
-        let from = Actor::new(funder.account, self.token);
-        let transfer = TokenMsg::Transfer {
-            definition: sdef,
-            to,
-            amount,
-        };
-        let actors = [
-            from,
-            self.holding(funder.account, sdef),
-            self.holding(to, sdef),
-        ];
-        self.chain
-            .send(from, &actors, &[&funder.key], &transfer)
+        self.transfer(funder.account, self.stable_def, to, amount)
             .expect("the funder donates");
     }
 
@@ -104,10 +90,9 @@ impl World {
 
     /// The actors a system root at `config` touches, the config (root) first:
     ///
-    /// - `SettleDebt`: its accounting, the buffer's stablecoin holding (read), the buffer's token
-    ///   actor and the stablecoin definition (burn);
+    /// - `SettleDebt`: its accounting, the buffer (read, burn) and the stablecoin definition;
     /// - `StartSurplus`: those, the clock, the reference oracle (if the config names one), the
-    ///   surplus auction and its vault's stablecoin holding (the lot's credit);
+    ///   surplus auction and its vault (initialised, then credited the lot);
     /// - `TakeSurplus` / `CloseSurplus`: see [`World::surplus_actors`];
     /// - the debt roots: see [`World::debt_actors`];
     /// - `CheckSolvency`: see [`World::solvency_actors`].
@@ -132,7 +117,7 @@ impl World {
         actors.extend(self.config_state_of(*config).protocol_token_oracle);
         let surplus = surplus_actor(self.engine, *config, *nonce);
         let vault = surplus_vault_holding(self.engine, self.token, surplus.account_id);
-        actors.extend([surplus, self.holding(vault.account_id, self.stable_def)]);
+        actors.extend([surplus, vault]);
         actors
     }
 
@@ -140,9 +125,10 @@ impl World {
     ///
     /// - `StartDebt`: those of `SettleDebt`, the clock, the reference oracle (if the config names
     ///   one) and the debt auction;
-    /// - `TakeDebt`: the clock, the debt auction, the accounting, the taker's token actor and
-    ///   stablecoin holding, the stablecoin definition (burn), the protocol definition and the
-    ///   protocol holding of the take's `protocol_to` (mint);
+    /// - `TakeDebt`: the clock, the debt auction, the accounting, the taker's stablecoin holding
+    ///   (the account the message names, a signer), the buffer and the stablecoin definition
+    ///   (the burn), the config's token actor (the mint authority), the protocol definition and
+    ///   the protocol holding of the take's `protocol_to`;
     /// - `CloseDebt`: the clock, the debt auction and the accounting.
     pub fn debt_actors(&self, msg: &EngineMsg) -> Option<Vec<Actor>> {
         if let EngineMsg::StartDebt { config, nonce, .. } = msg {
@@ -176,10 +162,11 @@ impl World {
             let definition = protocol_def(self.engine, config);
             actors.extend([
                 Actor::new(taker, self.token),
-                self.holding(taker, self.stable_def),
+                buffer_holding(self.engine, self.token, config),
                 Actor::new(self.stable_def, self.token),
+                Actor::new(config, self.token),
                 Actor::new(definition, self.token),
-                self.holding(protocol_to, definition),
+                Actor::new(protocol_to, self.token),
             ]);
         }
         Some(actors)
@@ -198,21 +185,19 @@ impl World {
     }
 
     fn settle_actors(&self, config: AccountId) -> Vec<Actor> {
-        let buffer = buffer_holding(self.engine, self.token, config);
         vec![
             Actor::new(config, self.engine),
             accounting_actor(self.engine, config),
-            self.holding(buffer.account_id, self.stable_def),
-            buffer,
+            buffer_holding(self.engine, self.token, config),
             Actor::new(self.stable_def, self.token),
         ]
     }
 
     /// The actors a `TakeSurplus` / `CloseSurplus` at `config` touches: the config (root), the
-    /// clock, the surplus auction, its vault's token actor and stablecoin holding, the
-    /// accounting; for a take also the taker's token actor and protocol holding, the protocol
-    /// definition (burn) and the stablecoin holding of the take's `coin_to`; for a close the
-    /// buffer's stablecoin holding.
+    /// clock, the surplus auction, its vault, the accounting; for a take also the taker's
+    /// protocol holding (the account the message names, a signer), the protocol sink and the
+    /// protocol definition (the burn) and the stablecoin holding the take names as `coin_to`;
+    /// for a close the buffer.
     ///
     /// # Panics
     /// For any other message (not a system root).
@@ -238,44 +223,61 @@ impl World {
             self.chain.clock(),
             surplus,
             vault,
-            self.holding(vault.account_id, self.stable_def),
             accounting_actor(self.engine, config),
         ];
         let Some((taker, coin_to)) = taker else {
-            let buffer = buffer_holding(self.engine, self.token, config).account_id;
-            actors.push(self.holding(buffer, self.stable_def));
+            actors.push(buffer_holding(self.engine, self.token, config));
             return actors;
         };
         let definition = protocol_def(self.engine, config);
         actors.extend([
             Actor::new(taker, self.token),
-            self.holding(taker, definition),
+            protocol_sink_holding(self.engine, self.token, config),
             Actor::new(definition, self.token),
-            self.holding(coin_to, self.stable_def),
+            Actor::new(coin_to, self.token),
         ]);
         actors
     }
 
-    /// Sends the system root `msg` at its config with `evidence`, signed by the signer `signer`
-    /// (funded if new), or by no one if `signer` is empty.
+    /// Sends the system root `msg` at its config, signed as [`World::system_signers`] says for
+    /// the signer `signer`.
     pub fn send_system(
         &mut self,
         msg: &EngineMsg,
         signer: &str,
-        evidence: &[PublicAccountEvidence],
     ) -> Result<Vec<TransactionEvent>, LeeError> {
         let actors = self.system_actors(msg);
         let root = *actors.first().expect("the root config");
-        let key: Option<Key> = (!signer.is_empty()).then(|| {
-            let (key, account) = self.chain.key(signer);
-            if !self.chain.account_exists(account) {
-                self.chain.fund(account, 1);
-            }
-            key
+        let keys = self.system_signers(msg, signer);
+        let signers: Vec<&Key> = keys.iter().collect();
+        self.chain.send(root, &actors, &signers, msg)
+    }
+
+    /// The keys that sign the system root `msg` for the signer `signer` (funded if new): nobody
+    /// if `signer` is empty, else its key, and for a take whose payer is a holding derived from
+    /// that signer the derived account's key too. A payer that is someone else's account stays
+    /// unsigned, so a test of a taker who did not sign means what it says.
+    pub fn system_signers(&mut self, msg: &EngineMsg, signer: &str) -> Vec<Key> {
+        if signer.is_empty() {
+            return Vec::new();
+        }
+        let (key, account) = self.chain.key(signer);
+        if !self.chain.account_exists(account) {
+            self.chain.fund(account, 1);
+        }
+        let payer =
+            if let EngineMsg::TakeDebt { taker, .. } | EngineMsg::TakeSurplus { taker, .. } = msg {
+                Some(*taker)
+            } else {
+                None
+            };
+        let derived = payer.and_then(|payer| {
+            [self.stable_def, self.protocol_def()]
+                .into_iter()
+                .filter_map(|def| self.holding_key(account, def))
+                .find(|derived| derived.account() == payer && *derived != key)
         });
-        let signers: Vec<&Key> = key.iter().collect();
-        self.chain
-            .send_with_evidence(root, &actors, &signers, evidence, msg)
+        std::iter::once(key).chain(derived).collect()
     }
 
     /// The state of the config at `config`.
@@ -299,20 +301,10 @@ impl World {
             .expect("an accounting state")
     }
 
-    /// The evidence a system root of the world's config needs: `Pda` for the buffer's stablecoin
-    /// holding (the token program's `HOLDING` seed) while that holding's *account* is absent,
-    /// else none (settlement admits an existing account, even one an evidenced read left without
-    /// token state; the SDK's `buffer_evidence` uses the same rule).
-    pub fn buffer_evidence(&self) -> Vec<PublicAccountEvidence> {
-        let buffer = self.buffer().account_id;
-        let holding = self.holding(buffer, self.stable_def).account_id;
-        if self.chain.account_exists(holding) {
-            return Vec::new();
-        }
-        vec![PublicAccountEvidence::Pda {
-            program: self.token,
-            seed: holding_seed(buffer, self.stable_def),
-        }]
+    /// The protocol sink `(pda(E, ["PSINK", config]), T)`: the engine's protocol holding, into
+    /// which a surplus take's payment is pulled and burnt.
+    pub fn protocol_sink(&self) -> Actor {
+        protocol_sink_holding(self.engine, self.token, self.config.account_id)
     }
 }
 
@@ -330,8 +322,9 @@ impl World {
     }
 
     /// On a bare world: the admin's `Init` with `params` (the protocol token enabled), the
-    /// reference oracle `ref_oracle` and [`TAKER_GENESIS`] protocol tokens credited to the
-    /// `"taker"` signer; then `SetCollateral` and the host bound, as [`World::new`].
+    /// reference oracle `ref_oracle` and [`TAKER_GENESIS`] protocol tokens written to the
+    /// `"taker"` signer's own account, which signs too; then `SetCollateral` and the host bound,
+    /// as [`World::new`].
     ///
     /// # Panics
     /// If any of these transactions fails.
@@ -367,6 +360,12 @@ impl World {
         ext: EngineExtArgs,
     ) {
         let (_, taker) = self.chain.key(TAKER);
+        if !self.chain.account_exists(taker) {
+            self.chain.fund(taker, 1);
+        }
+        // The taker's own account is the genesis holding; its stablecoin is a derived account.
+        self.set_home(taker, self.protocol_def());
+        self.ensure_holding(taker, self.stable_def);
         let genesis = ProtocolGenesis {
             to: taker,
             supply: TAKER_GENESIS,
@@ -429,8 +428,8 @@ impl World {
         surplus_actor(self.engine, self.config.account_id, nonce)
     }
 
-    /// The surplus auction's vault token actor `(pda(E, ["SURPVAULT", S]), T)`; its stablecoin is
-    /// `holding(vault.account_id, stable_def)`.
+    /// The surplus auction's vault `(pda(E, ["SURPVAULT", S]), T)`: the stablecoin holding
+    /// itself, initialised at `StartSurplus`.
     pub fn surplus_vault(&self, nonce: u64) -> Actor {
         surplus_vault_holding(self.engine, self.token, self.surplus(nonce).account_id)
     }
@@ -443,16 +442,14 @@ impl World {
             .expect("a surplus auction state")
     }
 
-    /// Anyone (no signature) starts surplus auction `nonce`, claiming the world's time, with the
-    /// buffer's evidence.
+    /// Anyone (no signature) starts surplus auction `nonce`, claiming the world's time.
     pub fn start_surplus(&mut self, nonce: u64) -> Result<Vec<TransactionEvent>, LeeError> {
         let msg = EngineMsg::StartSurplus {
             config: self.config.account_id,
             nonce,
             now_ms: self.now_ms,
         };
-        let evidence = self.buffer_evidence();
-        self.send_system(&msg, "", &evidence)
+        self.send_system(&msg, "")
     }
 
     /// The `"taker"` signer takes `amount_coin` from surplus auction `nonce`, paying at most
@@ -467,7 +464,7 @@ impl World {
         self.take_surplus_to(taker, nonce, amount_coin, max_protocol_in)
     }
 
-    /// [`World::take_surplus`] with the stablecoin paid to `coin_to`.
+    /// [`World::take_surplus`] with the stablecoin paid to `coin_to`'s stablecoin holding.
     pub fn take_surplus_to(
         &mut self,
         coin_to: AccountId,
@@ -477,14 +474,14 @@ impl World {
     ) -> Result<Vec<TransactionEvent>, LeeError> {
         let msg = EngineMsg::TakeSurplus {
             taker: self.chain.key(TAKER).1,
-            coin_to,
+            coin_to: self.holding_account(coin_to, self.stable_def),
             config: self.config.account_id,
             nonce,
             amount_coin,
             max_protocol_in,
             now_ms: self.now_ms,
         };
-        self.send_system(&msg, TAKER, &[])
+        self.send_system(&msg, TAKER)
     }
 
     /// Anyone (no signature) closes surplus auction `nonce`, claiming the world's time.
@@ -494,8 +491,7 @@ impl World {
             nonce,
             now_ms: self.now_ms,
         };
-        let evidence = self.buffer_evidence();
-        self.send_system(&msg, "", &evidence)
+        self.send_system(&msg, "")
     }
 }
 
@@ -514,8 +510,7 @@ impl World {
             .expect("a debt auction state")
     }
 
-    /// Anyone (no signature) starts debt auction `nonce`, claiming the world's time, with the
-    /// buffer's evidence.
+    /// Anyone (no signature) starts debt auction `nonce`, claiming the world's time.
     pub fn start_debt(&mut self, nonce: u64) -> Result<Vec<TransactionEvent>, LeeError> {
         self.start_debt_at(nonce, self.now_ms)
     }
@@ -532,8 +527,7 @@ impl World {
             nonce,
             now_ms,
         };
-        let evidence = self.buffer_evidence();
-        self.send_system(&msg, "", &evidence)
+        self.send_system(&msg, "")
     }
 
     /// The `"taker"` signer takes `amount_coin` from debt auction `nonce` for at least
@@ -560,8 +554,9 @@ impl World {
         self.take_debt_to((label, taker), nonce, amount_coin, min_protocol_out)
     }
 
-    /// The signer `label` takes from debt auction `nonce`, claiming the world's time; the
-    /// protocol tokens are minted to `protocol_to`.
+    /// The signer `label` takes from debt auction `nonce`, claiming the world's time, paying from
+    /// its stablecoin holding (which signs too when it is a derived account); the protocol tokens
+    /// are minted to `protocol_to`'s protocol holding.
     pub fn take_debt_to(
         &mut self,
         (label, protocol_to): (&str, AccountId),
@@ -569,16 +564,17 @@ impl World {
         amount_coin: u128,
         min_protocol_out: u128,
     ) -> Result<Vec<TransactionEvent>, LeeError> {
+        let taker = self.chain.key(label).1;
         let msg = EngineMsg::TakeDebt {
-            taker: self.chain.key(label).1,
-            protocol_to,
+            taker: self.holding_account(taker, self.stable_def),
+            protocol_to: self.holding_account(protocol_to, self.protocol_def()),
             config: self.config.account_id,
             nonce,
             amount_coin,
             min_protocol_out,
             now_ms: self.now_ms,
         };
-        self.send_system(&msg, label, &[])
+        self.send_system(&msg, label)
     }
 
     /// Anyone (no signature) closes debt auction `nonce`, claiming the world's time.
@@ -588,7 +584,7 @@ impl World {
             nonce,
             now_ms: self.now_ms,
         };
-        self.send_system(&msg, "", &[])
+        self.send_system(&msg, "")
     }
 }
 
@@ -602,12 +598,10 @@ impl World {
         }
     }
 
-    /// Anyone (no signature) checks the world's config's solvency, claiming the world's time,
-    /// with the buffer's evidence.
+    /// Anyone (no signature) checks the world's config's solvency, claiming the world's time.
     pub fn check_solvency(&mut self) -> Result<Vec<TransactionEvent>, LeeError> {
         let msg = self.check_solvency_msg();
-        let evidence = self.buffer_evidence();
-        self.send_system(&msg, "", &evidence)
+        self.send_system(&msg, "")
     }
 
     /// The host's params state at `P`.

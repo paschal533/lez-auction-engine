@@ -7,9 +7,11 @@
 //!   their config, re-derived from the sender and checked against their own address. The config
 //!   relays a validated `SetCollateral` as `Configure` with its observe context; the collateral
 //!   actor writes the parameters and then observes with the new admin flag (row 2, ruling R-7b).
-//! - `Init` also creates the protocol token's definition `(protocol_def(E, K), T)`, minter `K`:
-//!   `K` sends `NewDefinition` with the PROTOCOL seed from `InitReads` (an R-8b exception: an
-//!   engine seed on a message to the token program, whose only descendant is the `Credit` leaf).
+//! - `Init` also creates, from `InitReads`, the protocol token's definition
+//!   `(protocol_def(E, K), T)` (mint authority `K`) and the config's two payment holdings, the
+//!   buffer and the protocol sink: `genesis::sends`, in that order, after the accounting and
+//!   before `Proceed` (R-8b exceptions: engine seeds on messages to the token program, whose
+//!   descendants are token actors only).
 //! - `SetEngineParams` at `K` writes the validated parameters, then asks its recorded collateral
 //!   actor for `AssertCapAtMost` and, if a locked field changes, the accounting for
 //!   `AssertSystemIdle`; both accept only their config and send nothing.
@@ -27,7 +29,7 @@ use auction_engine_params::{
 use engine_core::{
     actors::{
         accounting_actor, accounting_seed, collateral_actor, collateral_seed, config_actor,
-        protocol_def, protocol_def_seed,
+        protocol_def,
     },
     assertions,
     check::{clock_in_range, expect_from, fail},
@@ -53,7 +55,7 @@ use mock_host_core::HostMsg;
 use oracle_core::OracleMsg;
 use risk_core::{EngineExtArgs, RiskArgs};
 
-use crate::{pending, token};
+use crate::{genesis, pending};
 
 /// The engine program `E`: the receiver's program.
 pub fn engine(input: &ReceiveInput) -> AccountId {
@@ -194,6 +196,7 @@ fn init_config(input: &ReceiveInput, c: &InitConfig<'_>) -> Response {
     clock_in_range(c.slack_ms, c.clock_granularity_ms).unwrap_or_else(|err| fail(err));
     nonzero_actor(c.host);
     nonzero(c.token);
+    genesis::check_token(input, c.token, c.host);
     nonzero(c.stable_def);
     nonzero_actor(c.oracle);
     nonzero_actor(c.clock);
@@ -242,8 +245,8 @@ fn init_config(input: &ReceiveInput, c: &InitConfig<'_>) -> Response {
 /// `InitReads` from an engine actor: at the sender's accounting actor it is the config's
 /// creation relay; at a config just created by `Init`, it is the admin proxy's continuation:
 /// read the oracle and the host's parameters once each (ADR-065), create the accounting (ACCT seed,
-/// a message that sends nothing), create the protocol definition (PROTOCOL seed; the genesis
-/// scratch is consumed), and end with the `Proceed` sentinel.
+/// a message that sends nothing), create the protocol definition, the buffer and the protocol
+/// sink (`genesis::sends`; the genesis scratch is consumed), and end with the `Proceed` sentinel.
 pub fn on_init_reads(input: &ReceiveInput) -> Response {
     let from = engine_sender(input, EngineError::NotAdmin);
     let (e, k) = (engine(input), input.receiver);
@@ -261,26 +264,22 @@ pub fn on_init_reads(input: &ReceiveInput) -> Response {
     }
     let accounting = SyncMessage::new(accounting_actor(e, k.account_id), &EngineMsg::InitReads)
         .with_pda_seeds([accounting_seed(k.account_id)]);
-    let genesis = config.pending_genesis;
-    let definition = Actor::new(protocol_def(e, k.account_id), config.token);
-    let create = token::new_definition(
-        definition,
-        k,
-        genesis.map(|g| g.to),
-        genesis.map_or(0, |g| g.supply),
-    )
-    .with_pda_seeds([protocol_def_seed(k.account_id)]);
+    let first = config.pending_genesis;
+    let holding = (
+        genesis::holder(first, config.admin),
+        first.map_or(0, |g| g.supply),
+    );
+    let tokens = (config.token, config.stablecoin_definition_id);
     let (oracle, host) = (config.oracle, config.host);
     let consumed = ConfigState {
         pending_genesis: None,
         ..config
     };
-    Response::set_state(consumed.encode())
+    let response = Response::set_state(consumed.encode())
         .send_sync(oracle, &OracleMsg::ReadState)
         .send_sync(host, &HostMsg::ReadState)
-        .send(accounting)
-        .send(create)
-        .send_sync(k, &EngineMsg::Proceed)
+        .send(accounting);
+    genesis::sends(input, response, tokens, holding).send_sync(k, &EngineMsg::Proceed)
 }
 
 /// At `accounting_actor(E, K)`, relayed by `K` with the ACCT seed: creates the accounting and

@@ -16,6 +16,10 @@
 //! and aliases that unlink the two, which the settled transaction shows only blinded. [`flow`] is
 //! the resumable state machine that orders them; it does no I/O.
 //!
+//! These are our token's private holdings (ADR-062, ADR-087). They are not valid against the
+//! engine on upstream's token until Plan 16 step 7: a one-time account here holds stablecoin and
+//! collateral at once, which upstream's token cannot represent.
+//!
 //! No `Debug` output and no error text of this module prints a key, a seed, random bytes, an
 //! alias, an opening, a presentation or the bidder's private account.
 //!

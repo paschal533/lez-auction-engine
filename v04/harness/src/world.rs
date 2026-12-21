@@ -9,18 +9,18 @@ use std::collections::BTreeMap;
 use auction_engine_params::args::{CollateralArgs, EngineParamsArgs};
 use engine_core::{
     actors::{
-        accounting_actor, auction_actor, collateral_actor, config_actor, protocol_def,
-        record_actor, vault_holding,
+        accounting_actor, auction_actor, buffer_holding, collateral_actor, config_actor,
+        protocol_def, protocol_sink_holding, record_actor, vault_holding,
     },
     msg::{EngineMsg, ProtocolGenesis},
     state::ConfigState,
 };
 use lee::{AccountId, Actor, error::LeeError};
 use lee_core::program::TransactionEvent;
-use mock_host_core::{HostMsg, Params, TAG_PARAMS, is_unsafe, position_id, vault_id};
+use mock_host_core::{HostMsg, Params, TAG_PARAMS, mint_authority_id, vault_id};
 use oracle_core::OracleMsg;
 use risk_core::{EngineExtArgs, RiskArgs};
-use token_core::{Holding, TokenMsg, holding_actor};
+use upstream_token_core::Message as TokenMessage;
 
 use crate::{Chain, Key};
 
@@ -88,7 +88,7 @@ pub struct World {
     pub collateral: Actor,
     /// `accounting_actor(E, config)`.
     pub accounting: Actor,
-    /// The stablecoin definition account (minter: the host params actor).
+    /// The stablecoin definition account (mint authority: the host's `mint_authority_id(H, params)`).
     pub stable_def: AccountId,
     /// The collateral definition account.
     pub collateral_def: AccountId,
@@ -113,6 +113,8 @@ pub struct World {
     pub protocol_genesis: u128,
     /// The definition each registered identity's own account holds (`holdings`).
     pub(crate) homes: BTreeMap<AccountId, AccountId>,
+    /// The key of every derived holding account `ensure_holding` made (`holdings`).
+    pub(crate) holding_keys: BTreeMap<AccountId, Key>,
 }
 
 impl World {
@@ -132,7 +134,7 @@ impl World {
     /// leave `admin` (the params actor itself) alone.
     pub(crate) fn bare_with(redemption_price_ray: u128, edit: impl FnOnce(&mut Params)) -> Self {
         let mut chain = Chain::new(&[
-            ("token", methods::TOKEN_ELF),
+            ("token", upstream_token_methods::TOKEN_ELF),
             ("oracle", methods::ORACLE_ELF),
             ("mock_host", methods::MOCK_HOST_ELF),
             ("relay", methods::RELAY_ELF),
@@ -152,9 +154,19 @@ impl World {
         let (cdef_key, collateral_def) = chain.key("collateral-def");
         let (sdef_key, stable_def) = chain.key("stable-def");
         let (oracle_key, oracle_account) = chain.key("oracle");
+        let (sgen_key, stable_genesis) = chain.key("stable-genesis");
         let (_, publisher_account) = chain.key("publisher");
         let (keeper_key, keeper) = chain.key("keeper");
-        for account in [admin, params_account, whale, publisher_account, keeper] {
+        for account in [
+            admin,
+            params_account,
+            whale,
+            publisher_account,
+            keeper,
+            collateral_def,
+            stable_def,
+            stable_genesis,
+        ] {
             chain.fund(account, 1);
         }
         let config = config_actor(engine, admin, SALT);
@@ -182,30 +194,47 @@ impl World {
             now_ms: 0,
             protocol_genesis: 0,
             homes: BTreeMap::new(),
+            holding_keys: BTreeMap::new(),
             chain,
         };
         w.set_home(whale, collateral_def);
         w.set_home(keeper, collateral_def);
 
+        // The whale's own account holds the whole collateral supply. The stablecoin starts at
+        // zero in a holding nobody uses; only the host's mint authority mints it.
         let cdef = Actor::new(collateral_def, token);
-        let new_collateral = TokenMsg::NewDefinition {
-            minter: None,
-            initial_to: Some(whale),
-            initial_supply: WHALE_COLLATERAL,
+        let new_collateral = TokenMessage::NewDefinition {
+            name: "collateral".to_owned(),
+            total_supply: WHALE_COLLATERAL,
+            mint_authority: None,
+            holding: whale,
         };
-        let whale_holding = w.holding(whale, collateral_def);
+        let whale_holding = Actor::new(whale, token);
+        let whale_signer = w.whale_key.clone();
         w.chain
-            .send(cdef, &[cdef, whale_holding], &[&cdef_key], &new_collateral)
+            .send(
+                cdef,
+                &[cdef, whale_holding],
+                &[&cdef_key, &whale_signer],
+                &new_collateral,
+            )
             .expect("the collateral definition is created");
         let sdef = Actor::new(stable_def, token);
-        let new_stable = TokenMsg::NewDefinition {
-            minter: Some(params),
-            initial_to: None,
-            initial_supply: 0,
+        let new_stable = TokenMessage::NewDefinition {
+            name: "stablecoin".to_owned(),
+            total_supply: 0,
+            mint_authority: Some(mint_authority_id(host_prog, params_account)),
+            holding: stable_genesis,
         };
         w.chain
-            .send(sdef, &[sdef], &[&sdef_key], &new_stable)
+            .send(
+                sdef,
+                &[sdef, Actor::new(stable_genesis, token)],
+                &[&sdef_key, &sgen_key],
+                &new_stable,
+            )
             .expect("the stablecoin definition is created");
+        w.ensure_holding(keeper, collateral_def);
 
         let oracle = w.oracle;
         let init_oracle = OracleMsg::Init {
@@ -410,26 +439,30 @@ impl World {
             oracle,
             host,
             token,
+            stable_def,
             protocol_genesis,
             ..
         } = msg
         {
             let config = config_actor(self.engine, proxy, *salt);
             let accounting = accounting_actor(self.engine, config.account_id);
-            // The protocol definition, and the genesis holding its supply is credited to.
+            // The protocol definition and the holding its first supply is written to (the
+            // genesis recipient, or the admin itself: it must sign), then the stablecoin
+            // definition the buffer's initialisation asks, the buffer and the protocol sink.
             let definition = protocol_def(self.engine, config.account_id);
-            let mut actors = vec![
+            let first = Self::genesis_holder(proxy, *protocol_genesis);
+            return vec![
                 at,
                 config,
                 *oracle,
                 *host,
                 accounting,
                 Actor::new(definition, *token),
+                Actor::new(first, *token),
+                Actor::new(*stable_def, *token),
+                buffer_holding(self.engine, *token, config.account_id),
+                protocol_sink_holding(self.engine, *token, config.account_id),
             ];
-            actors.extend(
-                protocol_genesis.map(|genesis| holding_actor(*token, genesis.to, definition)),
-            );
-            return actors;
         }
         if let EngineMsg::SetEngineParams { salt, .. } = msg {
             // The accounting (`AssertSystemIdle`), the clock (a queued change's claim) and the
@@ -503,7 +536,16 @@ impl World {
         panic!("not a proxied engine message: {msg:?}")
     }
 
-    /// Sends `msg` as the root message at the proxy `(proxy, E)`, signed by `signers`.
+    /// The account whose token actor receives the protocol token's first supply at an `Init`
+    /// sent through `proxy`: the genesis recipient, or the admin itself.
+    pub fn genesis_holder(proxy: AccountId, genesis: Option<ProtocolGenesis>) -> AccountId {
+        genesis.map_or(proxy, |genesis| genesis.to)
+    }
+
+    /// Sends `msg` as the root message at the proxy `(proxy, E)`, signed by `signers`; an `Init`
+    /// with a genesis is also signed by the genesis recipient when the world has its key, since
+    /// the token only writes a first holding that authorises it. (A test of a recipient that
+    /// does not sign sends the transaction itself.)
     pub fn send_engine(
         &mut self,
         proxy: AccountId,
@@ -512,7 +554,20 @@ impl World {
     ) -> Result<Vec<TransactionEvent>, LeeError> {
         let actors = self.proxy_actors(proxy, msg);
         let root = Actor::new(proxy, self.engine);
-        let sent = self.chain.send(root, &actors, signers, msg)?;
+        let genesis_key = if let EngineMsg::Init {
+            protocol_genesis, ..
+        } = msg
+        {
+            let holder = Self::genesis_holder(proxy, *protocol_genesis);
+            // Never the proxy's own key: whether the admin signed is the caller's to decide.
+            self.signer_for(holder)
+                .filter(|_| holder != proxy)
+                .filter(|_| signers.iter().all(|key| key.account() != holder))
+        } else {
+            None
+        };
+        let signers: Vec<&Key> = signers.iter().copied().chain(&genesis_key).collect();
+        let sent = self.chain.send(root, &actors, &signers, msg)?;
         if let EngineMsg::Init {
             salt,
             protocol_genesis,
@@ -546,101 +601,6 @@ impl World {
         self.set_price_with_confidence(price_ray, 0);
     }
 
-    /// A fresh owner gets `collateral` from the whale, opens a position with it through the
-    /// host's proxy and generates `debt`; then the oracle publishes a price at which the position
-    /// is unsafe at [`MIN_CR_RAY`]: `debt * SCENARIO_PRICE_FACTOR_RAY / collateral`, or, if that
-    /// leaves the position safe, a price 25 % past the threshold. Returns the position account.
-    pub fn open_unsafe_position(&mut self, collateral: u128, debt: u128) -> AccountId {
-        let label = format!("owner-{}", self.owners.len());
-        let (key, owner, position) = self.open_position(&label, collateral, debt);
-        let price = unsafe_price(collateral, debt);
-        assert!(
-            is_unsafe(collateral, debt, price, MIN_CR_RAY),
-            "the position must be unsafe at the published price"
-        );
-        self.set_price(price);
-        self.owners.push(Owner {
-            key,
-            account: owner,
-            position,
-        });
-        position
-    }
-
-    /// A fresh signer `label` gets `collateral` from the whale, opens a host position with it
-    /// and generates `debt`, which the host mints to its own holding. Returns its key, account
-    /// and position.
-    pub fn open_position(
-        &mut self,
-        label: &str,
-        collateral: u128,
-        debt: u128,
-    ) -> (Key, AccountId, AccountId) {
-        let (key, owner) = self.chain.key(label);
-        self.chain.fund(owner, 1);
-        let (token, host, cdef) = (self.token, self.host_prog, self.collateral_def);
-        self.set_home(owner, cdef);
-        let (owner_actor, proxy) = (Actor::new(owner, token), Actor::new(owner, host));
-        let owner_collateral = self.holding(owner, cdef);
-        let position = Actor::new(position_id(host, owner), host);
-
-        let whale = Actor::new(self.whale, token);
-        let fund = TokenMsg::Transfer {
-            definition: cdef,
-            to: owner,
-            amount: collateral,
-        };
-        self.chain
-            .send(
-                whale,
-                &[whale, self.holding(self.whale, cdef), owner_collateral],
-                &[&self.whale_key],
-                &fund,
-            )
-            .expect("the whale funds the owner");
-
-        let open = self.host_proxied(HostMsg::OpenPosition { owner, collateral });
-        let vault_collateral = self.holding(vault_id(host, owner), cdef);
-        let actors = [
-            proxy,
-            self.params,
-            position,
-            owner_actor,
-            owner_collateral,
-            vault_collateral,
-        ];
-        self.chain
-            .send(proxy, &actors, &[&key], &open)
-            .expect("the position opens");
-
-        let generate = self.host_proxied(HostMsg::GenerateDebt {
-            normalized_debt: debt,
-            to: owner,
-        });
-        let sdef = Actor::new(self.stable_def, token);
-        let owner_stable = self.holding(owner, self.stable_def);
-        self.chain
-            .send(
-                proxy,
-                &[proxy, self.params, position, sdef, owner_stable],
-                &[&key],
-                &generate,
-            )
-            .expect("debt is generated");
-        (key, owner, position.account_id)
-    }
-
-    /// The owner whose position is `position`.
-    ///
-    /// # Panics
-    /// If the world did not open `position`.
-    pub fn owner_of(&self, position: AccountId) -> &Owner {
-        self.owners
-            .iter()
-            .find(|owner| owner.position == position)
-            .unwrap_or_else(|| panic!("the world opened no position {position:?}"))
-    }
-
     /// `position`'s liquidation record `record_actor(E, config, position)`.
     pub fn record(&self, position: AccountId) -> Actor {
         record_actor(self.engine, self.config.account_id, position)
@@ -651,31 +611,32 @@ impl World {
         auction_actor(self.engine, self.config.account_id, position, nonce)
     }
 
-    /// The auction vault's token actor `(pda(E, ["VAULT", auction]), T)`, the owner actor the
-    /// engine debits; its collateral is `holding(vault.account_id, collateral_def)`.
+    /// The auction vault `(pda(E, ["VAULT", auction]), T)`: the collateral holding itself, which
+    /// the engine initialises at `Liquidate` and debits under its seed.
     pub fn vault(&self, position: AccountId, nonce: u64) -> Actor {
         let auction = self.auction(position, nonce).account_id;
         vault_holding(self.engine, self.token, auction)
     }
 
-    /// The token actor of the host vault of `position`'s owner (the owner actor the host debits).
+    /// The host vault of `position`'s owner, `(vault_id(H, owner), T)`: the collateral holding
+    /// itself, which the host initialises at `OpenPosition`.
     pub fn host_vault(&self, position: AccountId) -> Actor {
         let owner = self.owner_of(position).account;
         Actor::new(vault_id(self.host_prog, owner), self.token)
     }
 
-    /// `account`'s holding of `definition`, `holding_actor(T, account, definition)` (ADR-062).
+    /// `account`'s holding of `definition`: the token actor of
+    /// [`World::holding_account`]`(account, definition)`.
     pub fn holding(&self, account: AccountId, definition: AccountId) -> Actor {
-        holding_actor(self.token, account, definition)
+        Actor::new(self.holding_account(account, definition), self.token)
     }
 
-    /// `account`'s balance of `definition`; zero if it holds nothing.
+    /// `account`'s balance of `definition`; zero if its holding account holds nothing, or holds
+    /// another definition.
     pub fn balance(&self, account: AccountId, definition: AccountId) -> u128 {
-        self.chain
-            .raw_state(self.holding(account, definition))
-            .map_or(0, |bytes| {
-                Holding::decode(&bytes).expect("a token holding").balance
-            })
+        self.token_holding(self.holding_account(account, definition))
+            .filter(|held| held.definition_id == definition)
+            .map_or(0, |held| held.balance)
     }
 
     /// `account`'s collateral balance.
@@ -697,8 +658,8 @@ impl World {
 
     /// Every actor a liquidation of `position` as auction `nonce` touches, except the proxy:
     /// collateral, host params, oracle, clock, config, record, auction, host position, the host
-    /// vault's token actor and collateral holding, the auction vault's token actor and collateral
-    /// holding, and the keeper's collateral holding.
+    /// vault, the auction vault, the collateral definition (the vault's initialisation asks it)
+    /// and the keeper's collateral holding (its reward; the keeper's own account).
     pub fn liquidate_actors(&self, position: AccountId, nonce: u64) -> Vec<Actor> {
         let cdef = self.collateral_def;
         let (host_vault, vault) = (self.host_vault(position), self.vault(position, nonce));
@@ -712,9 +673,8 @@ impl World {
             self.auction(position, nonce),
             Actor::new(position, self.host_prog),
             host_vault,
-            self.holding(host_vault.account_id, cdef),
             vault,
-            self.holding(vault.account_id, cdef),
+            Actor::new(cdef, self.token),
             self.holding(self.keeper, cdef),
         ]
     }
@@ -729,7 +689,7 @@ impl World {
     }
 
     /// The keeper liquidates `position` as auction `nonce`, claiming `now_ms`. No evidence: the
-    /// fresh vault holding is a token PDA its `Credit` grants (ADR-062).
+    /// engine's own seed admits the fresh vault.
     pub fn liquidate_at(
         &mut self,
         position: AccountId,
@@ -742,42 +702,10 @@ impl World {
         let key = self.keeper_key.clone();
         self.chain.send(root, &actors, &[&key], &msg)
     }
-
-    fn host_proxied(&self, message: HostMsg) -> HostMsg {
-        HostMsg::Proxy {
-            params: self.params.account_id,
-            message: Box::new(message),
-        }
-    }
 }
 
 impl Default for World {
     fn default() -> Self {
         Self::new()
     }
-}
-
-/// The price `open_unsafe_position` publishes for `(collateral, debt)`.
-fn unsafe_price(collateral: u128, debt: u128) -> u128 {
-    let scenario = debt
-        .checked_mul(SCENARIO_PRICE_FACTOR_RAY)
-        .and_then(|scaled| scaled.checked_div(collateral))
-        .expect("collateral is non-zero and the debt small enough")
-        .max(1);
-    if is_unsafe(collateral, debt, scenario, MIN_CR_RAY) {
-        return scenario;
-    }
-    // Past the threshold `collateral * RAY / (debt * MIN_CR_RAY / RAY)`, by a quarter.
-    let required = debt
-        .checked_mul(MIN_CR_RAY)
-        .and_then(|needed| needed.checked_div(RAY))
-        .filter(|required| *required > 0)
-        .expect("the debt is non-zero and small enough");
-    collateral
-        .checked_mul(RAY)
-        .map(|scaled| scaled.div_ceil(required))
-        .and_then(|threshold| threshold.checked_mul(5))
-        .and_then(|raised| raised.checked_div(4))
-        .and_then(|raised| raised.checked_add(1))
-        .expect("the collateral is small enough")
 }

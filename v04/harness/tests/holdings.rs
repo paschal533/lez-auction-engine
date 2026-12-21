@@ -1,14 +1,22 @@
-//! ADR-062: one token holding per (owner, definition). Junk credited to an engine or host account
-//! lands in other actors, so it never changes the cost of a liquidation or a bid; the holding lives
-//! at the token PDA and the owner's own token actor stays a stateless proxy; only that proxy can
-//! debit a holding; a credit reaches only the holding it names; and a credit can no longer
-//! pre-block a definition address.
+//! Junk tokens and custody accounts.
+//!
+//! The engine and the host keep custody on upstream's token (ADR-089): one account holds one
+//! definition, and a holding must be initialised by its own account. So junk cannot be credited
+//! to an engine or host custody account at all, and it never changes the cost of a liquidation
+//! or a bid (the first two tests; they were "junk in the vault does not change the cost" on our
+//! token, where the credit landed in another actor).
+//!
+//! The remaining tests are our own token's (ADR-062, kept for the private-holdings work): one
+//! holding per (owner, definition) at the token PDA, the owner's own token actor a stateless
+//! proxy; only that proxy can debit a holding; a credit reaches only the holding it names; and a
+//! credit can no longer pre-block a definition address.
 
 use harness::Key;
 use harness::{Chain, World, bidding::Bidder, expect_revert, world::RAY};
 use lee::{AccountId, Actor, error::LeeError};
 use lee_core::program::TransactionEvent;
 use token_core::{DebitAction, Definition, Holding, TokenMsg, holding_actor};
+use upstream_token_core::Message as UpstreamMessage;
 
 const COLLATERAL: u128 = 500_000;
 const DEBT: u128 = 600_000;
@@ -19,24 +27,61 @@ const PARTIAL: u128 = 100_000;
 const TARGET: u128 = 660_000;
 /// The chain time of the liquidation and the bids, ms.
 const T: u64 = 1_000_000;
-/// Junk definitions credited to each target account.
-const JUNK: usize = 64;
+/// The junk token's supply, all of it with its creator.
+const JUNK: u128 = 64;
 
-/// 64 fresh signers each create a one-unit definition whose supply goes to `to`.
-fn stuff_junk(w: &mut World, prefix: &str, to: AccountId) {
-    for i in 0..JUNK {
-        let (key, account) = w.chain.key(&format!("{prefix}-{i}"));
-        let definition = Actor::new(account, w.token);
-        let msg = TokenMsg::NewDefinition {
-            minter: None,
-            initial_to: Some(to),
-            initial_supply: 1,
-        };
-        let holding = w.holding(to, account);
+/// A fresh signer creates a junk token and tries every way to get it into the custody account
+/// `to` (a holding of `held`): naming it as the new definition's first holding, paying it, and
+/// initialising it as a junk holding. Upstream's token refuses each, and `to` is unchanged.
+fn stuff_junk(w: &mut World, prefix: &str, to: AccountId, held: AccountId) {
+    let custody = Actor::new(to, w.token);
+    let before = w.chain.raw_state(custody);
+    assert_eq!(
+        w.token_holding(to).map(|h| h.definition_id),
+        Some(held),
+        "a custody holding"
+    );
+    let (key, holder) = w.chain.key(&format!("{prefix}-holder"));
+    let new_definition = |holding| UpstreamMessage::NewDefinition {
+        name: "junk".to_owned(),
+        total_supply: JUNK,
+        mint_authority: None,
+        holding,
+    };
+
+    // As the first holding of a new junk definition.
+    let (direct_key, direct) = w.chain.key(&format!("{prefix}-direct"));
+    w.chain.fund(direct, 1);
+    let at = Actor::new(direct, w.token);
+    expect_revert(
         w.chain
-            .send(definition, &[definition, holding], &[&key], &msg)
-            .expect("a junk definition credits the target");
-    }
+            .send(at, &[at, custody], &[&direct_key], &new_definition(to)),
+        "holding account must be empty",
+    );
+
+    // By a transfer from a junk holder.
+    let (def_key, definition) = w.chain.key(&format!("{prefix}-definition"));
+    w.chain.fund(definition, 1);
+    w.chain.fund(holder, 1);
+    let (at, from) = (Actor::new(definition, w.token), Actor::new(holder, w.token));
+    w.chain
+        .send(at, &[at, from], &[&def_key, &key], &new_definition(holder))
+        .expect("the junk token is created");
+    let pay = UpstreamMessage::Transfer { to, amount: 1 };
+    expect_revert(
+        w.chain.send(from, &[from, custody], &[&key], &pay),
+        "recipient holds another token",
+    );
+
+    // By initialising the custody account as a junk holding.
+    let initialize = UpstreamMessage::InitializeHolding { definition };
+    expect_revert(
+        w.chain.send(custody, &[custody, at], &[&key], &initialize),
+        "holding account must authorize its initialization",
+    );
+
+    assert_eq!(w.chain.raw_state(custody), before, "custody is untouched");
+    assert_eq!(w.balance(holder, definition), JUNK);
 }
 
 /// A world with one unsafe position, priced for liquidation at `T`.
@@ -55,20 +100,22 @@ fn liquidate_cycles(w: &World, position: AccountId) -> (u64, Result<(), LeeError
     w.chain.cycles(root, &actors, &[&w.keeper_key], &msg)
 }
 
+/// Was `junk_definitions_in_a_host_vault_do_not_change_liquidation_cost`.
 #[test]
-fn junk_definitions_in_a_host_vault_do_not_change_liquidation_cost() {
+fn junk_cannot_be_credited_to_a_host_vault_and_liquidation_cost_is_unchanged() {
     let (baseline, position) = unsafe_world();
     let (base_cycles, base_outcome) = liquidate_cycles(&baseline, position);
     base_outcome.expect("the baseline liquidation simulates");
 
     let (mut w, position) = unsafe_world();
     let host_vault = w.host_vault(position).account_id;
-    stuff_junk(&mut w, "junk", host_vault);
+    let cdef = w.collateral_def;
+    stuff_junk(&mut w, "junk", host_vault, cdef);
     let (cycles, outcome) = liquidate_cycles(&w, position);
-    outcome.expect("the liquidation simulates with junk in the host vault");
+    outcome.expect("the liquidation simulates after the junk attempts");
     assert_eq!(cycles, base_cycles, "junk changed the liquidation's cost");
     w.liquidate(position, 0)
-        .expect("the junk-stuffed vault liquidates");
+        .expect("the vault liquidates after the junk attempts");
 }
 
 fn liquidated() -> (World, AccountId, Bidder) {
@@ -95,27 +142,27 @@ fn measured_bid(w: &mut World, bidder: &Bidder, position: AccountId, max_debt_in
 /// the final bid really reached the buffer.
 fn bid_cycles(w: &mut World, bidder: &Bidder, position: AccountId) -> (u64, u64) {
     let partial = measured_bid(w, bidder, position, PARTIAL);
-    let buffer_stable = w.holding(w.buffer().account_id, w.stable_def);
-    assert_eq!(w.chain.raw_state(buffer_stable), None, "no penalty yet");
+    let buffer = w.buffer().account_id;
+    assert_eq!(w.stable_balance(buffer), 0, "no penalty yet");
     let last = measured_bid(w, bidder, position, TARGET);
     assert!(
-        w.chain
-            .state::<Holding>(buffer_stable)
-            .is_some_and(|h| h.balance > 0),
+        w.stable_balance(buffer) > 0,
         "the final bid credited the penalty to the buffer's stablecoin holding"
     );
     (partial, last)
 }
 
+/// Was `junk_in_the_buffer_and_an_auction_vault_does_not_change_bid_cost`.
 #[test]
-fn junk_in_the_buffer_and_an_auction_vault_does_not_change_bid_cost() {
+fn junk_cannot_be_credited_to_the_buffer_or_an_auction_vault_and_bid_cost_is_unchanged() {
     let (mut baseline, position, bidder) = liquidated();
     let base = bid_cycles(&mut baseline, &bidder, position);
 
     let (mut w, position, bidder) = liquidated();
     let (buffer, vault) = (w.buffer().account_id, w.vault(position, 0).account_id);
-    stuff_junk(&mut w, "junk-buffer", buffer);
-    stuff_junk(&mut w, "junk-vault", vault);
+    let (sdef, cdef) = (w.stable_def, w.collateral_def);
+    stuff_junk(&mut w, "junk-buffer", buffer, sdef);
+    stuff_junk(&mut w, "junk-vault", vault, cdef);
     let junked = bid_cycles(&mut w, &bidder, position);
     assert_eq!(junked, base, "junk changed the (partial, final) bid cost");
 }

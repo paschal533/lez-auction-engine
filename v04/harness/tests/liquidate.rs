@@ -238,14 +238,16 @@ fn donation_to_the_host_vault_does_not_block_liquidation() {
     w.liquidate(position, 0)
         .expect("the donation does not block");
     invariants::check(&w);
-    // The auction books the reported collateral; the surplus stays in the vault, unbooked.
+    // The auction books the reported collateral. The host pays custody exactly the position's
+    // collateral (ADR-090 on the host side, Plan 16 step 3): the donation stays in the host
+    // vault and no longer reaches the auction vault.
     assert_eq!(
         auction_state(&w, position, 0),
         Some(expected_auction(&w, position, T))
     );
     let vault = w.vault(position, 0).account_id;
-    assert_eq!(w.collateral_balance(vault), LOT + donation);
-    assert_eq!(w.collateral_balance(host_vault.account_id), 0);
+    assert_eq!(w.collateral_balance(vault), LOT);
+    assert_eq!(w.collateral_balance(host_vault.account_id), donation);
 }
 
 #[test]
@@ -498,6 +500,10 @@ fn collateral_grant_does_not_reach_the_host() {
         w.config,
         w.record(position),
         w.auction(position, 0),
+        // The config initialises the vault (asking the collateral definition) before it
+        // messages the host.
+        w.vault_of(w.config.account_id, position),
+        Actor::new(w.collateral_def, w.token),
         target,
     ];
     let keeper_key = w.keeper_key.clone();

@@ -5,7 +5,8 @@
 //!   `debt_actor(E, K, nonce)`.
 //! - `TakeDebt` / `CloseDebt` are roots at `K` too, which probes the auction and hands it the
 //!   config's context. A take burns the taker's stablecoin and mints protocol tokens through `K`,
-//!   the protocol definition's minter; a close after the TTL releases the untaken reservation.
+//!   whose token actor `(K, T)` is the protocol definition's mint authority; a close after the
+//!   TTL releases the untaken reservation.
 //!
 //! The shortfall is Plan 5's lot-3 case ([`World::book_shortfall`], `U` = 10_000, where v0.2.4
 //! had 355_049); the taker holds 1_000 stablecoin minted by the host and the protocol token's
@@ -29,7 +30,7 @@ use harness::{
 };
 use lee::{AccountId, Actor, error::LeeError};
 use lee_core::program::TransactionEvent;
-use token_core::TokenMsg;
+use upstream_token_core::Message as TokenMessage;
 
 /// The chain time the tests start at, ms.
 const T0: u64 = 1_000_000;
@@ -107,7 +108,7 @@ fn supply(w: &World, definition: AccountId) -> u128 {
 
 fn settle_all(w: &mut World) {
     let msg = w.settle_debt_msg(u128::MAX);
-    let sent = w.send_system(&msg, "settler", &[]);
+    let sent = w.send_system(&msg, "settler");
     checked(w, sent).expect("settles");
 }
 
@@ -146,29 +147,51 @@ fn debt_auction_mints_against_burned_coin() {
     assert_eq!(w.debt_state(0).phase, SystemPhase::Ended);
 }
 
-/// The taker never held the protocol token: the definition's `Credit` (HOLDING seed) admits its
-/// fresh holding without any transaction evidence.
+/// The taker never held the protocol token (was `take_debt_mints_into_a_fresh_holding`). On
+/// upstream's token (ADR-089) a mint lands only in an initialised holding: into the taker's
+/// uninitialised protocol account the take is refused whole, nothing burned or minted; once the
+/// taker has initialised it, the same take mints into it.
 #[test]
-fn take_debt_mints_into_a_fresh_holding() {
-    let (mut w, _) = world();
+fn take_debt_mints_into_an_initialised_holding_and_refuses_an_uninitialised_one() {
+    let (mut w, unbacked) = world();
     let fresh = "fresh-taker";
     let account = w.fund_bidder(fresh, TAKER_STABLE).account;
-    let holding = w.holding(account, w.protocol_def());
+    let (pdef, sdef) = (w.protocol_def(), w.stable_def);
+    let holding = w.holding(account, pdef);
     assert_eq!(w.chain.raw_state(holding), None, "no protocol holding yet");
+    w.chain.fund(holding.account_id, 1);
     start(&mut w, 0).expect("starts");
+    let before = (supply(&w, pdef), supply(&w, sdef));
+
     let sent = w.take_debt_as(fresh, 0, 500, 0);
-    checked(&w, sent).expect("mints into the fresh holding");
+    expect_revert(
+        checked(&w, sent),
+        "recipient has no token holding; initialize it first",
+    );
+    assert_eq!(w.chain.raw_state(holding), None);
+    assert_eq!((supply(&w, pdef), supply(&w, sdef)), before);
+    assert_eq!(w.stable_balance(account), TAKER_STABLE);
+    assert_eq!(w.accounting_state().unbacked_debt, unbacked);
+
+    w.ensure_holding(account, pdef);
+    let sent = w.take_debt_as(fresh, 0, 500, 0);
+    checked(&w, sent).expect("mints into the initialised holding");
     assert_eq!(protocol_balance(&mut w, fresh), 250);
     assert_eq!(w.stable_balance(account), TAKER_STABLE - 500);
+    assert_eq!(
+        (supply(&w, pdef), supply(&w, sdef)),
+        (before.0 + 250, before.1 - 500)
+    );
 }
 
 /// The take names another account for the protocol tokens (Plan 16, T5): the taker's stablecoin
-/// burns, the mint lands in the named account's (fresh) holding.
+/// burns, the mint lands in the named account's (initialised, empty) holding.
 #[test]
 fn debt_take_mints_to_the_named_account() {
     let (mut w, _) = world();
     start(&mut w, 0).expect("starts");
     let (recipient, def) = (w.chain.key("protocol-recipient").1, w.protocol_def());
+    w.ensure_holding(recipient, def);
     let sent = w.take_debt_to((TAKER, recipient), 0, 500, 250);
     checked(&w, sent).expect("takes the lot");
     assert_eq!(w.balance(recipient, def), 250);
@@ -361,8 +384,8 @@ fn relist_delay_follows_the_engine_ext() {
 /// `K` mints only for `debt_actor(E, K, nonce)`: a root `Mint`, an impostor program at `D`'s
 /// account and at a rogue config's `D'` account all revert, and nothing is minted. (An engine
 /// actor other than `D` sending `Mint` to `K` is unreachable in a transaction; that half is
-/// unit-tested on `engine_core::assertions::mint_sender`.) The token refuses a `MintTo` from
-/// anyone but its minter `K`.
+/// unit-tested on `engine_core::assertions::mint_sender`.) Upstream's token refuses a `Mint` that
+/// its mint authority `(K, T)` did not authorise, at the definition and at the authority's actor.
 #[test]
 fn mint_from_anything_but_this_configs_debt_actor_reverts() {
     let (mut w, _) = world();
@@ -390,10 +413,20 @@ fn mint_from_anything_but_this_configs_debt_actor_reverts() {
         expect_revert(w.speak(impostor, w.config, &mint), &refused);
     }
     let impostor = w.impostor(w.debt(0).account_id);
-    let mint_to = TokenMsg::MintTo { to, amount: 1_000 };
+    let mint_to = TokenMessage::Mint {
+        definition: def,
+        to,
+        amount: 1_000,
+    };
     expect_revert(
         w.speak(impostor, Actor::new(def, w.token), &mint_to),
-        "token: NotMinter",
+        "definition must authorize minting as its own authority",
+    );
+    let authority = Actor::new(w.config.account_id, w.token);
+    assert_eq!(w.mint_authority(def), Some(authority.account_id));
+    expect_revert(
+        w.speak(impostor, authority, &mint_to),
+        "mint authority must authorize",
     );
     assert_eq!(supply(&w, def), TAKER_GENESIS, "nothing was minted");
     invariants::check(&w);
@@ -409,12 +442,10 @@ fn invariants_catch_an_unbooked_protocol_supply_change() {
     let (mut w, _) = world();
     let (key, taker) = w.chain.key(TAKER);
     let def = w.protocol_def();
-    let owner = Actor::new(taker, w.token);
-    let actors = [owner, w.holding(taker, def), Actor::new(def, w.token)];
-    let burn = TokenMsg::Burn {
-        definition: def,
-        amount: 1,
-    };
+    // The taker's account is its protocol holding (its home definition).
+    let owner = w.holding(taker, def);
+    let actors = [owner, Actor::new(def, w.token)];
+    let burn = TokenMessage::Burn { amount: 1 };
     w.chain
         .send(owner, &actors, &[&key], &burn)
         .expect("a holder burns its own protocol token");

@@ -80,8 +80,8 @@ pub enum AuctionScratch {
     Quote(Box<QuoteCtx>),
     /// Set by `Seized` (phase `Auctioning`): the vault read must show at least `at_least` of
     /// `definition` (R6 as a floor, ruling R-5e). `vault` is the actor read, the only one whose
-    /// reply counts: the vault's per-definition holding `holding_actor(T, vault, definition)`
-    /// (ADR-062), not the vault's stateless token actor.
+    /// reply counts: the vault's own token actor `(pda(E, VAULT), T)`, on upstream's token the
+    /// holding itself (ADR-089); `definition` is what its reply is checked against.
     VaultRead {
         vault: Actor,
         definition: AccountId,

@@ -5,7 +5,9 @@
 //! left), then transfers exactly `claimable − claimed` from the vault to the holding of the
 //! recipient `to` the owner named (its own, or any other account's; VAULT seed, R-8b's token
 //! exception). A vault below that amount fails the transfer; a donation stays in the vault
-//! (ADR-090, amending ADR-033). There is no vault read (design note §4.3 a).
+//! (ADR-090, amending ADR-033). There is no vault read (design note §4.3 a). The vault is the
+//! auction's collateral holding `(pda(E, VAULT), T)` itself (upstream's token); `to` must
+//! already be a collateral holding and be declared, or the token's credit fails the transaction.
 
 use crate::{admin::engine, token};
 use auction_engine_params::EngineError;
@@ -17,7 +19,7 @@ use engine_core::{
 };
 use lee_core::{
     account::{AccountId, Actor},
-    program::{ReceiveInput, Response, SyncMessage},
+    program::{ReceiveInput, Response},
 };
 
 /// At the auction `(config, position, nonce)`, from its owner's proxy; the leftover goes to `to`.
@@ -36,6 +38,6 @@ pub fn on_claim(
     let (next, amount) = claim(&a).unwrap_or_else(|err| fail(err));
     let me = input.receiver.account_id;
     let vault = vault_holding(e, a.token, me);
-    let payout = token::transfer(vault, a.collateral_def, to, amount);
+    let payout = token::transfer(vault, to, amount);
     Response::set_state(next.encode()).send(payout.with_pda_seeds([vault_seed(me)]))
 }

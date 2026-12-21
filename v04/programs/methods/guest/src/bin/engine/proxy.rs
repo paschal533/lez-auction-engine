@@ -28,7 +28,8 @@
 //! nothing is inherited, and a seed authorizes exactly its destination actor (S10 §3-4). The
 //! probes stay because removing them would change every conversation and refusal text; the
 //! only grants the engine attaches are a payer's token actor on the bid and take paths
-//! (ADR-084, `grants`).
+//! (ADR-084, `grants`) and, at `Init`, the token actor of the protocol token's first holder
+//! (`genesis`): the admin proxy lends `InitReads` exactly `(holder, T)` if the root holds it.
 
 use auction_engine_params::EngineError;
 use engine_core::{
@@ -45,6 +46,8 @@ use lee_core::{
     account::{AccountId, Actor},
     program::{ReceiveInput, Response, SyncMessage},
 };
+
+use crate::{genesis, grants};
 
 /// A root message: the proxied ones are forwarded; anything else is left to the dispatch, whose
 /// handlers refuse a message without a sender.
@@ -82,7 +85,10 @@ pub fn root(input: &ReceiveInput, message: &EngineMsg) -> Option<Response> {
 /// `CancelPending` to the signer's config.
 ///
 /// `Init`: the seeded `Init` creates the config (and sends nothing), then the unseeded `InitReads`
-/// runs its reads and creates the accounting and the protocol definition. The others: a seeded
+/// runs its reads and creates the accounting, the protocol definition, the buffer and the
+/// protocol sink. `InitReads` carries the one grant the signature gave this root that the token
+/// needs: the token actor `(holder, T)` of the protocol token's first holder (the genesis
+/// recipient, or the admin), which must authorise its own initialisation. The others: a seeded
 /// `Probe` makes a missing config fail with the engine's v0.2.4 `WrongAccount("config")` rather
 /// than LEZ's admission error, then the unseeded message follows.
 fn forward_admin(input: &ReceiveInput, message: &EngineMsg, salt: u64) -> Response {
@@ -94,10 +100,18 @@ fn forward_admin(input: &ReceiveInput, message: &EngineMsg, salt: u64) -> Respon
     let config = config_actor(engine, signer, salt);
     let seed = config_seed(signer, salt);
     let response = Response::keep_state();
-    if matches!(message, EngineMsg::Init { .. }) {
+    if let EngineMsg::Init {
+        token,
+        protocol_genesis,
+        ..
+    } = message
+    {
+        let holder = Actor::new(genesis::holder(*protocol_genesis, signer), *token);
+        let reads = SyncMessage::new(config, &EngineMsg::InitReads)
+            .with_grants(grants::lend_actor(input, holder));
         return response
             .send(SyncMessage::new(config, message).with_pda_seeds([seed]))
-            .send_sync(config, &EngineMsg::InitReads);
+            .send(reads);
     }
     let probe = EngineMsg::Probe {
         kind: ProbeKind::Config,

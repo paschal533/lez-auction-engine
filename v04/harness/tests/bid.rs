@@ -146,8 +146,7 @@ fn partial_bid_then_final_bid_settles_once() {
     assert_eq!(w.collateral_balance(bidder.account), OUT_100K);
     assert_eq!(w.stable_balance(bidder.account), FUNDS - 100_000);
     assert_eq!(stable_supply(&w), supply - 100_000, "the debt part burns");
-    let buffer_stable = w.holding(w.buffer().account_id, w.stable_def);
-    assert_eq!(w.chain.raw_state(buffer_stable), None, "no penalty yet");
+    assert_eq!(w.stable_balance(w.buffer().account_id), 0, "no penalty yet");
     assert_eq!(
         accounting(&w),
         AccountingState::new(),
@@ -297,11 +296,15 @@ fn a_bid_needs_the_bidder_signature_and_funds() {
     let poor = w.fund_bidder("poor", 1_000);
     let before = snapshot(&w, position, &bidder);
     let msg = w.bid_msg(bidder.account, position, 0, (100_000, 0), w.now_ms);
-    expect_revert(w.send_bid(&msg, &[]), "token: Unauthorized");
+    // Upstream's token refuses the pull from the bidder's holding (ADR-089).
+    expect_revert(
+        w.send_bid(&msg, &[]),
+        "sender holding must authorize the transfer",
+    );
     assert_eq!(snapshot(&w, position, &bidder), before);
     expect_revert(
         w.bid(&poor, position, 0, (100_000, 0)),
-        "token: InsufficientBalance",
+        "insufficient balance",
     );
     assert_eq!(snapshot(&w, position, &bidder), before);
     assert_eq!(w.stable_balance(poor.account), 1_000);
@@ -370,8 +373,11 @@ fn lot_emptying_final_bid_pays_the_booked_lot_leaves_a_donation_and_books_the_sh
         ),
         (DEBT - charged, DEBT - charged, charged)
     );
-    let buffer_stable = w.holding(w.buffer().account_id, w.stable_def);
-    assert_eq!(w.chain.raw_state(buffer_stable), None, "no penalty raised");
+    assert_eq!(
+        w.stable_balance(w.buffer().account_id),
+        0,
+        "no penalty raised"
+    );
     assert_eq!(
         (
             collateral_state(&w).type_reserved,
@@ -391,6 +397,7 @@ fn lot_emptying_final_bid_pays_the_booked_lot_leaves_a_donation_and_books_the_sh
 fn a_bid_pays_the_collateral_to_the_named_account() {
     let (mut w, position, bidder) = liquidated();
     let recipient = w.chain.key("collateral-recipient").1;
+    w.ensure_holding(recipient, w.collateral_def);
     w.bid_to(&bidder, recipient, position, 0, (100_000, OUT_100K))
         .expect("partial bid");
     invariants::check(&w);
@@ -419,6 +426,7 @@ fn a_bid_pays_the_collateral_to_the_named_account() {
 fn a_lot_emptying_bid_pays_the_booked_lot_to_the_named_account_and_leaves_a_donation() {
     let (mut w, position, bidder) = liquidated_at(2 * RAY, 400_000);
     let recipient = w.chain.key("collateral-recipient").1;
+    w.ensure_holding(recipient, w.collateral_def);
     donate_to_vault(&mut w, position, 7);
     w.bid_to(&bidder, recipient, position, 0, (TARGET, 0))
         .expect("the lot binds");
@@ -449,6 +457,7 @@ fn claim_leftover_pays_the_named_account() {
         .expect("the target is reached");
     let leftover = LOT - OUT_TARGET;
     let recipient = w.chain.key("leftover-recipient").1;
+    w.ensure_holding(recipient, w.collateral_def);
     let owner_before = w.collateral_balance(owner);
 
     w.claim_to(position, 0, recipient)

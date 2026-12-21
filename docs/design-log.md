@@ -2591,3 +2591,53 @@ ADR-033 made the terminal payouts of the 0.4 engine sweeps: a bid that emptied t
 Accepted 2026-12-20 (Plan 16, T5-7). Amends ADR-033.
 
 ---
+
+## ADR-091: The Engine Runs on Upstream's Token: Payments Are Pulled Into an Engine Holding and Burnt There
+
+**Context**
+ADR-089 chose upstream's token. On it a holding is the token actor `(account, T)` itself and holds one definition. Four of its rules shape the engine:
+- A holding must be initialised (`InitializeHolding`, authorised by the holding) before it can be credited. A credit to an uninitialised holding, or to a holding of another definition, is refused.
+- `Burn { amount }` names no definition. It burns whatever the holding it is sent to holds.
+- A transfer's credit is an asynchronous message. It is delivered inside the transaction only if the transaction declares the recipient; otherwise the transaction fails with the debit rolled back.
+- `NewDefinition` writes the first holding only if that holding is empty and authorises the message. A PDA seed authorises only the actor a message is addressed to, so the engine cannot authorise a holding it merely names.
+
+**Options**
+- (A) Burn a payment where it is, at the payer's holding, as the engine did on our token. Rejected: the payer names the holding, so a bidder could have a worthless token burnt in place of the stablecoin.
+- (B) Pull the payment into an engine holding initialised for the expected definition, then burn there under the engine's seed. Chosen.
+
+**Decision**
+- A stablecoin payment (a bid's debt and penalty parts, the payment of a debt take) is transferred from the payer's holding to the config's buffer `(pda(E, ["BUFFER", K]), T)`. What must be destroyed is then burnt at the buffer under the BUFFER seed. The penalty part stays in the buffer, as before.
+- A protocol-token payment (a surplus take) is transferred to a new holding, the protocol sink `(pda(E, ["PSINK", K]), T)`, and burnt there under the PSINK seed.
+- The engine never sends `Burn` to a holding a caller named. The token refuses a credit of any other definition to the buffer or the sink, so a wrong token fails the transfer.
+- Every handler that credits an engine holding also sends that holding a synchronous message: the burn that follows, or a no-op `InitializeHolding` when nothing is burnt (a bid with no debt part, the surplus close returning to the buffer). The transaction must therefore declare the holding, and a refused credit fails the whole transaction.
+- The engine initialises its own holdings under its seeds: the buffer and the sink at `Init`, the auction vault in `Liquidate` before the host is asked to seize, the surplus vault at `StartSurplus`.
+- Users name holding accounts. `bidder` and `taker` are the paying holdings and sign. `collateral_to`, `to`, `coin_to` and `protocol_to` receive and must already be holdings of the right definition. The keeper's reward goes to the account that signed `Liquidate`, which must be a collateral holding.
+- The protocol token's first holding is the genesis recipient's own token actor. The recipient signs `Init` and the engine lends exactly that grant to the definition's creation, so the engine never holds the starting supply (owner's decision, 2026-12-20). With no genesis the first holding is the admin's own token actor, with supply 0 (owner's decision, 2026-12-20).
+- The protocol token's mint authority is the config's account. The engine mints by a message to `(K, T)` under the CONFIG seed; only the debt auction's path reaches it.
+- `Init` refuses a token program that is the engine or the host's program (`WrongAccount("token")`).
+- Balance reads accept an empty state as 0 and a holding of exactly the expected definition; anything else fails with the caller's error.
+- Mock host only: its mint authority for the stablecoin is one PDA per params actor, `pda(H, ["MINT", params])`. A single shared authority would let anyone create a second params actor naming the real stablecoin and mint it.
+
+**Trade-offs**
+- With no genesis, `(admin, T)` becomes a permanent empty protocol-token holding. One account cannot be the admin of two configs on the same token, and an admin whose account already holds a token is refused at `Init`.
+- Every recipient must initialise a holding before it can be paid. A payout to an uninitialised or undeclared account fails the transaction; nothing is parked.
+- A payment to a vault that does not exist yet is refused, where our token would have created the holding.
+- A bid costs one more token message when it has a debt part (transfer, then burn) and `Liquidate` gains the vault's initialisation.
+- The mock host seizes by an exact transfer, so a donation to a host vault stays in the host vault.
+- The private bid (Plan 14) is not ported: its five SDK tests are ignored until it is rebuilt on upstream's token.
+- Every engine image id changes.
+
+**Evidence**
+- `v04/harness/tests/upstream_token.rs`: a `Burn` at a holding of another definition succeeds (the reason for option B); a transfer to an undeclared recipient fails with the debit rolled back; a second `InitializeHolding` is a no-op; `NewDefinition` with an unsigned holding is refused.
+- `v04/harness/tests/token_flip.rs` (14 tests) covers the pulls, burns and pins, both `Init` cases without a genesis, and the surplus, debt, `SettleDebt` and `CheckSolvency` paths with balance and supply assertions.
+- `v04/harness/tests/mock_host_token.rs`: `a_second_params_actor_cannot_mint_the_real_stablecoin` minted before the per-params authority and is refused after it. `v04/harness/tests/init_host.rs`: the two refused token programs.
+- Cycle budgets were not changed and all hold: `Liquidate` 994,686 (worst measured state 1,044,351) against 1,100,000; partial bid 506,307 against 520,000; final bid 637,439 against 720,000; `TakeDebt` with the bucket on 405,345 against 420,000.
+- `v04/harness/tests/token_custody.rs` (15 tests, added after an independent review of the tests): an engine holding named as the payer (the buffer, the sink, a vault) is refused by the token ("sender holding must authorize the transfer"); a penalty-only bid and a surplus close that do not declare the buffer are refused; a vault account funded before the engine initialises it cannot be paid and is still initialised; a junk-token bid against a buffer that holds penalties burns none of them. All 15 passed on their first run: they pin behaviour the engine already had.
+- `v04/sdk/tests/builder`: `undeclared_fresh_recipient_is_caught_in_simulation` pins a limit of simulation. An undeclared payer or buffer, and a declared but uninitialised recipient, are caught. An undeclared recipient passes simulation and fails only at settlement (`UnboundAsyncDestination`).
+- Run on 2026-12-21 in dev mode: all 48 harness test targets pass (385 tests, none ignored); `engine_core` 156 and `mock_host_core` 18 unit tests pass; the SDK passes with 106 tests and with the `session` feature 151, the 5 private-bid tests ignored in both; clippy reports nothing; all ten guest ELFs are within the deploy limits (engine 914,500 bytes).
+- Not run: the private bid, the SDK examples (`examples/system.rs` and the private modules still assume our token), `v04/scripts/e2e.sh`, real proofs, anything on a sequencer. `CYCLES.md` is not updated.
+
+**Status**
+Accepted 2026-12-21 (Plan 16, T5 step 3). Builds on ADR-089 and ADR-090.
+
+---

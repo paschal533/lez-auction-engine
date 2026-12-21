@@ -122,35 +122,38 @@ fn generate_debt(w: &mut World, label: &str, amount: u128) -> Sent {
     let (key, owner) = w.chain.key(label);
     let (host, token) = (w.host_prog, w.token);
     let proxy = Actor::new(owner, host);
+    // The owner's stablecoin holding (a derived account: its home is the collateral), which
+    // `open_position` initialised.
+    let to = w.holding(owner, w.stable_def);
     let msg = HostMsg::Proxy {
         params: w.params.account_id,
         message: Box::new(HostMsg::GenerateDebt {
             normalized_debt: amount,
-            to: owner,
+            to: to.account_id,
         }),
     };
     let actors = [
         proxy,
         w.params,
         Actor::new(position_id(host, owner), host),
+        w.mint_authority_actor(),
         Actor::new(w.stable_def, token),
-        w.holding(owner, w.stable_def),
+        to,
     ];
     w.chain.send(proxy, &actors, &[&key], &msg)
 }
 
-/// Review Focus 1: no bid has paid a penalty, so the buffer holding was never created. Without
-/// the `Pda` evidence for it the transaction cannot admit the holding; with it the read sees 0,
-/// the debt stays above the threshold and, with no protocol token, the host is frozen. A frozen
-/// host refuses new debt.
+/// Review Focus 1, on upstream's token (ADR-089): no bid has paid a penalty, so the buffer is the
+/// empty stablecoin holding `Init` initialised. It is admitted with no transaction evidence, the
+/// read sees 0, the debt stays above the threshold and, with no protocol token, the host is
+/// frozen. A frozen host refuses new debt.
 #[test]
 fn fresh_config_without_protocol_token_freezes_above_threshold() {
     let mut w = fresh();
     w.open_position("borrower", 1_000, 100);
     let holding = w.holding(w.buffer().account_id, w.stable_def);
-    assert_eq!(w.chain.raw_state(holding), None, "no buffer holding yet");
-    let msg = w.check_solvency_msg();
-    expect_revert(w.send_system(&msg, "", &[]), "UnadmittedPublicActor");
+    let empty = w.chain.raw_state(holding);
+    assert_eq!(buffer_balance(&w), 0, "an empty buffer");
     assert!(!w.host_frozen());
 
     check(&mut w).expect("freezes");
@@ -158,7 +161,11 @@ fn fresh_config_without_protocol_token_freezes_above_threshold() {
     let acc = w.accounting_state();
     assert!(acc.host_frozen_by_engine);
     assert_eq!((acc.unbacked_debt, acc.total_debt_settled), (U, 0));
-    assert_eq!(w.chain.raw_state(holding), None, "the read creates nothing");
+    assert_eq!(
+        w.chain.raw_state(holding),
+        empty,
+        "the read changes nothing"
+    );
 
     expect_revert(generate_debt(&mut w, "borrower", 1), "host: Frozen");
 }

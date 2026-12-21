@@ -194,7 +194,7 @@ pub fn debt_precheck(
 /// the new auction and the amount the settle burns from the buffer.
 ///
 /// `token_ok` / `mint_authority_ok` are `true` by construction: the protocol definition is the
-/// engine's PDA, created at `Init` with minter `(K, E)`, and a minter cannot change, so
+/// engine's PDA, made at `Init` with mint authority `(K, T)`, which the engine never hands on, so
 /// `ProtocolTokenMismatch` / `MintAuthorityMissing` are unreachable.
 ///
 /// # Errors

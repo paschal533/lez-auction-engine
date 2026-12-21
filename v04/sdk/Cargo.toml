@@ -12,8 +12,10 @@ lee.workspace = true
 lee_core.workspace = true
 borsh.workspace = true
 engine_core.workspace = true
-# `holding_actor` (ADR-062): plans declare per-definition token holdings.
+# Our token's private holdings (`private`, the session fixtures); the public plans do not use it.
 token_core.workspace = true
+# Upstream's token (ADR-089), which the engine runs on: holding states and the session's messages.
+upstream_token_core.workspace = true
 auction_engine_params.workspace = true
 # `RiskArgs` and its presets (ADR-082); the presets are host-only.
 risk_core = { workspace = true, features = ["borsh", "presets"] }

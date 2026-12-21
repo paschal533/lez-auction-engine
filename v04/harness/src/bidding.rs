@@ -1,11 +1,15 @@
 //! Bids and leftover claims on the [`World`] (design note §4.2 rows 5-8).
 //!
-//! A `Bid` is a root message at the collateral actor, signed by the bidder: the bidder's token
-//! actor `(bidder, T)` pays the charge from its stablecoin holding, and the collateral lands in
-//! the collateral holding of the bid's `collateral_to` (ADR-062), the bidder itself unless a
-//! `*_to` helper names another account. A `ClaimLeftover` is a root message at the owner's proxy
-//! `(owner, E)`, signed by the owner; the leftover lands in the collateral holding of its `to`,
-//! the owner itself likewise. A `SettleEmpty` is a permissionless root message at the config.
+//! A `Bid` is a root message at the collateral actor, signed by the bidder: the bidder's own
+//! account is its stablecoin holding `(bidder, T)`, which pays the charge into the buffer, and
+//! the collateral lands in the holding the bid names as `collateral_to`: the bidder's collateral
+//! holding (an account derived from the bidder, `World::holding_account`) unless a `*_to` helper
+//! names another owner. A `ClaimLeftover` is a root message at the owner's proxy `(owner, E)`,
+//! signed by the owner; the leftover lands in the collateral holding of its `to`, the owner's own
+//! account likewise. A `SettleEmpty` is a permissionless root message at the config.
+//!
+//! Every recipient must be an initialised holding (`World::ensure_holding`): upstream's token
+//! does not create a holding on its first credit.
 
 use engine_core::{actors::buffer_holding, msg::EngineMsg};
 use lee::{AccountId, Actor, error::LeeError};
@@ -21,8 +25,8 @@ pub struct Bidder {
 }
 
 impl World {
-    /// The surplus buffer's token actor `(pda(E, ["BUFFER", config]), T)`; its stablecoin is
-    /// `holding(buffer.account_id, stable_def)`.
+    /// The surplus buffer `(pda(E, ["BUFFER", config]), T)`: the stablecoin holding itself,
+    /// initialised at `Init`.
     pub fn buffer(&self) -> Actor {
         buffer_holding(self.engine, self.token, self.config.account_id)
     }
@@ -32,10 +36,22 @@ impl World {
         self.balance(account, self.stable_def)
     }
 
-    /// A fresh signer `label` with `stable` stablecoin in its own holding (minted by the host
-    /// against a position of its own) and no collateral.
+    /// A signer `label` whose stablecoin holding holds `stable` (minted by the host against a
+    /// position of the signer `"{label}/position"`), with an empty collateral holding to receive
+    /// what it buys. A fresh signer's own account is the stablecoin holding.
     pub fn fund_bidder(&mut self, label: &str, stable: u128) -> Bidder {
-        let (key, account, _) = self.open_position(label, stable, stable);
+        let (key, account) = self.chain.key(label);
+        if !self.chain.account_exists(account) {
+            self.chain.fund(account, 1);
+        }
+        // An identity the world already knows (the taker, whose own account holds the protocol
+        // token) keeps its home and is paid at its derived stablecoin holding.
+        if self.home(account).is_none() {
+            self.set_home(account, self.stable_def);
+        }
+        self.ensure_holding(account, self.stable_def);
+        self.open_position_paying(&format!("{label}/position"), stable, stable, account);
+        self.ensure_holding(account, self.collateral_def);
         Bidder { key, account }
     }
 
@@ -53,7 +69,7 @@ impl World {
     }
 
     /// `bidder`'s `Bid` on auction `nonce` of `position`, claiming `now_ms`; the collateral goes
-    /// to `collateral_to`.
+    /// to `collateral_to`'s collateral holding (`World::holding_account`).
     pub fn bid_msg_to(
         &self,
         (bidder, collateral_to): (AccountId, AccountId),
@@ -64,7 +80,7 @@ impl World {
     ) -> EngineMsg {
         EngineMsg::Bid {
             bidder,
-            collateral_to,
+            collateral_to: self.holding_account(collateral_to, self.collateral_def),
             config: self.config.account_id,
             collateral_def: self.collateral_def,
             position,
@@ -76,10 +92,9 @@ impl World {
     }
 
     /// Every actor a bid by `bidder` on auction `nonce` of `position` touches: the collateral
-    /// actor (root), host params, oracle, clock, the auction, the bidder's token actor and its
-    /// stablecoin and collateral holdings, the stablecoin definition (burn), the buffer's
-    /// stablecoin holding, the auction vault's token actor and collateral holding, the accounting
-    /// and the config. No evidence: a fresh buffer holding is a token PDA its `Credit` grants.
+    /// actor (root), host params, oracle, clock, the auction, the bidder's stablecoin holding
+    /// (its own account, a signer), the collateral holding paid, the stablecoin definition
+    /// (burn), the buffer, the auction vault, the accounting and the config.
     pub fn bid_actors(&self, bidder: AccountId, position: AccountId, nonce: u64) -> Vec<Actor> {
         self.bid_actors_to((bidder, bidder), position, nonce)
     }
@@ -101,12 +116,10 @@ impl World {
             self.chain.clock(),
             self.auction(position, nonce),
             Actor::new(bidder, self.token),
-            self.holding(bidder, sdef),
             self.holding(collateral_to, cdef),
             Actor::new(sdef, self.token),
-            self.holding(self.buffer().account_id, sdef),
+            self.buffer(),
             vault,
-            self.holding(vault.account_id, cdef),
             self.accounting,
             self.config,
         ]
@@ -168,13 +181,13 @@ impl World {
         self.claim_msg_to(position, nonce, self.owner_of(position).account)
     }
 
-    /// `ClaimLeftover` of auction `nonce` of `position`, paid to `to`.
+    /// `ClaimLeftover` of auction `nonce` of `position`, paid to `to`'s collateral holding.
     pub fn claim_msg_to(&self, position: AccountId, nonce: u64, to: AccountId) -> EngineMsg {
         EngineMsg::ClaimLeftover {
             config: self.config.account_id,
             position,
             nonce,
-            to,
+            to: self.holding_account(to, self.collateral_def),
         }
     }
 
@@ -247,8 +260,7 @@ impl World {
     }
 
     /// The actors a claim at the proxy `(claimant, E)` touches, after the proxy: the auction, its
-    /// vault's token actor and collateral holding, and the collateral holding of the recipient
-    /// `to`.
+    /// vault and the collateral holding of the recipient `to`.
     pub(crate) fn claim_actors(
         &self,
         position: AccountId,
@@ -257,11 +269,6 @@ impl World {
     ) -> Vec<Actor> {
         let cdef = self.collateral_def;
         let vault = self.vault(position, nonce);
-        vec![
-            self.auction(position, nonce),
-            vault,
-            self.holding(vault.account_id, cdef),
-            self.holding(to, cdef),
-        ]
+        vec![self.auction(position, nonce), vault, self.holding(to, cdef)]
     }
 }

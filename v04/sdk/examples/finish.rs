@@ -128,13 +128,8 @@ async fn finish(live: &mut Live, s: &Setup, d: &Deployment, open: &Open) -> Res<
         return Err(format!("after the bid: {}", describe(&settled)).into());
     }
     if settled.leftover_claimable > settled.leftover_claimed {
-        let claim = sdk::plan_claim_leftover(
-            d,
-            s.collateral_def,
-            (open.owner, open.owner),
-            open.position,
-            open.nonce,
-        )?;
+        let claim =
+            sdk::plan_claim_leftover(d, (open.owner, open.owner), open.position, open.nonce)?;
         if !step(live, open.send, "engine: ClaimLeftover", &claim).await? {
             return Ok(false);
         }

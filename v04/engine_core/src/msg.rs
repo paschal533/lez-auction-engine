@@ -21,7 +21,7 @@ pub const SEIZED_INDEX: u8 = 5;
 pub enum EngineMsg {
     // Root variants (0-4): sent by a transaction, at a proxy `(signer, E)` or at the actor itself.
     /// 0. Creates the config at the config actor, then `Accounting` and the protocol token's
-    ///    definition `(protocol_def(E, K), T)` with minter `K`, its genesis supply credited to
+    ///    definition `(protocol_def(E, K), T)`, mint authority `(K, T)`, its genesis supply sent to
     ///    `protocol_genesis.to` (none without a genesis). The config names that definition only
     ///    while `params.protocol_token_enabled`; `ref_oracle` fills the reference-oracle slot,
     ///    present iff `params.ref_oracle_enabled`. `ext` is the engine's reference-oracle and
@@ -399,7 +399,7 @@ pub enum EngineMsg {
         now_ms: u64,
     },
     /// 42. Debt auction `nonce` to its config: mint `amount` to `to`. `K` accepts it only from
-    ///     `debt_actor(E, K, nonce)` and sends `MintTo` to its protocol definition (minter `K`).
+    ///     `debt_actor(E, K, nonce)` and sends the token's `Mint` at `(K, T)`, the mint authority.
     Mint {
         nonce: u64,
         to: AccountId,

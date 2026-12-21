@@ -148,12 +148,8 @@ fn host_that_never_replies_leaves_no_auction() {
     assert_eq!(h.w.chain.raw_state(h.w.record(p)), None, "no record bump");
     let vault_collateral = h.w.holding(h.vault().account_id, h.w.collateral_def);
     assert_eq!(h.w.chain.raw_state(vault_collateral), None, "no vault");
-    assert_eq!(
-        h.w.chain
-            .raw_state(h.w.holding(h.w.keeper, h.w.collateral_def)),
-        None,
-        "no reward"
-    );
+    // The keeper's collateral holding is initialised (upstream's token) and stays empty.
+    assert_eq!(h.w.collateral_balance(h.w.keeper), 0, "no reward");
     assert_eq!(h.w.chain.raw_state(h.w.collateral), collateral_before);
     assert_eq!(h.w.chain.raw_state(h.w.config), config_before);
     let coll = collateral_state(&h.w);

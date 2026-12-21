@@ -5,20 +5,27 @@
 //!
 //! - **Start** (root `StartSurplus` at `K`, a system op): at the accounting's `Proceed`,
 //!   [`start`] runs `start_surplus_op` and sends, in order, the buffer's `Burn` of the implicit
-//!   settle (if any) and its `Transfer` of the lot to the vault (both `BUFFER` seed), then the
-//!   seeded leaf `SurplusOpen` that creates `S = surplus_actor(E, K, nonce)`.
+//!   settle (if any, `BUFFER` seed), `InitializeHolding { stablecoin }` at the auction's vault
+//!   (`SURPVAULT` seed: the vault must be a stablecoin holding before it can be paid), the
+//!   buffer's `Transfer` of the lot to the vault (`BUFFER` seed), then the seeded leaf
+//!   `SurplusOpen` that creates `S = surplus_actor(E, K, nonce)`.
 //! - **Take** (root `TakeSurplus` at `K`): `K` refuses a config without protocol token, reads
 //!   the clock (ADR-083), sends a seeded `Probe { Surplus }` (an absent `S` fails with the engine's
 //!   `WrongAccount("surplus_auction")`) and `SurplusTake`. `S` runs `auction_core`'s
-//!   `take_surplus` and sends the taker's protocol `Burn` (the taker signs; `SurplusTake` and the
-//!   `Burn` carry exactly its token-actor grant `(taker, T)`, ADR-084), the vault's
-//!   `Transfer` of the filled amount to `coin_to`'s holding (`SURPVAULT` seed) and
-//!   `SurplusTaken` to the accounting.
+//!   `take_surplus` and sends, in order: the taker's `Transfer` of the protocol tokens from
+//!   `(taker, T)` into the config's protocol sink `(pda(E, PSINK), T)` (the taker signs;
+//!   `SurplusTake` and the `Transfer` carry exactly its token-actor grant `(taker, T)`,
+//!   ADR-084; the sink is a protocol-token holding since `Init`, so any other token is refused
+//!   by the token's credit), the sink's `Burn` of the same amount (`PSINK` seed; never a `Burn`
+//!   at the taker's holding, which would burn whatever token it holds), the vault's `Transfer`
+//!   of the filled amount to `coin_to`'s token actor, which must already be a stablecoin
+//!   holding (`SURPVAULT` seed), and `SurplusTaken` to the accounting.
 //! - **Close** (root `CloseSurplus` at `K`): clock, probe, `SurplusClose`. `S` runs
-//!   `close_surplus`, ends, reads its vault holding and sends `Proceed` to itself; the reply from
-//!   exactly that holding fills the scratch; `Proceed` transfers exactly the balance read
-//!   (so the whole balance, donations included; ADR-033, ADR-090) back to the buffer if any,
-//!   and reports `SurplusReturned`.
+//!   `close_surplus`, ends, reads its vault and sends `Proceed` to itself; the reply from
+//!   exactly the vault, a holding of the stablecoin, fills the scratch; `Proceed` transfers
+//!   exactly the balance read (so the whole balance, donations included; ADR-033, ADR-090) back
+//!   to the buffer if any, after a no-op `InitializeHolding` at the buffer (`BUFFER` seed) that
+//!   makes the transaction declare it, and reports `SurplusReturned`.
 //!
 //! The accounting accepts `SurplusTaken` / `SurplusReturned` only from the auction its own config
 //! derives for the reported nonce.
@@ -27,8 +34,8 @@ use auction_engine_params::EngineError;
 use engine_core::{
     SystemCtx, SystemOp, SystemPending,
     actors::{
-        accounting_actor, buffer_holding, buffer_seed, surplus_actor, surplus_seed,
-        surplus_vault_holding, surplus_vault_seed,
+        accounting_actor, buffer_holding, buffer_seed, protocol_sink_holding, protocol_sink_seed,
+        surplus_actor, surplus_seed, surplus_vault_holding, surplus_vault_seed,
     },
     assertions::surplus_report_sender,
     check::{expect_from, expect_root, fail},
@@ -69,11 +76,14 @@ pub fn start(
     let from_buffer = |msg: SyncMessage| msg.with_pda_seeds([buffer_seed(ctx.config)]);
     let mut response = Response::set_state(next.encode());
     if burned > 0 {
-        response = response.send(from_buffer(token::burn(holder, ctx.stable_def, burned)));
+        response = response.send(from_buffer(token::burn(holder, burned)));
     }
     let surplus = surplus_actor(e, ctx.config, nonce);
-    let surplus_vault = surplus_vault_holding(e, ctx.token, surplus.account_id).account_id;
-    let lot = token::transfer(holder, ctx.stable_def, surplus_vault, s.lot_left);
+    let vault = surplus_vault_holding(e, ctx.token, surplus.account_id);
+    // The vault must hold the stablecoin before the lot can be credited to it.
+    let custody = token::initialize(vault, ctx.stable_def)
+        .with_pda_seeds([surplus_vault_seed(surplus.account_id)]);
+    let lot = token::transfer(holder, vault.account_id, s.lot_left);
     let open = EngineMsg::SurplusOpen {
         config: ctx.config,
         nonce,
@@ -82,6 +92,7 @@ pub fn start(
         ref_ray: s.ref_ray,
     };
     response
+        .send(custody)
         .send(from_buffer(lot))
         .send(SyncMessage::new(surplus, &open).with_pda_seeds([surplus_seed(ctx.config, nonce)]))
 }
@@ -195,14 +206,15 @@ fn load_from_config(input: &ReceiveInput, ctx: &SystemCtx) -> SurplusAuctionStat
     s
 }
 
-/// `SurplusTake` at the auction: v0.2.4's `take_surplus`, then the taker's burn, the payout to
-/// `coin_to` and the report. Token refusals (an unsigned taker, too few protocol tokens) are the
-/// token's.
+/// `SurplusTake` at the auction: v0.2.4's `take_surplus`, then the taker's protocol tokens
+/// pulled into the config's protocol sink and burnt there (the burn also pins the sink, so its
+/// credit is delivered or fails the transaction), the payout to `coin_to` and the report. Token
+/// refusals (an unsigned taker, too few protocol tokens, another token) are the token's.
 pub fn on_take(input: &ReceiveInput, t: &TakeArgs, ctx: &SystemCtx) -> Response {
     let s = load_from_config(input, ctx);
-    let protocol = ctx
-        .protocol_token
-        .unwrap_or_else(|| fail(EngineError::TokenNotConfigured));
+    if ctx.protocol_token.is_none() {
+        fail(EngineError::TokenNotConfigured);
+    }
     let (next, tokens, filled) =
         take_surplus_op(&s, ctx, (t.amount_coin, t.max_protocol_in), t.now_ms)
             .unwrap_or_else(|err| fail(err));
@@ -217,12 +229,11 @@ pub fn on_take(input: &ReceiveInput, t: &TakeArgs, ctx: &SystemCtx) -> Response 
     };
     let payer = Actor::new(t.taker, ctx.token);
     let lent = grants::lend_actor(input, payer);
+    let sink = protocol_sink_holding(e, ctx.token, s.config);
     Response::set_state(next.encode())
-        .send(token::burn(payer, protocol, tokens).with_grants(lent))
-        .send(
-            token::transfer(vault, ctx.stable_def, t.coin_to, filled)
-                .with_pda_seeds([surplus_vault_seed(me)]),
-        )
+        .send(token::transfer(payer, sink.account_id, tokens).with_grants(lent))
+        .send(token::burn(sink, tokens).with_pda_seeds([protocol_sink_seed(s.config)]))
+        .send(token::transfer(vault, t.coin_to, filled).with_pda_seeds([surplus_vault_seed(me)]))
         .send_sync(accounting_actor(e, s.config), &taken)
 }
 
@@ -233,9 +244,8 @@ pub fn on_close(input: &ReceiveInput, now_ms: u64, ctx: &SystemCtx) -> Response 
     let ended = close_surplus_op(&s, ctx, now_ms).unwrap_or_else(|err| fail(err));
     let (e, me) = (engine(input), input.receiver.account_id);
     let vault = surplus_vault_holding(e, ctx.token, me);
-    let holding = token::holding(ctx.token, vault.account_id, ctx.stable_def);
     let close = SurplusCloseRec {
-        vault: holding,
+        vault,
         amount: None,
         buffer: buffer_holding(e, ctx.token, s.config).account_id,
         stable_def: ctx.stable_def,
@@ -246,11 +256,11 @@ pub fn on_close(input: &ReceiveInput, now_ms: u64, ctx: &SystemCtx) -> Response 
         ..ended
     };
     Response::set_state(closing.encode())
-        .send(token::read(holding))
+        .send(token::read(vault))
         .send_sync(input.receiver, &EngineMsg::Proceed)
 }
 
-/// The vault holding's balance for a pending close, from exactly that holding, once.
+/// The vault's stablecoin balance for a pending close, from exactly the vault, once.
 pub fn on_reply(input: &ReceiveInput) -> Option<Response> {
     let s = SurplusAuctionState::decode(input.pre_state.as_ref())?;
     let mut close = s.close?;
@@ -261,7 +271,7 @@ pub fn on_reply(input: &ReceiveInput) -> Option<Response> {
         fail(EngineError::WrongAccount("pending"));
     }
     let err = EngineError::WrongAccount("surplus_vault");
-    close.amount = Some(token::balance(input, err));
+    close.amount = Some(token::balance(input, close.stable_def, err));
     let read = SurplusAuctionState {
         close: Some(close),
         ..s
@@ -270,8 +280,9 @@ pub fn on_reply(input: &ReceiveInput) -> Option<Response> {
 }
 
 /// The close's sentinel at the auction (the caller checked it came from the actor itself): the
-/// vault's balance must be in; clear the scratch, transfer the balance read to the buffer and
-/// report it.
+/// vault's balance must be in; clear the scratch, transfer the balance read to the buffer
+/// (pinned first by a no-op `InitializeHolding` under its `BUFFER` seed, so the credit is
+/// delivered or fails the transaction) and report it.
 pub fn proceed(input: &ReceiveInput) -> Response {
     let s = SurplusAuctionState::decode(input.pre_state.as_ref())
         .unwrap_or_else(|| fail(EngineError::WrongAccount("surplus_auction")));
@@ -291,9 +302,16 @@ pub fn proceed(input: &ReceiveInput) -> Response {
     let accounting = accounting_actor(e, s.config);
     let mut response = Response::set_state(SurplusAuctionState { close: None, ..s }.encode());
     if amount > 0 {
-        let vault = surplus_vault_holding(e, close.vault.program_account_id, me);
-        let back = token::transfer(vault, close.stable_def, close.buffer, amount);
-        response = response.send(back.with_pda_seeds([surplus_vault_seed(me)]));
+        let program = close.vault.program_account_id;
+        let vault = surplus_vault_holding(e, program, me);
+        // `close.buffer` is this config's buffer account, derived by `on_close` in this same
+        // transaction; the seed below is that buffer's and authorises no other actor.
+        let buffer = Actor::new(close.buffer, program);
+        let pin = token::initialize(buffer, close.stable_def);
+        let back = token::transfer(vault, buffer.account_id, amount);
+        response = response
+            .send(pin.with_pda_seeds([buffer_seed(s.config)]))
+            .send(back.with_pda_seeds([surplus_vault_seed(me)]));
     }
     response.send_sync(accounting, &returned)
 }

@@ -1,6 +1,8 @@
 //! Least authority (ruling R13-9): every plan marks [`Authority::Signer`] exactly on its signer's
 //! engine proxy `(signer, E)` (admin, keeper and owner roots) and, for a payer, on its token actor
-//! `(payer, T)`; a permissionless plan marks nothing. Each set is pinned exactly, the plan
+//! `(payer, T)`, the holding that pays; `Init` also marks the holding the protocol token's first
+//! supply is written to, which upstream's token only writes if that holding authorises it
+//! (Plan 16); a permissionless plan marks nothing. Each set is pinned exactly, the plan
 //! simulates through the SDK and applies in-process with those marks and no others, and the plan
 //! without any one of its marks fails simulation, so no set is wider than it needs to be. Plus the
 //! SDK's recommended clock granularity (ruling R13-2) and the rounded time claim.
@@ -9,7 +11,7 @@ use std::collections::BTreeSet;
 
 use auction_engine_params::args::{DEBT_RELIST_DELAY_MS, EngineParamsArgs};
 use borsh::{BorshDeserialize, BorshSerialize};
-use engine_core::msg::EngineMsg;
+use engine_core::msg::{EngineMsg, ProtocolGenesis};
 use harness::{
     Chain, Key, World,
     system::{TAKER, TAKER_GENESIS},
@@ -134,35 +136,79 @@ fn a_claim_is_the_clock_reading_rounded_down_to_the_granularity() {
     assert_eq!(rounded_claim_ms(0, 3_000), 0);
 }
 
-/// The slice: admin (`Init`, `SetCollateral`, `SetPauseLevel`) and keeper (`Liquidate`) roots and
-/// the owner's `ClaimLeftover` mark their engine proxy; a bidder marks its token actor; the
-/// permissionless `SettleEmpty` marks nothing.
+/// The world's `Init` arguments with the protocol token's genesis `protocol_genesis`.
+fn init_args(w: &World, protocol_genesis: Option<ProtocolGenesis>) -> InitArgs {
+    InitArgs {
+        salt: SALT,
+        params: World::engine_params(),
+        host: w.params,
+        token: w.token,
+        stable_def: w.stable_def,
+        oracle: w.oracle,
+        clock: w.chain.clock(),
+        slack_ms: SLACK_MS,
+        ref_oracle: None,
+        protocol_genesis,
+        ext: risk_core::EngineExtArgs::legacy(),
+        clock_granularity_ms: CLOCK_GRANULARITY_MS,
+    }
+}
+
+/// `Init` with a genesis: the recipient's own account is the protocol token's first holding, so
+/// it signs beside the admin and the plan marks its token actor beside the admin's proxy; without
+/// either mark the plan fails simulation. A recipient that is the admin itself signs once.
+#[test]
+fn init_with_a_genesis_marks_the_recipients_holding() {
+    let mut w = World::bare_at(RAY / 2);
+    let admin_key = w.admin_key.clone();
+    let (recipient_key, recipient) = w.chain.key("genesis-recipient");
+    w.chain.fund(recipient, 1);
+    let genesis = ProtocolGenesis {
+        to: recipient,
+        supply: TAKER_GENESIS,
+    };
+
+    let init = plan_init(w.engine, w.admin, init_args(&w, Some(genesis))).expect("init plan");
+    assert_eq!(init.signers, vec![w.admin, recipient]);
+    let expected = set([
+        Actor::new(w.admin, w.engine),
+        Actor::new(recipient, w.token),
+    ]);
+    least(
+        &mut w,
+        "init with a genesis",
+        &init,
+        &[&admin_key, &recipient_key],
+        &expected,
+    );
+    assert_eq!(w.balance(recipient, w.protocol_def()), TAKER_GENESIS);
+
+    let own = ProtocolGenesis {
+        to: w.admin,
+        supply: TAKER_GENESIS,
+    };
+    let init = plan_init(w.engine, w.admin, init_args(&w, Some(own))).expect("init plan");
+    assert_eq!(init.signers, vec![w.admin], "the admin signs once");
+    assert_eq!(
+        marks(&init),
+        set([Actor::new(w.admin, w.engine), Actor::new(w.admin, w.token)])
+    );
+}
+
+/// The slice: admin (`SetCollateral`, `SetPauseLevel`) and keeper (`Liquidate`) roots and the
+/// owner's `ClaimLeftover` mark their engine proxy; `Init` marks the admin's proxy and, with no
+/// genesis, the admin's own token actor (the protocol token's first, empty holding); a bidder
+/// marks its token actor; the permissionless `SettleEmpty` marks nothing.
 #[test]
 fn slice_plans_mark_least_authority() {
     let mut w = World::bare_at(RAY / 2);
     let (admin_key, keeper_key) = (w.admin_key.clone(), w.keeper_key.clone());
     let admin_proxy = set([Actor::new(w.admin, w.engine)]);
 
-    let init = plan_init(
-        w.engine,
-        w.admin,
-        InitArgs {
-            salt: SALT,
-            params: World::engine_params(),
-            host: w.params,
-            token: w.token,
-            stable_def: w.stable_def,
-            oracle: w.oracle,
-            clock: w.chain.clock(),
-            slack_ms: SLACK_MS,
-            ref_oracle: None,
-            protocol_genesis: None,
-            ext: risk_core::EngineExtArgs::legacy(),
-            clock_granularity_ms: CLOCK_GRANULARITY_MS,
-        },
-    )
-    .expect("init plan");
-    least(&mut w, "init", &init, &[&admin_key], &admin_proxy);
+    let init = plan_init(w.engine, w.admin, init_args(&w, None)).expect("init plan");
+    assert_eq!(init.signers, vec![w.admin]);
+    let admin_marks = set([Actor::new(w.admin, w.engine), Actor::new(w.admin, w.token)]);
+    least(&mut w, "init", &init, &[&admin_key], &admin_marks);
 
     let d = deployment(&w);
     let setc = plan_set_collateral(&d, w.collateral_def, World::collateral_args(), w.now_ms)
@@ -182,11 +228,7 @@ fn slice_plans_mark_least_authority() {
     let position = w.open_unsafe_position(COLLATERAL, DEBT);
     w.set_price(RAY / 2);
     let host_vault = w.host_vault(position);
-    let host_actors = [
-        Actor::new(position, w.host_prog),
-        host_vault,
-        w.holding(host_vault.account_id, w.collateral_def),
-    ];
+    let host_actors = [Actor::new(position, w.host_prog), host_vault];
     let args = LiquidateArgs {
         keeper: w.keeper,
         collateral_def: w.collateral_def,
@@ -203,7 +245,7 @@ fn slice_plans_mark_least_authority() {
         &d,
         &BidArgs {
             bidder: bidder.account,
-            collateral_to: bidder.account,
+            collateral_to: w.holding_account(bidder.account, w.collateral_def),
             collateral_def: w.collateral_def,
             position,
             nonce: 0,
@@ -218,14 +260,8 @@ fn slice_plans_mark_least_authority() {
 
     let owner = w.owner_of(position);
     let (owner_account, owner_key) = (owner.account, owner.key.clone());
-    let claim = plan_claim_leftover(
-        &d,
-        w.collateral_def,
-        (owner_account, owner_account),
-        position,
-        0,
-    )
-    .expect("claim plan");
+    let claim =
+        plan_claim_leftover(&d, (owner_account, owner_account), position, 0).expect("claim plan");
     let owner_proxy = set([Actor::new(owner_account, w.engine)]);
     least(
         &mut w,
@@ -274,11 +310,14 @@ fn permissionless_system_plans_mark_nothing() {
     least(&mut w, "set_slack", &slack, &[&admin_key], &admin_proxy);
 }
 
-/// The surplus and debt auctions: a taker marks its token actor; starts and closes mark nothing.
+/// The surplus and debt auctions: a taker marks its token actor, the holding that pays (its
+/// protocol holding for a surplus take, its stablecoin holding for a debt take); starts and
+/// closes mark nothing.
 #[test]
 fn takes_mark_the_payers_token_actor() {
     let mut w = World::with_system(token_params());
     w.set_now_ms(T);
+    // The taker's own account is its protocol holding (the genesis); its stablecoin is another.
     let (taker_key, taker) = w.chain.key(TAKER);
     let d = deployment(&w);
     let none = BTreeSet::new();
@@ -290,7 +329,7 @@ fn takes_mark_the_payers_token_actor() {
     least(&mut w, "start_surplus", &start, &[], &none);
     let take = TakeArgs {
         taker,
-        pay_to: taker,
+        pay_to: w.holding_account(taker, w.stable_def),
         nonce: 0,
         amount_coin: 500,
         limit: TAKER_GENESIS,
@@ -309,15 +348,18 @@ fn takes_mark_the_payers_token_actor() {
     let mut w = World::with_system(token_params());
     w.set_now_ms(T);
     w.book_shortfall();
-    let (taker_key, taker) = w.chain.key(TAKER);
+    // A debt take is paid in stablecoin, from the taker's stablecoin holding, which signs.
+    let (_, identity) = w.chain.key(TAKER);
     w.fund_bidder(TAKER, 1_000);
+    let taker = w.holding_account(identity, w.stable_def);
+    let taker_key = w.holding_key(identity, w.stable_def).expect("its key");
     let d = deployment(&w);
     let payer = set([Actor::new(taker, w.token)]);
     let start = plan_start_debt(&InProcess(&w.chain), &d, 0, T).expect("start plan");
     least(&mut w, "start_debt", &start, &[], &none);
     let take = TakeArgs {
         taker,
-        pay_to: taker,
+        pay_to: identity,
         nonce: 0,
         amount_coin: 500,
         limit: 0,
@@ -360,7 +402,7 @@ fn a_mark_on_an_account_that_does_not_sign_is_refused() {
 mod session_plans {
     use mock_host_core::HostMsg;
     use sdk::session::{Programs, Setup, Signer};
-    use token_core::TokenMsg;
+    use upstream_token_core::Message as TokenMsg;
 
     use super::*;
 
@@ -394,12 +436,17 @@ mod session_plans {
 
     /// Funding an owner marks the whale's token actor; opening a position marks the owner's
     /// host proxy and token actor (the deposit's debit); generating debt marks only the proxy.
+    /// On upstream's token the owner's own account is its collateral holding, initialised before
+    /// it is funded, and the debt is minted to another account, a stablecoin holding.
     #[test]
     fn opening_a_position_marks_the_owners_proxy_and_token_actor() {
         let mut w = World::new();
         let s = setup(&mut w);
         let (owner_key, owner) = w.chain.key("session-owner");
         w.chain.fund(owner, 1);
+        w.ensure_holding(owner, w.collateral_def);
+        let (_, debt_to) = w.chain.key("session-owner/stable");
+        w.ensure_holding(debt_to, w.stable_def);
         let whale_key = w.whale_key.clone();
 
         let fund = s.fund_plan(owner, COLLATERAL, vec![]).expect("fund plan");
@@ -411,7 +458,9 @@ mod session_plans {
         let owner_marks = set([proxy, Actor::new(owner, w.token)]);
         least_of::<HostMsg>(&mut w, "open position", &open, &[&owner_key], &owner_marks);
 
-        let generate = s.generate_plan(owner, DEBT / 6).expect("generate plan");
+        let generate = s
+            .generate_plan(owner, DEBT / 6, debt_to)
+            .expect("generate plan");
         least_of::<HostMsg>(
             &mut w,
             "generate debt",
@@ -419,7 +468,8 @@ mod session_plans {
             &[&owner_key],
             &set([proxy]),
         );
-        assert_eq!(w.balance(owner, w.stable_def), DEBT / 6);
+        assert_eq!(w.balance(debt_to, w.stable_def), DEBT / 6);
+        assert_eq!(w.balance(owner, w.collateral_def), 0, "all deposited");
     }
 
     /// Binding the host to the engine's config marks the host params actor.

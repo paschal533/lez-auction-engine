@@ -9,7 +9,14 @@
 //!   `Init` and `SetLiquidationEngine`.
 //! - owner proxy `(owner, H)`: stateless; forwards an owner action to `P` only if the owner signed.
 //! - position `(pda(H, ["POSITION", owner]), H)`: [`Position`], one per owner.
-//! - vault `(pda(H, ["VAULT", owner]), T)`: the position's collateral, a token holding.
+//! - vault `(pda(H, ["VAULT", owner]), T)`: the position's collateral, a holding of the
+//!   collateral token that `OpenPosition` initialises (upstream's token, ADR-089).
+//! - mint authority `(pda(H, ["MINT", params]), T)`: stateless, one per params actor; the
+//!   stablecoin definition names its account as mint authority, and `P` mints through it with
+//!   its own MINT seed (the token authorises a mint at the authority's own token actor, and the
+//!   host can authorise only its own PDAs). The params account is in the seed because anyone
+//!   may initialise a params actor under `H`: a shared authority would let any of them mint a
+//!   stablecoin whose definition names it.
 //!
 //! Each state starts with an 8-byte tag, so its encoding is never empty (empty state deletes an
 //! actor state) and params can never be mistaken for a position.
@@ -32,6 +39,8 @@ pub const SEIZED_INDEX: u8 = 5;
 pub const POSITION_SEED: &str = "POSITION";
 /// Seed literal of a vault PDA, `pda(H, ["VAULT", owner])`, held under the token program.
 pub const VAULT_SEED: &str = "VAULT";
+/// Seed literal of a mint-authority PDA, `pda(H, ["MINT", params])`, one per params actor.
+pub const MINT_SEED: &str = "MINT";
 
 /// What the host accepts. Variant order is part of the wire format: variants 0-5 are the
 /// interface; 6-10 are the owner proxy and host-internal messages; variants are only appended
@@ -50,11 +59,13 @@ pub enum HostMsg {
     },
     /// At `P`, root only; `P` signs. Binds (or rebinds) the engine actor.
     SetLiquidationEngine { engine_actor: Actor },
-    /// At `P`, forwarded by the owner's proxy. Creates the position and moves `collateral` from
-    /// the owner's holding to the vault. `owner` must be the proxy's account.
+    /// At `P`, forwarded by the owner's proxy. Creates the position, initialises its vault as a
+    /// collateral holding and moves `collateral` from the owner's own token actor `(owner, T)`
+    /// to it. `owner` must be the proxy's account.
     OpenPosition { owner: AccountId, collateral: u128 },
     /// At `P`, forwarded by the owner's proxy. Adds debt to the owner's position and mints that
-    /// much stablecoin to `to` (accumulator = 1, so nominal = normalized).
+    /// much stablecoin to `to`, an existing stablecoin holding, through the host's mint
+    /// authority [`mint_authority_id`] (accumulator = 1, so nominal = normalized).
     GenerateDebt {
         normalized_debt: u128,
         to: AccountId,
@@ -90,9 +101,9 @@ pub enum HostMsg {
     },
     /// `P` → its position. Adds normalized debt.
     AddDebt { normalized_debt: u128 },
-    /// `P` → its position, after the oracle read. Refuses a safe position; else moves the seized
-    /// part of the vault (all of it for a whole seizure) to `custody` (VAULT seed), takes that
-    /// part of the debt, then sends `Seized` to `reply_to`.
+    /// `P` → its position, after the oracle read. Refuses a safe position; else moves exactly
+    /// the seized part of the vault to `custody` (VAULT seed; a donation stays in the vault),
+    /// takes that part of the debt, then sends `Seized` to `reply_to`.
     Seize(SeizeOrder),
     /// `P` → `P`, the last message of `LiquidatePosition` (Sentinel): the oracle read completed.
     Finish,
@@ -222,6 +233,19 @@ pub fn position_id(host: AccountId, owner: AccountId) -> AccountId {
 /// `owner`'s vault account under host program `host` (its holding lives under the token program).
 pub fn vault_id(host: AccountId, owner: AccountId) -> AccountId {
     AccountId::for_public_pda(&host, &vault_seed(owner))
+}
+
+/// The seed of the mint-authority PDA of the params actor at `params`. Only that params actor
+/// attaches it.
+pub fn mint_authority_seed(params: AccountId) -> PdaSeed {
+    owner_seed(MINT_SEED, params)
+}
+
+/// The account the stablecoin definition names as its mint authority when the params actor
+/// `(params, host)` mints it: `pda(host, ["MINT", params])`. That params actor mints by a
+/// message to this account's token actor; no other params actor of the program can.
+pub fn mint_authority_id(host: AccountId, params: AccountId) -> AccountId {
+    AccountId::for_public_pda(&host, &mint_authority_seed(params))
 }
 
 /// The part of a position one seizure takes.
@@ -615,5 +639,38 @@ mod tests {
             position_id(host, account(1)),
             AccountId::for_public_pda(&host, &position_seed(account(1)))
         );
+    }
+
+    #[test]
+    fn mint_authority_seed_is_the_hash_of_its_literal_and_the_params_account() {
+        let params = account(3);
+        assert_eq!(
+            mint_authority_seed(params).as_bytes(),
+            &combine_seeds(&[&seed_from_str("MINT"), params.value()])
+        );
+        assert_ne!(mint_authority_seed(params), mint_authority_seed(account(4)));
+        assert_ne!(mint_authority_seed(params), vault_seed(params));
+        assert_ne!(mint_authority_seed(params), position_seed(params));
+    }
+
+    #[test]
+    fn mint_authority_is_one_pda_per_params_actor() {
+        let (host, other) = (account(7), account(8));
+        let (params, rogue) = (account(3), account(4));
+        assert_eq!(
+            mint_authority_id(host, params),
+            AccountId::for_public_pda(&host, &mint_authority_seed(params))
+        );
+        assert_ne!(
+            mint_authority_id(host, params),
+            mint_authority_id(host, rogue),
+            "another params actor of the same program has another authority"
+        );
+        assert_ne!(
+            mint_authority_id(host, params),
+            mint_authority_id(other, params)
+        );
+        assert_ne!(mint_authority_id(host, params), vault_id(host, params));
+        assert_ne!(mint_authority_id(host, params), position_id(host, params));
     }
 }

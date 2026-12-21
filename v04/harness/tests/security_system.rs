@@ -9,7 +9,7 @@
 //!   and every message lands on the actors `K'` derives, never on the victim's;
 //! - the Read blocks: a `StateReply` outside a pending read, a second reply from the holding the
 //!   accounting asked (on a config whose token program the attacker scripts), reports for a nonce
-//!   the sender is not, and token `Debit`s of an engine vault from anyone but its owner actor.
+//!   the sender is not, and token debits of an engine holding that the holding did not authorise.
 //!
 //! `security_surplus.rs` holds the surplus- and reference-oracle-specific cases (ruling R-7a).
 //! Every revert names the exact error text; the victim's states are compared byte for byte, and
@@ -33,7 +33,7 @@ use harness::{
 };
 use lee::{AccountId, Actor};
 use lee_core::program::StateReply;
-use token_core::{DebitAction, TokenMsg};
+use upstream_token_core::{Internal, Message as TokenMessage};
 
 /// The chain time the tests start at, ms.
 const T0: u64 = 1_000_000;
@@ -437,11 +437,15 @@ fn rogue_config_conversations_land_only_on_its_own_actors() {
         &[],
     );
     assert_eq!(w.stable_balance(rogue_buffer), ROGUE_SURPLUS - 500);
+    // The attacker's account is its protocol holding (the genesis of K'), so the stablecoin
+    // goes to a stablecoin holding of its own.
+    let coin_to = w.chain.key("attacker-coin").1;
+    w.ensure_holding(coin_to, w.stable_def);
     run(
         &mut w,
         EngineMsg::TakeSurplus {
             taker: attacker,
-            coin_to: attacker,
+            coin_to,
             config: r,
             nonce: 0,
             amount_coin: 250,
@@ -450,7 +454,7 @@ fn rogue_config_conversations_land_only_on_its_own_actors() {
         },
         &[&key],
     );
-    assert_eq!(w.stable_balance(attacker), 250);
+    assert_eq!(w.stable_balance(coin_to), 250);
     w.set_now_ms(T0 + TTL);
     let now = w.now_ms;
     run(
@@ -705,11 +709,25 @@ fn system_messages_for_another_nonce_cannot_book() {
     invariants::check(&w);
 }
 
-/// Cross-check of Task 1 through the engine: a `Debit` of the live surplus vault's stablecoin
-/// holding from anyone but the vault's own token actor fails `token: NotHoldingOwner` — impostors
-/// at the attacker's, the vault's and the auction's accounts, and a root message. (`(attacker,
-/// T)` itself only ever debits its own holding, so it cannot address the vault's; that branch is
-/// `token_core::tests::only_the_owner_actor_may_debit`.)
+/// `msg` from each of `senders` to each of `targets`, and as a root: all refused with `needle`.
+fn refuse_from_all(
+    w: &mut World,
+    (senders, targets): (&[Actor], &[Actor]),
+    msg: &impl borsh::BorshSerialize,
+    needle: &str,
+) {
+    for target in targets {
+        for from in senders {
+            expect_revert(w.speak(*from, *target, msg), needle);
+        }
+        expect_revert(w.chain.send(*target, &[*target], &[], msg), needle);
+    }
+}
+
+/// On upstream's token (ADR-089; was a `Debit` refused `token: NotHoldingOwner`): a debit of the
+/// live surplus vault's or the buffer's holding that the holding did not authorise is refused,
+/// from impostors at the attacker's, the vault's and the auction's accounts and as a root. A
+/// forged internal `IncreaseBalance` from outside the token program does not decode.
 #[test]
 fn holding_debit_not_from_its_owner_actor() {
     let mut w = surplus_live();
@@ -720,33 +738,34 @@ fn holding_debit_not_from_its_owner_actor() {
     let buffer = w.holding(w.buffer().account_id, sdef);
     let victim = victim_actors(&mut w);
     let before = states(&w, &victim);
-    let actions = [
-        DebitAction::Transfer {
-            to: attacker,
-            amount: 500,
-        },
-        DebitAction::Sweep {
-            to: attacker,
-            at_least: 0,
-        },
-        DebitAction::Burn { amount: 500 },
-    ];
     let senders = [attacker, vault, w.surplus(0).account_id].map(|at| w.impostor_at(at, None));
-    for action in actions {
-        let debit = TokenMsg::Debit {
-            definition: sdef,
-            action,
-        };
-        for target in [holding, buffer] {
-            for from in senders {
-                expect_revert(w.speak(from, target, &debit), "token: NotHoldingOwner");
-            }
-            expect_revert(
-                w.chain.send(target, &[target], &[], &debit),
-                "token: NotHoldingOwner",
-            );
-        }
-    }
+    let targets = [holding, buffer];
+    let transfer = TokenMessage::Transfer {
+        to: attacker,
+        amount: 500,
+    };
+    refuse_from_all(
+        &mut w,
+        (&senders, &targets),
+        &transfer,
+        "sender holding must authorize the transfer",
+    );
+    refuse_from_all(
+        &mut w,
+        (&senders, &targets),
+        &TokenMessage::Burn { amount: 500 },
+        "holding must authorize the burn",
+    );
+    let credit = Internal::IncreaseBalance {
+        definition: sdef,
+        amount: 500,
+    };
+    refuse_from_all(
+        &mut w,
+        (&senders, &targets),
+        &credit,
+        "token message must decode",
+    );
     assert_eq!(states(&w, &victim), before);
     assert_eq!(w.stable_balance(vault), 500);
     invariants::check(&w);

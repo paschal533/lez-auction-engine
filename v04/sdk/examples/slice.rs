@@ -194,13 +194,7 @@ async fn auction(live: &mut Live, s: &Setup, d: &Deployment, slack_ms: u64) -> R
         return Err("no leftover to claim".into());
     }
 
-    let claim = sdk::plan_claim_leftover(
-        d,
-        s.collateral_def,
-        (owner.account, owner.account),
-        position,
-        nonce,
-    )?;
+    let claim = sdk::plan_claim_leftover(d, (owner.account, owner.account), position, nonce)?;
     live.run("engine: ClaimLeftover", &claim).await?;
     let vault = d.vault(position, nonce).account_id;
     let vault = live.balance(d.holding_of(vault, s.collateral_def)).await?;

@@ -13,11 +13,13 @@
 //!    store its config, and an absent surplus/debt auction could not yield the engine's error.
 //! 2. `System` at `Acc` ([`on_system`]), only from `(k, E)` with `receiver ==
 //!    accounting_actor(E, k)` and `ctx.config == k`: writes a [`SystemPending`], sends `ReadState`
-//!    to the buffer's stablecoin holding, `ReadState` to the reference oracle (every op but
-//!    `SettleDebt`, when configured), and `Proceed` to itself.
+//!    to the buffer `(pda(E, BUFFER), T)`, the config's stablecoin holding since `Init`,
+//!    `ReadState` to the reference oracle (every op but `SettleDebt`, when configured), and
+//!    `Proceed` to itself.
 //! 3. [`on_reply`] takes each reading from exactly the actor asked, once; a second reply fails
-//!    `WrongAccount("pending")`. An empty buffer holding (never credited) reads as 0; a reference
-//!    reply that is not an oracle state is `RefReading::Undecodable` (admin price, never a panic).
+//!    `WrongAccount("pending")`. The buffer's reply must be a holding of the config's stablecoin
+//!    (`WrongAccount("buffer")` otherwise; an empty state reads as 0); a reference reply that is
+//!    not an oracle state is `RefReading::Undecodable` (admin price, never a panic).
 //! 4. [`proceed`] needs every reading, clears the scratch and runs the op: `SettleDebt` burns
 //!    `min(amount, buffer, unbacked - debt_on_auction)` from the buffer under its `BUFFER` seed;
 //!    `StartSurplus` (its nonce checked before the reads) starts a surplus auction
@@ -42,7 +44,7 @@ use engine_core::{
 };
 use lee_core::{
     account::{AccountId, Actor},
-    program::{ReceiveInput, Response, StateReply, SyncMessage},
+    program::{ReceiveInput, Response, StateReply},
 };
 use mock_host_core::HostMsg;
 use oracle_core::{OracleMsg, OracleState};
@@ -147,10 +149,9 @@ pub fn end_at_config(input: &ReceiveInput, response: Response, c: &ConfigState) 
     response.send_sync(input.receiver, &EngineMsg::Proceed)
 }
 
-/// The buffer's stablecoin holding of `ctx`'s config, the one actor whose balance counts.
+/// The buffer of `ctx`'s config, its stablecoin holding: the one actor whose balance counts.
 fn buffer_reader(e: AccountId, ctx: &SystemCtx) -> Actor {
-    let buffer = buffer_holding(e, ctx.token, ctx.config);
-    token::holding(ctx.token, buffer.account_id, ctx.stable_def)
+    buffer_holding(e, ctx.token, ctx.config)
 }
 
 /// `System` at the accounting, from exactly its config (`system_sender`): start the Read block.
@@ -210,7 +211,8 @@ pub fn on_reply(input: &ReceiveInput) -> Option<Response> {
         .ref_oracle
         .filter(|_| pending.awaits_reference());
     if from == buffer && pending.buffer.is_none() {
-        pending.buffer = Some(token::balance(input, EngineError::WrongAccount("buffer")));
+        let err = EngineError::WrongAccount("buffer");
+        pending.buffer = Some(token::balance(input, pending.ctx.stable_def, err));
     } else if Some(from) == reference && pending.reference.is_none() {
         pending.reference = Some(reference_reading(input));
     } else if from == buffer || Some(from) == reference {
@@ -303,9 +305,9 @@ fn check_solvency(
     response.send_sync(Actor::new(ctx.config, engine(input)), &EngineMsg::Freeze)
 }
 
-/// Appends the buffer's `Burn` of `burned` at its token actor (`BUFFER` seed, R-8b's token
-/// exception) if anything burns; a `Burn` on an absent holding would write a fresh state the
-/// transaction cannot admit.
+/// Appends the buffer's `Burn` of `burned` (`BUFFER` seed, R-8b's token exception) if anything
+/// burns. The buffer is the engine's own holding, initialised for the config's stablecoin at
+/// `Init`, and `burned` is at most the balance read from it as that definition.
 fn buffer_burn(
     input: &ReceiveInput,
     ctx: &SystemCtx,
@@ -316,6 +318,6 @@ fn buffer_burn(
         return response;
     }
     let holder = buffer_holding(engine(input), ctx.token, ctx.config);
-    let burn = token::burn(holder, ctx.stable_def, burned);
+    let burn = token::burn(holder, burned);
     response.send(burn.with_pda_seeds([buffer_seed(ctx.config)]))
 }

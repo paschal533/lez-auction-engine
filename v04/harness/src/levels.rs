@@ -51,6 +51,7 @@ impl World {
         let defs = [self.collateral_def, self.stable_def, self.protocol_def()];
         let mut holders = self.chain.key_accounts();
         holders.push(buffer);
+        holders.push(self.protocol_sink().account_id);
         for holder in holders {
             actors.extend(defs.iter().map(|def| self.holding(holder, *def)));
         }

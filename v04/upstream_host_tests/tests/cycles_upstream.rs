@@ -41,6 +41,25 @@ fn message(plan: &Plan) -> EngineMsg {
     borsh::from_slice(&plan.message).expect("an engine message")
 }
 
+/// The owner's budget for a whole `Liquidate` on the upstream kind (ADR-092, decision D4, set on
+/// 2026-12-22): the costliest case built measures 2,425,378. A regression gate, not a limit.
+const LIQUIDATE_BUDGET: u64 = 2_600_000;
+/// The owner's budget for a whole `ObserveFeed` on the upstream kind (same decision): the
+/// costliest case built measures 1,409,386.
+const OBSERVE_FEED_BUDGET: u64 = 1_500_000;
+
+/// The budget of the row `name`: the two budgeted instructions by the row's first word, the gas
+/// cap for every other row.
+fn budget_of(name: &str) -> u64 {
+    if name.starts_with("Liquidate") {
+        LIQUIDATE_BUDGET
+    } else if name.starts_with("ObserveFeed") {
+        OBSERVE_FEED_BUDGET
+    } else {
+        MAX_GAS_EXEC
+    }
+}
+
 /// Prints the cycles of `plan` simulated on the world's chain, signed by `keys`; it must
 /// succeed and fit the gas cap.
 fn row(w: &UpstreamWorld, name: &str, plan: &Plan, keys: &[&Key]) {
@@ -48,9 +67,10 @@ fn row(w: &UpstreamWorld, name: &str, plan: &Plan, keys: &[&Key]) {
         .chain
         .cycles(plan.root, &plan.actors, keys, &message(plan));
     outcome.unwrap_or_else(|err| panic!("{name} does not simulate: {err:?}"));
+    let budget = budget_of(name);
     assert!(
-        cycles > 0 && cycles < MAX_GAS_EXEC,
-        "{name}: {cycles} cycles against a cap of {MAX_GAS_EXEC}"
+        cycles > 0 && cycles < budget,
+        "{name}: {cycles} cycles against a budget of {budget}"
     );
     println!("CYCLES | {name} | {cycles} |");
 }
@@ -192,6 +212,120 @@ fn a_liquidation_after_a_day_of_fees_then_bids_and_the_claim() {
     let claim = plan_claim_leftover(&d, (owner.account, owner.collateral), owner.account, 0)
         .expect("claim plan");
     row(&w, "ClaimLeftover", &claim, &[&owner.key]);
+}
+
+/// Decision D4 as ruled (measure before a budget is set): `ObserveFeed` and `Liquidate` after
+/// longer gaps since the stablecoin's last accrual, each in a fresh world with the stability fee
+/// at the top of upstream's band. The engine and the stablecoin both compound by repeated
+/// squaring over the elapsed milliseconds, clamped to a seven-day window, so the cost follows
+/// the bits of the elapsed time and stands still past the window. The gap here is the time the
+/// world's clock moves; the elapsed times compounded differ from it by the setup's milliseconds
+/// and the clock slack, so the second gap (`2^29 - 1` ms, all one-bits) is not the costliest
+/// row here. The redemption rate is one in every row, which skips that compounding. The test
+/// after this one builds the costliest elapsed times exactly, with the rate moving.
+#[test]
+fn observe_and_liquidate_after_longer_gaps_without_an_accrual() {
+    const WORST_BITS_MS: u64 = (1 << 29) - 1;
+    for (gap, gap_ms) in [
+        ("3 days", 3 * DAY_MS),
+        ("2^29 - 1 ms, 6.2 days", WORST_BITS_MS),
+        ("7 days", 7 * DAY_MS),
+        ("30 days", 30 * DAY_MS),
+    ] {
+        let mut w = UpstreamWorld::new_with(Setup {
+            fee_per_ms: FEE_PER_MS,
+            ..Setup::default()
+        });
+        let d = deployment(&w);
+        let owner = w.open_position("owner", COLLATERAL, DEBT);
+        w.raise_ratio();
+        w.set_now_ms(T0 + gap_ms);
+        w.publish_ray(RAY);
+        let keeper_key = w.keeper_key.clone();
+        let observe = plan_observe_feed(&d, w.collateral_def, w.now_ms).expect("observe plan");
+        row(
+            &w,
+            &format!("ObserveFeed ({gap} after the stablecoin's last accrual)"),
+            &observe,
+            &[],
+        );
+        let liquidate = liquidation(&w, &d, owner.account);
+        row_then_apply(
+            &mut w,
+            &format!("Liquidate ({gap} of fees accrued and minted)"),
+            &liquidate,
+            &[&keeper_key],
+        );
+        assert!(
+            w.auction_state(owner.account, 0).is_some(),
+            "{gap}: the liquidation opened an auction"
+        );
+    }
+}
+
+/// The costliest gaps by the rule above, built on purpose. Each compounding is a run of
+/// multiply-and-divide steps: one per bit of the elapsed time after the first, and one more per
+/// one-bit. Under the seven-day window the most is 57 steps, at `2^29 - 1` ms. A transaction
+/// compounds twice on each side when the redemption rate is not one: the fee accumulator from
+/// the stablecoin's last accrual and the redemption price from its last rate update. Here the
+/// rate update is `2^29 - 1` ms old (57 steps for the engine and for the stablecoin) and the
+/// last accrual 8,192 ms younger, which makes the stablecoin's accrual 56 steps and the
+/// engine's, one clock slack later, 54: the most the two can have together. The test checks
+/// those elapsed times against the stablecoin's state before it measures.
+#[test]
+fn observe_and_liquidate_at_the_costliest_gaps_with_a_moving_redemption_rate() {
+    const WORST_BITS_MS: u64 = (1 << 29) - 1;
+    const ACCRUAL_AFTER_UPDATE_MS: u64 = 8_192;
+    let gain = i128::try_from(RAY).expect("fits");
+    let mut w = UpstreamWorld::new_with(Setup {
+        fee_per_ms: FEE_PER_MS,
+        proportional_gain: gain,
+        ..Setup::default()
+    });
+    let d = deployment(&w);
+    // The controller drives the rate to its clamp above one: the market at half the redemption
+    // price.
+    let updated_at = T0 + 1_000;
+    w.set_now_ms(updated_at);
+    w.publish_ray(RAY / 2);
+    w.update_redemption_rate()
+        .expect("the redemption rate is updated");
+    w.set_now_ms(updated_at + ACCRUAL_AFTER_UPDATE_MS);
+    w.publish_ray(RAY);
+    let owner = w.open_position("owner", COLLATERAL, DEBT);
+    w.raise_ratio();
+    w.set_now_ms(updated_at + WORST_BITS_MS);
+    w.publish_ray(RAY);
+
+    let stable = w.stable_engine();
+    assert_ne!(stable.redemption.redemption_rate_per_millisecond, RAY);
+    assert_eq!(
+        w.now_ms - stable.redemption.last_updated_at,
+        WORST_BITS_MS,
+        "the rate update is 2^29 - 1 ms old"
+    );
+    assert_eq!(
+        w.now_ms - stable.fee.last_accrued_at,
+        WORST_BITS_MS - ACCRUAL_AFTER_UPDATE_MS,
+        "the last accrual is 8,192 ms younger"
+    );
+
+    let keeper_key = w.keeper_key.clone();
+    let observe = plan_observe_feed(&d, w.collateral_def, w.now_ms).expect("observe plan");
+    row(
+        &w,
+        "ObserveFeed (costliest gaps, redemption rate above one)",
+        &observe,
+        &[],
+    );
+    let liquidate = liquidation(&w, &d, owner.account);
+    row_then_apply(
+        &mut w,
+        "Liquidate (costliest gaps, redemption rate above one)",
+        &liquidate,
+        &[&keeper_key],
+    );
+    assert!(w.auction_state(owner.account, 0).is_some());
 }
 
 /// `CheckSolvency` that freezes new debt at the stablecoin (the scenario of

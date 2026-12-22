@@ -1190,6 +1190,89 @@ What the rows show:
 
 - Anything on a sequencer, and any real proof.
 - Upstream's TWAP oracle as the price source; chunked liquidation, the grace period and the health cap on this
-  kind; more than a day between accruals; a `Liquidate` with a queued parameter change on this kind.
+  kind; more than a day between accruals (measured on 2026-12-22, see the next section); a `Liquidate` with a queued parameter change on this kind.
 - The stablecoin's own share of a row: the simulator reports one figure per transaction.
 - The image ids of this build are in the step's notes (`.superpowers/plans/2026-12-21-t5-step5-notes.md`).
+
+## The upstream kind over longer gaps, and its budget (ADR-092 decision D4, 2026-12-22)
+
+The owner ruled on D4 on 2026-12-22: measure gaps of 3, 7 and 30 days first, then set a budget. This section is the
+measurement and the budget that followed. **The owner picked the proposed numbers the same day: 2,600,000 for
+`Liquidate` and 1,500,000 for `ObserveFeed`**, asserted on every row of those two instructions in
+`cycles_upstream.rs` (`LIQUIDATE_BUDGET`, `OBSERVE_FEED_BUDGET`). The mock kind's budgets are unchanged. Every figure is a whole transaction against the real patched stablecoin, dev mode, in-process,
+built by the SDK's plan and simulated on the chain (`v04/upstream_host_tests/tests/cycles_upstream.rs`, run on
+2026-12-22 on the tree that adds `AcceptHostOracle`). CI did not run it. The price source is the probe guest, not
+upstream's TWAP oracle.
+
+### What was measured
+
+| Gap since the stablecoin's last accrual | Redemption rate | ObserveFeed | Liquidate | Liquidate, share of the gas cap |
+|---|---|---|---|---|
+| none | one | 260,393 | 1,040,773 | 10.4 % |
+| 1 day | one | 665,242 | 1,531,188 | 15.3 % |
+| 3 days | one | 706,565 | 1,576,800 | 15.8 % |
+| `2^29 - 1` ms (6.2 days) | one | 675,584 | 1,573,166 | 15.7 % |
+| 7 days | one | 623,964 | 1,489,975 | 14.9 % |
+| 30 days | one | 623,964 | 1,489,975 | 14.9 % |
+| **costliest gaps, built on purpose** | **above one** | **1,409,386** | **2,425,378** | **24.3 %** |
+
+The first two rows are the rows of 2026-12-21 measured again on this tree: `Liquidate` moved by +1,121 cycles and
+`ObserveFeed` by -3. The fee in every row with a gap is about 100 % a year, the top of upstream's band.
+
+### What the rows show
+
+- **The cost does not keep climbing with the gap.** Seven days and thirty days cost exactly the same. The engine and
+  the stablecoin both stop compounding at a seven-day window (`MAX_COMPOUNDING_WINDOW_MS`, upstream's
+  `MAXIMUM_COMPOUNDING_WINDOW_MILLISECONDS`). The section of 2026-12-21 said the cost should grow with the logarithm
+  of the elapsed time and that longer gaps were not measured; the first half of that is not the whole rule.
+- **The cost follows the bits of the elapsed time, not its length.** A compounding is `rate^elapsed` by squaring:
+  one multiply-and-divide per bit of the elapsed milliseconds after the first, and one more per one-bit. In the
+  engine a step costs about 10,380 cycles: the four `ObserveFeed` rows with a rate of one are 260,393 plus 10,376 to
+  10,388 per step (39, 43, 40 and 35 steps; the engine compounds to the claim plus the clock slack). That is why 3
+  days costs more than 7: the window, 604,800,000 ms, has six one-bits and is the cheapest long gap there is.
+- **A moving redemption rate adds a second compounding, which no row before today contained.** While the
+  stablecoin's redemption rate is exactly one, the engine and the stablecoin both skip that compounding. Every test
+  world before today had a rate of one. With the controller's gain on, the rate moves and each side compounds twice:
+  the fee accumulator from the last accrual and the redemption price from the last rate update.
+- **The last row is the most this rule allows, built on purpose**
+  (`observe_and_liquidate_at_the_costliest_gaps_with_a_moving_redemption_rate`). Under the window the most steps one
+  compounding can take is 57, at `2^29 - 1` ms. The rate update is that old, and the last accrual is 8,192 ms
+  younger: 57 and 56 steps on the stablecoin's side, 57 and 54 on the engine's (it adds the clock slack of 6,000 ms
+  to the accumulator's elapsed time, and no gap gives both sides more). The test checks those two elapsed times
+  against the stablecoin's state before it measures. `ObserveFeed` is 1,409,386, which the per-step figure predicts
+  to within 0.3 % (260,393 + 111 steps). `Liquidate` is 2,425,378.
+- **So one day was not the expensive case.** The 1.53 million of 2026-12-21 is 63 % of the worst case. A liquidation
+  that is overdue is not the costly one either; the costly one is a liquidation at an unlucky millisecond while the
+  redemption rate is moving.
+
+### The budget (proposed here, set by the owner on 2026-12-22)
+
+| Row on the upstream kind | Worst measured | Budget | Headroom | Share of the gas cap |
+|---|---|---|---|---|
+| `Liquidate` | 2,425,378 | 2,600,000 | 174,622 (7.2 %) | 26 % |
+| `ObserveFeed` | 1,409,386 | 1,500,000 | 90,614 (6.4 %) | 15 % |
+
+- The headroom is for what the rows do not contain: a real oracle's guest in place of the probe, a queued parameter
+  change, chunked liquidation, the grace period and the health cap (see "Not measured"). On the mock kind the same
+  extras moved `Liquidate` by at most 4.3 % (1,005,517 to 1,048,426).
+- 1,600,000, the figure discussed before this measurement, would fail at the worst case by 825,378.
+- At base fee 8 the worst `Liquidate` is 19,403,024 and the budget 20,800,000. No fee on this kind has been
+  checked on a sequencer.
+- The other course is to make it cheaper first. 1,152,180 of the worst `ObserveFeed` is the engine's two
+  compoundings, and the engine repeats work the stablecoin does again inside the seizure. That is a design change
+  and was not attempted.
+
+### Not measured
+
+- **Bids have no budget on this kind.** Only `Liquidate` and `ObserveFeed` were set.
+- **A `Bid` at the costliest gaps.** Every bid contains the observation. The measured bids (719,866 partial, 851,467
+  final) came straight after a liquidation, when the stablecoin had just accrued and the rate was one: 19 steps. By
+  the per-step figure a bid at the costliest gaps would be about 1.67 million (partial) and 1.81 million (final).
+  Those two are estimates, not measurements.
+- Whether 57 steps is the most the stablecoin's own guest can be made to spend. The rule above is the engine's and
+  the arithmetic upstream uses for the accumulator and the redemption price; the stablecoin's health check uses a
+  wider compounding (`compound_rate_wide`) whose cost per step was not separated. The simulator reports one figure
+  per transaction.
+- A redemption rate below one (the engine then projects the redemption price to the claim plus the slack, a
+  different bit pattern); rates other than the clamp and the top of the fee band.
+- Anything on a sequencer, any real proof, upstream's TWAP oracle as the price source.

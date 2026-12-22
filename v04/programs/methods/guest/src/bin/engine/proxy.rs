@@ -58,7 +58,8 @@ pub fn root(input: &ReceiveInput, message: &EngineMsg) -> Option<Response> {
         | EngineMsg::SetEngineParams { salt, .. }
         | EngineMsg::SetSlack { salt, .. }
         | EngineMsg::SetPauseLevel { salt, .. }
-        | EngineMsg::CancelPending { salt, .. } => Some(forward_admin(input, message, *salt)),
+        | EngineMsg::CancelPending { salt, .. }
+        | EngineMsg::AcceptHostOracle { salt, .. } => Some(forward_admin(input, message, *salt)),
         EngineMsg::Liquidate {
             config,
             collateral_def,
@@ -82,7 +83,7 @@ pub fn root(input: &ReceiveInput, message: &EngineMsg) -> Option<Response> {
 }
 
 /// Forwards a root `Init` / `SetCollateral` / `SetEngineParams` / `SetSlack` / `SetPauseLevel` /
-/// `CancelPending` to the signer's config.
+/// `CancelPending` / `AcceptHostOracle` to the signer's config.
 ///
 /// `Init`: the seeded `Init` creates the config (and sends nothing), then the unseeded `InitReads`
 /// runs its reads and creates the accounting, the protocol definition, the buffer and the

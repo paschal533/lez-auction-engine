@@ -37,8 +37,8 @@ pub use risk_core::args::RiskArgs;
 pub use risk_core::presets::{stairstep, stairstep_private};
 pub use simulate::{MAX_GAS_EXEC, StateSource, fit_gas, simulate_with};
 pub use system::{
-    SetEngineParamsArgs, TakeArgs, buffer_evidence, plan_check_solvency, plan_close_debt,
-    plan_close_surplus, plan_observe_feed, plan_set_engine_params, plan_set_slack,
+    SetEngineParamsArgs, TakeArgs, buffer_evidence, plan_accept_host_oracle, plan_check_solvency,
+    plan_close_debt, plan_close_surplus, plan_observe_feed, plan_set_engine_params, plan_set_slack,
     plan_settle_debt, plan_start_debt, plan_start_surplus, plan_take_debt, plan_take_surplus,
 };
 

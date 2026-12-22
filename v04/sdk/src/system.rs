@@ -174,6 +174,36 @@ pub fn plan_set_slack(
     Plan::new(proxy, actors, Marks::Proxy(proxy), Vec::new(), &msg)
 }
 
+/// `AcceptHostOracle` at the admin's proxy, signed by the admin (ADR-092; upstream's host kind
+/// only): the proxy, the config, the oracle to accept, the host, and the config's recorded
+/// collateral actor (`OracleUpdate`) if it has one, as read from `source`. The engine accepts
+/// only the oracle the host's state names and that answers the price read. Once it has
+/// applied, `d.oracle` is out of date: build later plans from a [`Deployment`] that names
+/// `oracle`.
+///
+/// # Errors
+/// [`SdkError::MissingState`] if the config is absent or does not decode; [`SdkError::Encode`].
+pub fn plan_accept_host_oracle(
+    source: &impl StateSource,
+    d: &Deployment,
+    admin: AccountId,
+    oracle: Actor,
+) -> Result<Plan, SdkError> {
+    let proxy = Actor::new(admin, d.engine);
+    let state = config_state(source, d.config)?;
+    let mut actors = vec![proxy, d.config, oracle, d.host];
+    actors.extend(
+        state
+            .collateral_def
+            .map(|def| collateral_actor(d.engine, d.config.account_id, def)),
+    );
+    let msg = EngineMsg::AcceptHostOracle {
+        salt: d.salt,
+        oracle,
+    };
+    Plan::new(proxy, actors, Marks::Proxy(proxy), Vec::new(), &msg)
+}
+
 /// `ObserveFeed` at the collateral actor, permissionless: collateral actor, host params, oracle,
 /// clock.
 ///

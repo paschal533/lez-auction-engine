@@ -62,6 +62,21 @@ impl HostKind {
             Self::UpstreamStablecoin => Err(EngineError::WrongAccount("clock")),
         }
     }
+
+    /// Whether a config of this kind may take a new price oracle from its host
+    /// (`AcceptHostOracle`, ADR-092). Upstream's stablecoin lets its admin name another oracle
+    /// (`SetMarketPriceOracle`), and a collateral type on that kind keeps no price history
+    /// ([`HostKind::check_collateral`]), so the engine's admin can follow it. On the mock kind
+    /// the oracle named at `Init` stays: the ring and the breaker hold prices of that oracle.
+    ///
+    /// # Errors
+    /// [`EngineError::InvalidConfig`] on the mock kind.
+    pub const fn check_oracle_change(self) -> Result<(), EngineError> {
+        match self {
+            Self::Mock => Err(EngineError::InvalidConfig),
+            Self::UpstreamStablecoin => Ok(()),
+        }
+    }
 }
 
 /// What an observation keeps of the host's reply, beside the redemption price and the minimum
@@ -227,6 +242,17 @@ mod tests {
             assert_eq!(HostKind::Mock.check_clock(clock), Ok(()));
         }
         assert_eq!(HostKind::Mock.check_clock(chain), Ok(()));
+    }
+
+    /// An oracle change is the stablecoin's own (`SetMarketPriceOracle`); the mock kind keeps
+    /// the oracle named at `Init`, with the ring and the breaker that were built on it.
+    #[test]
+    fn only_the_upstream_kind_accepts_a_new_oracle() {
+        assert_eq!(HostKind::UpstreamStablecoin.check_oracle_change(), Ok(()));
+        assert_eq!(
+            HostKind::Mock.check_oracle_change(),
+            Err(EngineError::InvalidConfig)
+        );
     }
 
     #[test]

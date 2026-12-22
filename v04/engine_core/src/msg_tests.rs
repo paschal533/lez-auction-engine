@@ -785,3 +785,33 @@ fn configure_carries_now_and_delay_last() {
     assert!(bytes.ends_with(&tail));
     assert_eq!(EngineMsg::try_from_slice(&bytes).expect("decodes"), msg);
 }
+
+/// `AcceptHostOracle` (ADR-092, decision D2 as ruled) is appended after `CollateralPending`:
+/// variant 52, the salt and then the oracle's two ids.
+#[test]
+fn accept_host_oracle_round_trips_at_index_52() {
+    let msg = EngineMsg::AcceptHostOracle {
+        salt: 7,
+        oracle: Actor::new(id(3), id(4)),
+    };
+    let bytes = borsh::to_vec(&msg).expect("encodes");
+    let mut expected = vec![52, 7, 0, 0, 0, 0, 0, 0, 0];
+    expected.extend_from_slice(&[3; 32]);
+    expected.extend_from_slice(&[4; 32]);
+    assert_eq!(bytes, expected);
+    assert_eq!(EngineMsg::try_from_slice(&bytes).expect("decodes"), msg);
+}
+
+/// `OracleUpdate` is appended after `AcceptHostOracle`: variant 53, the oracle's two ids.
+#[test]
+fn oracle_update_round_trips_at_index_53() {
+    let msg = EngineMsg::OracleUpdate {
+        oracle: Actor::new(id(3), id(4)),
+    };
+    let bytes = borsh::to_vec(&msg).expect("encodes");
+    let mut expected = vec![53];
+    expected.extend_from_slice(&[3; 32]);
+    expected.extend_from_slice(&[4; 32]);
+    assert_eq!(bytes, expected);
+    assert_eq!(EngineMsg::try_from_slice(&bytes).expect("decodes"), msg);
+}

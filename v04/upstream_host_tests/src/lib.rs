@@ -325,6 +325,16 @@ impl UpstreamWorld {
         source
     }
 
+    /// A second price source on `label`'s account, of the same program, that answers nothing.
+    pub fn silent_source(&mut self, label: &str) -> Actor {
+        let (key, account) = self.signer(label);
+        let source = Actor::new(account, self.oracle.program_account_id);
+        self.chain
+            .send(source, &[source], &[&key], &RawBytes(&[PROBE_SILENT]))
+            .expect("the silent price source stores its state");
+        source
+    }
+
     /// The price source answers nothing.
     pub fn silence(&mut self) {
         self.store_at_oracle(&[PROBE_SILENT]);

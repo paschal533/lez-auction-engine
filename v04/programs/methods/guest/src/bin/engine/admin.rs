@@ -14,6 +14,9 @@
 //! - `SetSlack` at `K` writes a bounded `slack_ms` and `clock_granularity_ms` (ruling R13-2),
 //!   then relays them to its recorded collateral actor as `SlackUpdate`, which accepts it only
 //!   from its config (ADR-064).
+//! - `AcceptHostOracle` at `K` (upstream's kind only, ADR-092) writes the oracle the host now
+//!   names, reads the oracle and the host as `Init` does, and relays it to its recorded
+//!   collateral actor as `OracleUpdate`, which accepts it only from its config.
 //! - Either one that loosens anything (spec §3.8) is not written but queued in `K`'s pending
 //!   slot (`pending`), which `ApplyPending` later writes with the same follow-ups. A loosening
 //!   `SetCollateral` likewise waits in the collateral actor's own slot (`Configure`).
@@ -45,7 +48,7 @@ use lee_core::{
 };
 use risk_core::{EngineExtArgs, RiskArgs};
 
-use crate::pending;
+use crate::{host, pending};
 
 /// The engine program `E`: the receiver's program.
 pub fn engine(input: &ReceiveInput) -> AccountId {
@@ -293,6 +296,50 @@ pub fn on_slack_update(input: &ReceiveInput, slack_ms: u64, clock_granularity_ms
             clock_granularity_ms,
             ..coll.ctx
         },
+        ..coll
+    };
+    Response::set_state(next.encode())
+}
+
+/// `AcceptHostOracle` at the config, forwarded by the admin's proxy (ADR-092, decision D2 as
+/// ruled): admin, then the host kind must take an oracle change (`InvalidConfig` on the mock
+/// kind). Writes `oracle` as the config's price oracle with both of `Init`'s reads pending and
+/// sends them: the oracle must answer with a price, and the host's state must name exactly this
+/// oracle, the config's stablecoin and its token (`read::on_config_reply`). The recorded
+/// collateral actor, if any, gets `OracleUpdate`; `Proceed` refuses a read that never
+/// completed. The engine therefore never follows the host by itself, and the admin can only
+/// accept the oracle the host already names. It applies at once: there is no looser oracle to
+/// choose, and a delay would only prolong the halt it ends.
+pub fn on_accept_host_oracle(input: &ReceiveInput, salt: u64, oracle: Actor) -> Response {
+    let config = admin_config(input, salt);
+    config
+        .host_kind
+        .check_oracle_change()
+        .unwrap_or_else(|err| fail(err));
+    nonzero_actor(oracle);
+    let (kind, host, recorded) = (config.host_kind, config.host, config.collateral_def);
+    let next = ConfigState {
+        oracle,
+        pending_read: Some(oracle),
+        pending_host_read: true,
+        ..config
+    };
+    let response = Response::set_state(next.encode())
+        .send(host::read_price(kind, oracle))
+        .send(host::read_state(kind, host));
+    let relayed = match recorded {
+        Some(def) => to_collateral(input, response, def, &EngineMsg::OracleUpdate { oracle }),
+        None => response,
+    };
+    relayed.send_sync(input.receiver, &EngineMsg::Proceed)
+}
+
+/// `OracleUpdate` at a collateral actor, from exactly its config: writes `ctx.oracle`, sends
+/// nothing.
+pub fn on_oracle_update(input: &ReceiveInput, oracle: Actor) -> Response {
+    let coll = assertions::oracle_update(input).unwrap_or_else(|err| fail(err));
+    let next = CollateralState {
+        ctx: ObserveCtx { oracle, ..coll.ctx },
         ..coll
     };
     Response::set_state(next.encode())

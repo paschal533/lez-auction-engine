@@ -164,6 +164,8 @@ position, and each new field is the last of its struct (`v04/engine_core/src/sta
 | `ApplyPending { config, target, now_ms }` (49, new) | — | root at the config `K`, permissionless and unsigned; `target: PendingTarget::{Config = 0, Collateral = 1}` names the slot; refuses `ChangeNotDue` / `NoPendingChange` |
 | `CancelPending { salt, target }` (50, new) | — | root at the admin's proxy; empties the named slot; refuses `NoPendingChange` when it is empty |
 | `CollateralPending { op }` (51, new) | `op: CollateralPendingOp::{Apply { now_ms, global_cap } = 0, Cancel = 1}` | config to its collateral actor, accepted only from that config: the collateral slot lives at the collateral actor, and re-validation there needs the config's `global_cap`, so `K` relays |
+| `AcceptHostOracle { salt, oracle }` (52, new, ADR-092) | — | root at the admin's proxy, upstream host kind only (`InvalidConfig` on the mock kind): the config takes `oracle` as its price oracle once the oracle answers a price and the stablecoin's state names it; applies at once |
+| `OracleUpdate { oracle }` (53, new, ADR-092) | — | config to its collateral actor, accepted only from that config: writes `ctx.oracle` |
 
 The copy of the collateral state that rides in `LiqCtx`/`Open` and the auction's quote scratch drops the
 ring (`CollateralState::for_quote`). Plan 12 uses indices 49 (`ApplyPending`), 50 (`CancelPending`) and 51 (`CollateralPending`); every Plan 12 field is appended last in its struct. The pure Tier 2 logic is in

@@ -532,6 +532,20 @@ impl World {
             actors.extend(self.claim_actors(*position, *nonce, *to));
             return actors;
         }
+        if let EngineMsg::AcceptHostOracle { salt, oracle } = msg {
+            // The oracle it names and the host (both read as at `Init`), and the config's
+            // recorded collateral type (`OracleUpdate`), read from its state.
+            let config = config_actor(self.engine, proxy, *salt);
+            let mut actors = vec![at, config, *oracle, self.params];
+            let recorded = self
+                .chain
+                .raw_state(config)
+                .and_then(|bytes| ConfigState::decode(&bytes))
+                .and_then(|state| state.collateral_def);
+            actors
+                .extend(recorded.map(|def| collateral_actor(self.engine, config.account_id, def)));
+            return actors;
+        }
         if let Some(actors) = self.pending_proxy_actors(proxy, msg) {
             return actors;
         }

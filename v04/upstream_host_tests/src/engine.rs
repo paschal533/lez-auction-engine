@@ -128,6 +128,36 @@ impl UpstreamWorld {
         self.chain.send(root, &actors, &[&key], &msg)
     }
 
+    /// `AcceptHostOracle` for salt [`SALT`] naming `oracle`.
+    #[must_use]
+    pub fn accept_host_oracle_msg(oracle: Actor) -> EngineMsg {
+        EngineMsg::AcceptHostOracle { salt: SALT, oracle }
+    }
+
+    /// What an `AcceptHostOracle` naming `oracle` reaches past the admin's proxy: the config,
+    /// that oracle, the stablecoin and, once a collateral type is recorded, its actor.
+    #[must_use]
+    pub fn accept_host_oracle_actors(&self, oracle: Actor) -> Vec<Actor> {
+        let mut actors = vec![
+            self.admin_proxy(),
+            self.config,
+            oracle,
+            self.stable.engine(),
+        ];
+        let recorded = self.config_state().and_then(|c| c.collateral_def);
+        actors.extend(recorded.map(|_| self.collateral));
+        actors
+    }
+
+    /// The admin's `AcceptHostOracle` naming `oracle`. The world keeps its own price actor; a
+    /// test that goes on observing sets `self.oracle` itself.
+    pub fn accept_host_oracle(&mut self, oracle: Actor) -> Sent {
+        let (root, actors) = (self.admin_proxy(), self.accept_host_oracle_actors(oracle));
+        let key = self.admin_key.clone();
+        let msg = Self::accept_host_oracle_msg(oracle);
+        self.chain.send(root, &actors, &[&key], &msg)
+    }
+
     /// The permissionless `ObserveFeed` at the collateral actor, claiming the world's time.
     pub fn observe_feed(&mut self) -> Sent {
         let msg = EngineMsg::ObserveFeed {

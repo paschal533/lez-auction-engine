@@ -3,7 +3,7 @@
 //! caller-supplied account list.
 //!
 //! - `proxy`: root `Init` / `SetEngineParams` / `SetSlack` / `SetCollateral` / `SetPauseLevel` /
-//!   `CancelPending` / `Liquidate` / `ClaimLeftover` / `SettleEmpty` at the signer's own engine
+//!   `CancelPending` / `AcceptHostOracle` / `Liquidate` / `ClaimLeftover` / `SettleEmpty` at the signer's own engine
 //!   actor `(signer, E)`, forwarded only if the signer signed (Proxy block).
 //! - `admin`: the config, accounting and collateral handlers of `SetEngineParams` / `SetSlack` /
 //!   `SetCollateral` (with `AssertCapAtMost` and `AssertSystemIdle`), each accepting only the
@@ -330,6 +330,10 @@ fn handle_message(input: &ReceiveInput) -> Response {
             slack_ms,
             clock_granularity_ms,
         } => admin::on_slack_update(input, slack_ms, clock_granularity_ms),
+        EngineMsg::AcceptHostOracle { salt, oracle } => {
+            admin::on_accept_host_oracle(input, salt, oracle)
+        }
+        EngineMsg::OracleUpdate { oracle } => admin::on_oracle_update(input, oracle),
         EngineMsg::SetPauseLevel { .. } => pause::on_set_pause_level(input, &message),
         EngineMsg::PauseLevelUpdate { level } => pause::on_pause_level_update(input, level),
         EngineMsg::ObserveFeed {

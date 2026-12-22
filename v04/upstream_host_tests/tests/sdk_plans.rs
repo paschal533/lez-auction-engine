@@ -14,9 +14,9 @@ use harness::{Chain, Key};
 use lee::{AccountId, Actor};
 use risk_core::{EngineExtArgs, RiskArgs};
 use sdk::{
-    BidArgs, Deployment, InitArgs, LiquidateArgs, Plan, StateSource, fit_gas, plan_bid,
-    plan_check_solvency, plan_claim_leftover, plan_init, plan_liquidate, plan_observe_feed,
-    plan_set_collateral, simulate_with,
+    BidArgs, Deployment, InitArgs, LiquidateArgs, Plan, StateSource, fit_gas,
+    plan_accept_host_oracle, plan_bid, plan_check_solvency, plan_claim_leftover, plan_init,
+    plan_liquidate, plan_observe_feed, plan_set_collateral, simulate_with,
     upstream::{
         position_vault, stablecoin_definition, stablecoin_engine, surplus_holding,
         upstream_host_actors,
@@ -297,4 +297,34 @@ fn the_sdk_s_check_solvency_freezes_the_real_stablecoin() {
         w.stable_engine().parameters.is_frozen,
         "the freeze reached the stablecoin"
     );
+}
+
+/// `AcceptHostOracle` built by the SDK: after the stablecoin's admin names another oracle the
+/// plan simulates, applies and declares all it changes; a deployment loaded afterwards names the
+/// new oracle and its `ObserveFeed` plan applies.
+#[test]
+fn the_sdk_s_acceptance_plan_follows_the_real_stablecoin_s_new_oracle() {
+    let mut w = UpstreamWorld::new();
+    let d = deployment(&w);
+    let quote = w.quote(upstream_host_tests::Q64);
+    let other = w.second_source("oracle-2", quote);
+    let stable = w.stable.clone();
+    let message = stablecoin_core::Message::SetMarketPriceOracle {
+        oracle_account_id: other.account_id,
+        oracle_program_id: other.program_account_id,
+    };
+    w.stable_admin(&stable, &message)
+        .expect("the stablecoin's admin changes the oracle");
+
+    let admin_key = w.admin_key.clone();
+    let accept = plan_accept_host_oracle(&InProcess(&w.chain), &d, w.admin, other)
+        .expect("accept-host-oracle plan");
+    assert_eq!(accept.signers, vec![w.admin]);
+    run(&mut w, "AcceptHostOracle", &accept, &[&admin_key]);
+
+    let after = deployment(&w);
+    assert_eq!(after.oracle, other);
+    let observe = plan_observe_feed(&after, w.collateral_def, w.now_ms).expect("observe plan");
+    // A valid observation writes nothing new, so it is sent and not checked for changes.
+    send(&mut w, &observe, &[]).expect("ObserveFeed at the accepted oracle");
 }

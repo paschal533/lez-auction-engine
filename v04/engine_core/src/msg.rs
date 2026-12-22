@@ -484,6 +484,21 @@ pub enum EngineMsg {
     ///     `global_cap`) or empties its slot (`NoPendingChange` when empty). Sends nothing; an
     ///     apply is followed by the config's `Observe { now_ms }`, which checks the claim.
     CollateralPending { op: CollateralPendingOp },
+    /// 52. Root at the admin's proxy (ADR-092, decision D2 as ruled): a seeded
+    ///     `Probe { Config }`, then this message unseeded to the config, which checks the admin
+    ///     and that its host kind takes an oracle change (`InvalidConfig` on the mock kind),
+    ///     writes `oracle` as its price oracle with both reads pending, and reads the oracle
+    ///     and the host once each, as `Init` does: the oracle must answer with a price and the
+    ///     host's state must name exactly `oracle` (`OracleMismatch`), its stablecoin and its
+    ///     token (`HostMismatch`). Its recorded collateral actor, if any, gets an
+    ///     [`EngineMsg::OracleUpdate`]; `Proceed` ends it. Until the admin sends this the config
+    ///     keeps the oracle it has, whatever the host names. Applies at once, with no delay: the
+    ///     only oracle it can write is the one the host already judges health by.
+    AcceptHostOracle { salt: u64, oracle: Actor },
+    /// 53. Config to its recorded collateral actor, behind a seeded `Probe { Collateral }`, from
+    ///     `AcceptHostOracle`: the collateral actor accepts it only from its own config, writes
+    ///     `ctx.oracle` and sends nothing. Not sent while the config has no collateral type.
+    OracleUpdate { oracle: Actor },
 }
 
 /// The protocol token's genesis at `Init`: `supply` credited to `to`'s holding.

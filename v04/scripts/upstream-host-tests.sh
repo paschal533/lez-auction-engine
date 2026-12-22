@@ -46,7 +46,8 @@ tmp="$(mktemp -d)"
 trap 'rm -rf "$tmp"' EXIT
 ident=(-c user.email=check@local -c user.name=check -c commit.gpgsign=false)
 git init -q "$tmp"
-git -C "$tmp" fetch -q --no-tags "$clone" HEAD
+# `--update-shallow`: the clone CI makes holds the pin alone (fetch-patched-stablecoin.sh).
+git -C "$tmp" fetch -q --no-tags --update-shallow "$clone" HEAD
 git -C "$tmp" checkout -q --detach "$commit" 2>/dev/null \
   || { echo "upstream-host-tests: the HEAD of $clone does not contain the pin ${commit:0:12}" >&2; exit 1; }
 shopt -s nullglob

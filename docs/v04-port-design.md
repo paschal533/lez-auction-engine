@@ -16,7 +16,7 @@ Scope: how each engine instruction becomes an actor conversation, where each pie
 authorization and the RFP invariants survive, and what to build first. Out of scope: the private path
 (the private bid was built later, in Plan 14: ADR-086, ADR-087), the Basecamp app, and the FFI ABI (ADR-055 survives; only `lez_core` moves).
 
-Blocked upstream (research §1, §3-§5):
+Blocked upstream when this note was written (research §1, §3-§5; the status table in §8 has the current state):
 
 | Item | State on 2026-10-31 | Blocks |
 |---|---|---|
@@ -512,11 +512,11 @@ moves to transaction-status polling (ADR-053 already polls `txStatus` through `l
 | 8 | Measure cycles and gas per instruction; new CYCLES.md baseline (ADR-048) | 2-3 d | done: `v04/CYCLES.md`, slice rows re-measured after ADR-062 and system rows (Plan 5, Task 11; Plan 6, Task 8) |
 | 9 | SDK: tx builder, decoders, PDA math, simulate-then-send with fitted `gas_limit`, scanner, confirmation | 1.5-2 wk | partial: plans, decoders, simulate-then-send, block-level confirmation (Plan 5, Tasks 12-13); system plans with may-touch actors and buffer evidence (Plan 6, Task 8, ruling R-8b); the scanner (`sdk::scan`, ADR-066: cursor, reorg handling and `BlockSource` for `SequencerClient`) is done and checked in the e2e (Plan 7, Tasks 4-5), except the CLI that drives it (task 11) |
 | 10 | Scripts and CI: bootstrap from the v0.4 tag, e2e on a standalone sequencer with `RISC0_DEV_MODE=0`, no reliance on events | 3-5 d | done: `v04-e2e.yml` (hosted; first run green, run 42015414886 at 56876f5, 59m30s cold); `v04/scripts/e2e.sh` (stages `slice` and, since Plan 6 Task 9, `system`) and the `v04` CI workflow (Plan 5, Task 13) |
-| 11 | CLI, `auction_ffi`, Basecamp module on `lez_core` 0.6.0 | 1 wk | blocked: lez_core #72 |
-| 12 | Replace the mock host with upstream's port (or our own, §5 option A) | 1 wk after upstream; 3-4 wk alone | blocked upstream |
+| 11 | CLI, `auction_ffi`, Basecamp module on a 0.4 `lez_core` | 1 wk | not started; `lez_core` was at 0.8.2 on 2026-12-22 |
+| 12 | Replace the mock host with upstream's port (or our own, §5 option A) | 1 wk after upstream; 3-4 wk alone | in progress (Plan 16, spike S13): upstream ported on 2026-12-04, without a liquidation instruction |
 | 13 | Reproducible guests, ImageIDs, immutable deploys, DEPLOYMENTS.md (ADR-047), real proofs (ADR-045) | 3-5 d | after 12 |
-| 14 | Deploy and test on public testnet 0.4 (S1) | 2-3 d | blocked: no testnet |
-| 15 | Move to SPEL entrypoint, IDL and client (U1) | 1-2 wk | blocked: no SPEL for 0.4 |
+| 14 | Deploy and test on public testnet 0.4 (S1) | 2-3 d | partial: one `slice` auction settled on 2026-12-19 ([testnet-v04.md](architecture/testnet-v04.md)); `system` and `tier2` not run there |
+| 15 | SPEL IDL and client (U1) | 1-2 wk | not started; SPEL v0.8.1 (2026-12-04) supports v0.4.1 and has retired its guest framework, so the `actor_entrypoint!` guest stays |
 
 Rough total: 9-13 weeks; tasks 0-10 (about 7-9 weeks) need no upstream release.
 

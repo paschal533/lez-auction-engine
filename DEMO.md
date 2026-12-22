@@ -100,7 +100,7 @@ You need on the Windows PATH:
 
 The WSL distribution is `-Distro`, default `Ubuntu-20.04`.
 
-    powershell -File scripts\record\record-story.ps1 -Out C:\Users\user\Videos\rfp014-demo\basecamp.mp4
+    powershell -File scripts\record\record-story.ps1 -Out C:\path\to\basecamp.mp4
 
 It runs `scripts/basecamp/run-app.sh --setup --test apps/auctions/tests/story.mjs` in WSL with
 `STORY_PACE_MS=1500`, so each step stays on screen long enough to read. When the Basecamp window appears, the

@@ -892,7 +892,7 @@ The engine, the mock host and the SDK moved from our token to upstream's token (
 at `1bcbaa2c`). On it a holding is the token actor `(account, T)` itself: a payment is transferred into an engine
 holding (the buffer or the protocol sink) and burnt there, the engine initialises its own holdings, and no row
 carries admission evidence. LEZ `v0.4.1`, risc0-zkvm 3.1.0, the same scenarios as the sections above. Every figure
-is in dev mode (`RISC0_DEV_MODE=1`) and in-process, on the tree committed as `03893d4` (the tables were written
+is in dev mode (`RISC0_DEV_MODE=1`) and in-process, on the tree committed as `8788da4` (the tables were written
 before the commit; no source file under `v04/` was changed after them).
 
 - **Source of the figures.** The tables the tests wrote to the target directory on 2026-12-21
@@ -1041,24 +1041,24 @@ a fresh recipient is 16,051, 2 segments, 2,097,152 total cycles, 1,612,615 user 
 A config now records which program its host is (ADR-092). This section has two parts: what the host kind cost the
 mock kind, whose budgets are the ones in this file, and what the transactions cost against upstream's patched
 stablecoin, for which no budget is set. Every figure is in dev mode (`RISC0_DEV_MODE=1`) and in-process, on the
-uncommitted tree on top of `3cb7a82`. LEZ `v0.4.1`, risc0-zkvm 3.1.0.
+uncommitted tree on top of `fe38ec2`. LEZ `v0.4.1`, risc0-zkvm 3.1.0.
 
 **No budget constant and no budget assertion was edited in this step.** `LIQUIDATE_BUDGET` is still 1,100,000, and
 the per-row budgets of `cycles.rs`, `cycles_tier2.rs` and `cycles_plan12.rs` (among them 520,000 for a partial
-`Bid`, 720,000 for a final `Bid`, 420,000 for `TakeDebt (bucket on)`) are as they were at `353b4ec`. Every budgeted
+`Bid`, 720,000 for a final `Bid`, 420,000 for `TakeDebt (bucket on)`) are as they were at `2c148ed`. Every budgeted
 row passes against them.
 
-### The mock kind since `353b4ec`
+### The mock kind since `2c148ed`
 
 Four measurements of the same scenarios, each the tables the tests wrote in a full harness run:
 
-- **`353b4ec`**: before step 5 (`~/p16logs/t5s5a-base-cycles/`; the figures of the section above).
-- **tasks 1-4**: the host kind exists, mock only (`~/p16logs/t5s5a-new-cycles/`, committed as `615d1be`).
-- **tasks 5-7**: the upstream kind's reads, seizure and freeze (`~/p16logs/t5s5b-cycles/`, committed as `3cb7a82`).
+- **`2c148ed`**: before step 5 (`~/p16logs/t5s5a-base-cycles/`; the figures of the section above).
+- **tasks 1-4**: the host kind exists, mock only (`~/p16logs/t5s5a-new-cycles/`, committed as `8da1b44`).
+- **tasks 5-7**: the upstream kind's reads, seizure and freeze (`~/p16logs/t5s5b-cycles/`, committed as `fe38ec2`).
 - **now**: tasks 8-10 (`~/p16logs/t5s5c-cycles/`): the value the upstream kind carries through an observation is
   boxed, and `Init` checks the clock on the upstream kind.
 
-| Row | `353b4ec` | tasks 1-4 | tasks 5-7 | now | now - `353b4ec` | now - tasks 5-7 |
+| Row | `2c148ed` | tasks 1-4 | tasks 5-7 | now | now - `2c148ed` | now - tasks 5-7 |
 |---|---|---|---|---|---|---|
 | Init | 420,901 | 422,312 | 422,096 | 422,070 | +1,169 | -26 |
 | SetCollateral | 391,904 | 393,105 | 397,494 | 392,405 | +501 | -5,089 |
@@ -1122,14 +1122,14 @@ What moved, and why:
 
 Headroom, budgets unchanged:
 
-| Budgeted row | Budget | `353b4ec` | tasks 5-7 (`3cb7a82`) | now | Headroom now |
+| Budgeted row | Budget | `2c148ed` | tasks 5-7 (`fe38ec2`) | now | Headroom now |
 |---|---|---|---|---|---|
 | `Liquidate`, worst measured state (high price, collateral change queued) | 1,100,000 | 1,044,351 | 1,056,009 | 1,047,085 | 52,915 |
 | High price `Bid` (partial) | 520,000 | 506,307 | 510,479 | 506,302 | 13,698 |
 | Tier 2 `Bid` (final) | 720,000 | 637,439 | 642,857 | 637,638 | 82,362 |
 | `TakeDebt (bucket on)` | 420,000 | 405,345 | 407,512 | 407,695 | 12,305 |
 
-At `3cb7a82` the headroom had shrunk to 9,521 on the high-price partial `Bid` and to 43,991 on the worst `Liquidate`.
+At `fe38ec2` the headroom had shrunk to 9,521 on the high-price partial `Bid` and to 43,991 on the worst `Liquidate`.
 Both are back to within a few thousand of where they were before step 5. The least headroom of any budgeted row is
 now `TakeDebt (bucket on)`, 12,305: it rose by 2,350 over step 5 (2,507 of it in tasks 1-4) and the boxing does not
 touch it, because it makes no observation.

@@ -108,16 +108,16 @@ const RING_FILL_SPREAD: u64 = 40_000;
 /// Executions, counted from the as-built message sequences as in `cycles.rs` (the TWAP and the
 /// level checks add computation, not messages, so the slice rows keep their counts):
 ///
-/// - `Liquidate` 30, `Bid (partial)` 16, `Bid (final)` 22, `SetCollateral` 12, `ObserveFeed` 8:
-///   `cycles.rs`'s counts.
+/// - `Liquidate` 31, `Bid (partial)` 16, `Bid (final)` 19, `SetCollateral` 12, `ObserveFeed` 8:
+///   `cycles.rs`'s counts (recounted on upstream's token, ADR-089).
 /// - `SetPauseLevel` 13: the admin's proxy, the seeded `Probe { Config }`, `SetPauseLevel` at the
 ///   config, the seeded `Probe { Collateral }`, `PauseLevelUpdate` at the collateral actor, then
 ///   the Observe block: `Observe`, the host's `ReadState` and its `StateReply`, the oracle's
 ///   `ReadState` and its `StateReply`, the clock's `ReadTimestamp` and its `ClockReply`
 ///   (ADR-083), `Proceed`.
-const LIQUIDATE_EXECUTIONS: u32 = 30;
+const LIQUIDATE_EXECUTIONS: u32 = 31;
 const PARTIAL_BID_EXECUTIONS: u32 = 16;
-const FINAL_BID_EXECUTIONS: u32 = 22;
+const FINAL_BID_EXECUTIONS: u32 = 19;
 const SET_COLLATERAL_EXECUTIONS: u32 = 12;
 const OBSERVE_FEED_EXECUTIONS: u32 = 8;
 const SET_PAUSE_LEVEL_EXECUTIONS: u32 = 13;

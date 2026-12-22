@@ -17,6 +17,9 @@ risk_core = { path = "../../../risk_core", features = ["borsh"] }
 mock_host_core = { path = "../../mock_host_core" }
 oracle_core = { path = "../../oracle_core" }
 token_core = { path = "../../token_core" }
+# Upstream's token (ADR-089), the token the engine and the mock host speak; same commit as
+# `upstream_token_core` in v04/Cargo.toml. Our own `token_core` stays for the token and probe guests.
+upstream_token_core = { git = "https://github.com/logos-blockchain/lez-programs.git", rev = "1bcbaa2c3e58be66fc38f98f601664aa01a3d481", package = "token_core" }
 
 [patch.crates-io]
 keccak = { git = "https://github.com/logos-blockchain/sponges", rev = "3a56e99771beedf04946eab21a4a62adc2951377" }

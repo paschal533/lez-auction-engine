@@ -448,6 +448,7 @@ async fn scan_page_stops_at_max_blocks_and_reports_done() {
 fn collect_finds_liquidate_bid_surplus_debt() {
     let bid = EngineMsg::Bid {
         bidder: POSITION_B,
+        collateral_to: POSITION_B,
         config: CONFIG,
         collateral_def: COLLATERAL,
         position: POSITION_B,
@@ -460,6 +461,7 @@ fn collect_finds_liquidate_bid_surplus_debt() {
         config: CONFIG,
         position: POSITION_B,
         nonce: 4,
+        to: POSITION_B,
     };
     let empty = EngineMsg::SettleEmpty {
         config: CONFIG,

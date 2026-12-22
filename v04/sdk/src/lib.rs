@@ -17,6 +17,7 @@ pub mod scan;
 pub mod session;
 pub mod simulate;
 pub mod system;
+pub mod upstream;
 
 use std::fmt;
 
@@ -26,6 +27,7 @@ pub use builder::{
     plan_set_pause_level, plan_settle_empty, recommended_clock_granularity, recommended_risk,
     recommended_risk_for, rounded_claim_ms,
 };
+pub use engine_core::host::HostKind;
 pub use engine_core::pending::PendingTarget;
 pub use landing::{confirm, settle};
 pub use live::{Sent, Snapshot, max_fee, send, send_signed, simulate};
@@ -35,10 +37,12 @@ pub use risk_core::args::RiskArgs;
 pub use risk_core::presets::{stairstep, stairstep_private};
 pub use simulate::{MAX_GAS_EXEC, StateSource, fit_gas, simulate_with};
 pub use system::{
-    SetEngineParamsArgs, TakeArgs, buffer_evidence, plan_check_solvency, plan_close_debt,
-    plan_close_surplus, plan_observe_feed, plan_set_engine_params, plan_set_slack,
+    SetEngineParamsArgs, TakeArgs, buffer_evidence, plan_accept_host_oracle, plan_check_solvency,
+    plan_close_debt, plan_close_surplus, plan_observe_feed, plan_set_engine_params, plan_set_slack,
     plan_settle_debt, plan_start_debt, plan_start_surplus, plan_take_debt, plan_take_surplus,
 };
+
+pub use upstream::upstream_host_actors;
 
 /// What can go wrong building, simulating or sending a plan.
 #[derive(Debug, Clone, PartialEq, Eq)]

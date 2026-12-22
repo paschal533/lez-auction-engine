@@ -20,6 +20,7 @@ pub use crate::scratch::{
 };
 use crate::{
     ext::{AccountingExt, CollateralExt, ConfigExt},
+    host::HostKind,
     msg::ProtocolGenesis,
     system_state::SystemPending,
 };
@@ -150,14 +151,16 @@ impl SystemParamsRec {
     }
 }
 
-/// Engine config at `(pda(E, ["CONFIG", admin, salt]), E)`. The admin, the host, the token program,
-/// the oracle and the clock are fixed at `Init`; the program fields are program addresses.
+/// Engine config at `(pda(E, ["CONFIG", admin, salt]), E)`. The admin, the host and its kind, the
+/// token program, the oracle and the clock are fixed at `Init`; the program fields are program
+/// addresses.
 #[derive(Debug, Clone, PartialEq, Eq, BorshSerialize, BorshDeserialize)]
 pub struct ConfigState {
     pub tag: [u8; 8],
     pub salt: u64,
     pub admin: AccountId,
-    /// The host's params actor `(params, H)`.
+    /// The host actor the config reads and freezes: on the mock kind its params actor
+    /// `(params, H)`.
     pub host: Actor,
     /// The token program's address `T`.
     pub token: AccountId,
@@ -199,8 +202,10 @@ pub struct ConfigState {
     pub clock_granularity_ms: u64,
     /// Clock-read scratch (ruling R13-4): a system root's claim, awaiting the clock's reply.
     /// Set by the root, cleared by the reply, refused by the `Proceed` sentinel (6078), so
-    /// `None` in every committed state. Appended last.
+    /// `None` in every committed state.
     pub pending_clock: Option<u64>,
+    /// Which program `host` is (Plan 16 step 5). Appended last.
+    pub host_kind: HostKind,
 }
 tagged_state!(ConfigState, TAG_CONFIG);
 
@@ -242,16 +247,19 @@ pub struct CollateralState {
 }
 tagged_state!(CollateralState, TAG_COLL);
 
-/// What the collateral actor needs from its config to observe: the host params actor (redemption
-/// price, ADR-028 oracle), the oracle, the clock, the clock slack and the clock's read step.
+/// What the collateral actor needs from its config to observe: the host actor (redemption
+/// price, ADR-028 oracle) and its kind, the oracle, the clock, the clock slack and the clock's
+/// read step.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, BorshSerialize, BorshDeserialize)]
 pub struct ObserveCtx {
     pub host: Actor,
     pub oracle: Actor,
     pub clock: Actor,
     pub slack_ms: u64,
-    /// The config's `clock_granularity_ms` (ruling R13-2), appended last.
+    /// The config's `clock_granularity_ms` (ruling R13-2).
     pub clock_granularity_ms: u64,
+    /// The config's `host_kind` (Plan 16 step 5), appended last.
+    pub host_kind: HostKind,
 }
 
 impl CollateralState {
@@ -587,6 +595,7 @@ pub(crate) mod fixtures {
             ext: ConfigExt::new(risk_core::EngineExtArgs::legacy()),
             clock_granularity_ms: 1,
             pending_clock: None,
+            host_kind: HostKind::Mock,
         }
     }
 
@@ -636,6 +645,7 @@ pub(crate) mod fixtures {
                 clock: actor(12, 13),
                 slack_ms: 6_000,
                 clock_granularity_ms: 1,
+                host_kind: HostKind::Mock,
             },
             pending: None,
             ext: CollateralExt::new(risk_core::RiskArgs::legacy()),

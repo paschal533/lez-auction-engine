@@ -57,7 +57,7 @@ const APPLY_PENDING_ENGINE_EXECUTIONS: u32 = 6;
 const APPLY_PENDING_LEVEL_EXECUTIONS: u32 = 11;
 const APPLY_PENDING_COLLATERAL_EXECUTIONS: u32 = 11;
 const CANCEL_PENDING_EXECUTIONS: u32 = 3;
-const TAKE_DEBT_BUCKET_EXECUTIONS: u32 = 13;
+const TAKE_DEBT_BUCKET_EXECUTIONS: u32 = 15;
 
 const BUDGETS: [(&str, u64); 7] = [
     ("SetEngineParams (queued)", SET_ENGINE_PARAMS_QUEUED_BUDGET),
@@ -225,9 +225,11 @@ fn take_debt_row(rows: &mut Vec<Row>) {
     w.fund_bidder(TAKER, TAKER_STABLE);
     w.start_debt(0).expect("the debt auction starts");
 
-    let (taker_key, taker) = w.chain.key(TAKER);
+    let taker = w.chain.key(TAKER).1;
+    // The taker pays from its derived stablecoin holding, which signs too.
     let take = EngineMsg::TakeDebt {
-        taker,
+        taker: w.holding_account(taker, w.stable_def),
+        protocol_to: taker,
         config: w.config.account_id,
         nonce: 0,
         amount_coin: 500,
@@ -236,11 +238,13 @@ fn take_debt_row(rows: &mut Vec<Row>) {
     };
     let actors = w.system_actors(&take);
     let root = *actors.first().expect("the root config");
+    let keys = w.system_signers(&take, TAKER);
+    let signers: Vec<&harness::Key> = keys.iter().collect();
     rows.push(measured(
         "TakeDebt (bucket on)",
         TAKE_DEBT_BUCKET_EXECUTIONS,
         w.chain
-            .cycles_with_evidence(root, &actors, &[&taker_key], &[], &take),
+            .cycles_with_evidence(root, &actors, &signers, &[], &take),
     ));
     w.take_debt(0, 500, 0).expect("takes the lot");
     assert!(w.accounting_state().ext.bucket > 0, "the bucket is on");
@@ -295,7 +299,7 @@ const SHORTFALL_COLLATERAL: u128 = 3;
 const SHORTFALL_DEBT: u128 = 10_000;
 const GRACE_MS: u64 = 1_800_000;
 /// The `Liquidate` rows' execution count (`cycles.rs`).
-const LIQUIDATE_EXECUTIONS: u32 = 30;
+const LIQUIDATE_EXECUTIONS: u32 = 31;
 /// What the high-price world is in when `Liquidate` is measured.
 #[derive(Clone, Copy)]
 enum State {

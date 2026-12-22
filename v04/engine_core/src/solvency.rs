@@ -20,8 +20,8 @@ use crate::{state::AccountingState, system::implicit_settle, system_state::Syste
 /// freeze flag, on `Freeze`), the amount the settle burns from the buffer, and the decision.
 ///
 /// The start check is `auction_core::start_debt` on the settled books with `token_ok` /
-/// `mint_authority_ok` `true` by construction (the protocol definition is the engine's PDA with
-/// minter `K`, see `start_debt_op`), so only `MintCapConfig` makes an auction unstartable; with
+/// `mint_authority_ok` `true` by construction (the engine's own PDA definition, mint authority
+/// `(K, T)`, see `start_debt_op`), so only `MintCapConfig` makes an auction unstartable; with
 /// no protocol token configured it is `TokenNotConfigured`. The relist delay is not part of it
 /// (v0.2.4 checks it in `start_debt_auction` only).
 ///

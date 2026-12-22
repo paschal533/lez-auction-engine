@@ -3,9 +3,9 @@
 //! `target/cycles-v04-system.md`, see `v04/CYCLES.md`).
 //!
 //! Each transaction is the one the other tests send: built by the same `World` helpers, and
-//! measured with `Chain::cycles` right before it is sent. Fresh holdings are granted by the
-//! token's `HOLDING` seed (ADR-062), so the only admission evidence is the buffer holding's `Pda`
-//! for a system op that reads it while it is absent (`StartDebt` here).
+//! measured with `Chain::cycles` right before it is sent. The token is upstream's (ADR-089): the
+//! engine initialises its own holdings under their seeds (the buffer and the sink at `Init`, a
+//! vault when its auction opens), so no transaction here needs admission evidence.
 
 use std::collections::BTreeSet;
 
@@ -23,9 +23,8 @@ use harness::{
     world::RAY,
 };
 use lee::{
-    AccountId, Actor, PrivacyPreservingTransaction, ProvingInput, PublicAccountEvidence,
-    PublicExecutionContext, SenderPresentation, Simulation, execute_and_prove_with_stats,
-    test_utils::no_seal,
+    AccountId, Actor, PrivacyPreservingTransaction, ProvingInput, PublicExecutionContext,
+    SenderPresentation, Simulation, execute_and_prove_with_stats, test_utils::no_seal,
 };
 use lee_core::PrivacyPreservingCircuitOutput;
 use token_core::TokenMsg;
@@ -38,17 +37,38 @@ const FUNDS: u128 = 1_000_000;
 const T: u64 = 1_000_000;
 
 /// Executions (messages delivered, replies included) of each transaction, counted from the
-/// as-built message sequences: `lee::simulate_public_transaction` returns cycles only. Each token
-/// debit is two executions since ADR-062 (the owner's token actor, then its holding). Every
+/// as-built message sequences: `lee::simulate_public_transaction` returns cycles only. Every
 /// observation reads the clock with `ReadTimestamp` and takes its `ClockReply` (two executions
-/// since ADR-083, where rc1's `AssertTimestamp` was one), so the observing rows are one more
-/// than on rc1; `Init`, `ClaimLeftover` and `SettleEmpty` read no clock.
-const INIT_EXECUTIONS: u32 = 9;
+/// since ADR-083, where rc1's `AssertTimestamp` was one); `Init`, `ClaimLeftover` and
+/// `SettleEmpty` read no clock.
+///
+/// On upstream's token (ADR-089) a `Transfer` is two executions (the holding, then the
+/// recipient's `IncreaseBalance`), a `Burn` two (the holding, its definition's `DecreaseSupply`),
+/// a `Mint` three (the authority's actor, the definition's `IncreaseSupply`, the credit), a
+/// `NewDefinition` two (the definition, the first holding's `InitHolding`) and an
+/// `InitializeHolding` three on an empty account (the holding, the definition's
+/// `RequestHolding`, `InitHolding` back) but one on a holding of the same definition (the pin).
+/// Recounted for Plan 16 step 3 against the counts on our token (a debit was three there):
+///
+/// - `Init` 17: the proxy, `Init` and `InitReads` at the config, the oracle's and the host's
+///   `ReadState` with their replies (4), the accounting's `InitReads`, the protocol token's
+///   `NewDefinition` (2), the buffer's and the protocol sink's `InitializeHolding` (3 each),
+///   `Proceed`. It was labelled 9 on our token, where the as-built count was 10 (the
+///   definition's creation was never added to the label).
+/// - `Liquidate` 31 (was 30): the auction vault's `InitializeHolding` is new (+3); the host's
+///   transfer into it and the keeper's reward are one less each.
+/// - `Bid (partial)` 16 (was 16): the payment's `Transfer` into the buffer, the buffer's `Burn`
+///   and the payout are 2 each where the payer's burn and the payout were 3 each.
+/// - `Bid (final)` 19 (was 22): the same three messages, where the burn, the penalty's transfer
+///   and the payout were 3 each.
+/// - `ClaimLeftover` 5 (was 6): the payout is one less.
+/// - `SetCollateral` 12 and `SettleEmpty` 6 send the token nothing.
+const INIT_EXECUTIONS: u32 = 17;
 const SET_COLLATERAL_EXECUTIONS: u32 = 12;
-const LIQUIDATE_EXECUTIONS: u32 = 30;
+const LIQUIDATE_EXECUTIONS: u32 = 31;
 const PARTIAL_BID_EXECUTIONS: u32 = 16;
-const FINAL_BID_EXECUTIONS: u32 = 22;
-const CLAIM_EXECUTIONS: u32 = 6;
+const FINAL_BID_EXECUTIONS: u32 = 19;
+const CLAIM_EXECUTIONS: u32 = 5;
 const SETTLE_EMPTY_EXECUTIONS: u32 = 6;
 
 fn liquidated() -> (World, AccountId, Bidder) {
@@ -159,41 +179,44 @@ fn every_slice_instruction_fits_the_gas_cap() {
 
 /// Executions of the system instructions, counted from the as-built message sequences (a
 /// `ReadState` is two: the read and its `StateReply`; so is a clock read, `ReadTimestamp` and its
-/// `ClockReply`, ADR-083; a token debit three: the owner's token actor, its holding, then the
-/// credit or the definition's `SupplyDown`). A root that claims time ends with `Proceed` at the
-/// config (`system::end_at_config`), so it is two more than on rc1:
+/// `ClockReply`, ADR-083; the token's messages as counted above). A root that claims time ends
+/// with `Proceed` at the config (`system::end_at_config`), so it is two more than on rc1:
 ///
 /// - `SetEngineParams` (a locked field changes, the type recorded): proxy, config probe, config,
 ///   collateral probe, `AssertCapAtMost`, `AssertSystemIdle`.
 /// - `SetSlack` (the type recorded): proxy, config probe, config, collateral probe, `SlackUpdate`.
 /// - `ObserveFeed`: collateral actor, two reads, the clock read, `Proceed`.
-/// - `SettleDebt` (burns; claims no time): config, `System`, buffer read, `Proceed`, the buffer's
-///   `Burn`.
-/// - `StartSurplus` (no burn, no reference oracle): config, clock read, `System`, buffer read,
-///   `Proceed`, the lot's `Transfer`, `SurplusOpen`, the config's `Proceed`.
-/// - `TakeSurplus`: config, clock read, probe, `SurplusTake`, the protocol `Burn`, the vault's
-///   `Transfer`, `SurplusTaken`, the config's `Proceed`.
-/// - `CloseSurplus` (non-empty vault): config, clock read, probe, `SurplusClose`, vault read,
-///   `Proceed`, the vault's `Sweep`, `SurplusReturned`, the config's `Proceed`.
+/// - `SettleDebt` 7 (burns; claims no time; was 8): config, `System`, buffer read, `Proceed`, the
+///   buffer's `Burn` (2).
+/// - `StartSurplus` 14 (no burn, no reference oracle; was 12): config, clock read, `System`,
+///   buffer read, `Proceed`, the vault's `InitializeHolding` (3), the lot's `Transfer` (2),
+///   `SurplusOpen`, the config's `Proceed`.
+/// - `TakeSurplus` 13 (was 13): config, clock read, probe, `SurplusTake`, the taker's `Transfer`
+///   into the protocol sink (2), the sink's `Burn` (2), the vault's `Transfer` (2),
+///   `SurplusTaken`, the config's `Proceed`.
+/// - `CloseSurplus` 13 (non-empty vault; was 13): config, clock read, probe, `SurplusClose`,
+///   vault read, `Proceed`, the buffer's pin (1), the vault's `Transfer` (2), `SurplusReturned`,
+///   the config's `Proceed`.
 /// - `StartDebt` (no burn, no reference oracle): config, clock read, `System`, buffer read,
 ///   `Proceed`, `DebtOpen`, the config's `Proceed`.
-/// - `TakeDebt`: config, clock read, probe, `DebtTake`, the stablecoin `Burn`, `DebtTaken`,
-///   `Mint`, `MintTo`, its `Credit`, the config's `Proceed`.
+/// - `TakeDebt` 15 (was 13): config, clock read, probe, `DebtTake`, the taker's `Transfer` into
+///   the buffer (2), the buffer's `Burn` (2), `DebtTaken`, `Mint` at the config, the token's
+///   `Mint` at `(K, T)` (3), the config's `Proceed`.
 /// - `CloseDebt`: config, clock read, probe, `DebtClose`, `DebtClosed`, the config's `Proceed`.
-/// - `CheckSolvency` `Healthy` (burns): config, clock read, `System`, buffer read, `Proceed`,
-///   `Burn`, the config's `Proceed`; `Freeze` (no burn): the same without the burn, plus `Freeze`
-///   and `EngineFreezeNewDebt`.
+/// - `CheckSolvency` `Healthy` 10 (burns; was 11): config, clock read, `System`, buffer read,
+///   `Proceed`, the buffer's `Burn` (2), the config's `Proceed`; `Freeze` 10 (no burn): the same
+///   without the burn, plus `Freeze` and `EngineFreezeNewDebt`.
 const SET_ENGINE_PARAMS_EXECUTIONS: u32 = 6;
 const SET_SLACK_EXECUTIONS: u32 = 5;
 const OBSERVE_FEED_EXECUTIONS: u32 = 8;
-const SETTLE_DEBT_EXECUTIONS: u32 = 8;
-const START_SURPLUS_EXECUTIONS: u32 = 12;
+const SETTLE_DEBT_EXECUTIONS: u32 = 7;
+const START_SURPLUS_EXECUTIONS: u32 = 14;
 const TAKE_SURPLUS_EXECUTIONS: u32 = 13;
 const CLOSE_SURPLUS_EXECUTIONS: u32 = 13;
 const START_DEBT_EXECUTIONS: u32 = 9;
-const TAKE_DEBT_EXECUTIONS: u32 = 13;
+const TAKE_DEBT_EXECUTIONS: u32 = 15;
 const CLOSE_DEBT_EXECUTIONS: u32 = 7;
-const HEALTHY_EXECUTIONS: u32 = 11;
+const HEALTHY_EXECUTIONS: u32 = 10;
 const FREEZE_EXECUTIONS: u32 = 10;
 
 /// `EngineParamsArgs::defaults_for_tests().system_ttl_ms`.
@@ -201,17 +224,15 @@ const TTL: u64 = 14_400_000;
 /// The lot-3 shortfall `World::book_shortfall` books.
 const SHORTFALL: u128 = 10_000;
 
-/// Cycles of the system root `msg` at its config, with `evidence`, signed by `keys`.
+/// Cycles of the system root `msg` at its config, signed by `keys`.
 fn system_cycles(
     w: &World,
     msg: &EngineMsg,
     keys: &[&Key],
-    evidence: &[PublicAccountEvidence],
 ) -> (u64, Result<(), lee::error::LeeError>) {
     let actors = w.system_actors(msg);
     let root = *actors.first().expect("the root config");
-    w.chain
-        .cycles_with_evidence(root, &actors, keys, evidence, msg)
+    w.chain.cycles(root, &actors, keys, msg)
 }
 
 /// The admin sets the world's engine parameters with `threshold`.
@@ -255,23 +276,23 @@ fn plain_rows(rows: &mut Vec<Row>) {
     rows.push(measured(
         "SettleDebt",
         SETTLE_DEBT_EXECUTIONS,
-        system_cycles(&w, &settle, &[], &[]),
+        system_cycles(&w, &settle, &[]),
     ));
-    w.send_system(&settle, "", &[]).expect("settles 100");
+    w.send_system(&settle, "").expect("settles 100");
 
     set_threshold(&mut w, SHORTFALL);
     let check = w.check_solvency_msg();
     rows.push(measured(
         "CheckSolvency (Healthy, burns the buffer)",
         HEALTHY_EXECUTIONS,
-        system_cycles(&w, &check, &[], &[]),
+        system_cycles(&w, &check, &[]),
     ));
     w.check_solvency().expect("healthy");
     set_threshold(&mut w, World::engine_params().bad_debt_freeze_threshold);
     rows.push(measured(
         "CheckSolvency (Freeze)",
         FREEZE_EXECUTIONS,
-        system_cycles(&w, &check, &[], &[]),
+        system_cycles(&w, &check, &[]),
     ));
     w.check_solvency().expect("freezes");
     assert!(w.host_frozen());
@@ -290,8 +311,9 @@ fn token_world() -> World {
 fn surplus_rows(rows: &mut Vec<Row>) {
     let mut w = token_world();
     let (taker_key, taker) = w.chain.key(TAKER);
-    // The signer must exist for the simulation to admit it (`World::send_system` funds it too).
-    w.chain.fund(taker, 1);
+    // The taker exists since `World::with_system`: its account is the genesis holding (funding
+    // it again would wipe that holding).
+    assert_eq!(w.balance(taker, w.protocol_def()), TAKER_GENESIS);
     let buffer = w.buffer().account_id;
     w.donate_stable(buffer, 1_500);
     let config = w.config.account_id;
@@ -303,12 +325,14 @@ fn surplus_rows(rows: &mut Vec<Row>) {
     rows.push(measured(
         "StartSurplus",
         START_SURPLUS_EXECUTIONS,
-        system_cycles(&w, &start, &[], &[]),
+        system_cycles(&w, &start, &[]),
     ));
     w.start_surplus(0).expect("starts");
     for instruction in ["TakeSurplus (partial)", "TakeSurplus (final)"] {
+        // The taker's account is its protocol holding; the stablecoin goes to its derived one.
         let take = EngineMsg::TakeSurplus {
             taker,
+            coin_to: w.holding_account(taker, w.stable_def),
             config,
             nonce: 0,
             amount_coin: 250,
@@ -318,7 +342,7 @@ fn surplus_rows(rows: &mut Vec<Row>) {
         rows.push(measured(
             instruction,
             TAKE_SURPLUS_EXECUTIONS,
-            system_cycles(&w, &take, &[&taker_key], &[]),
+            system_cycles(&w, &take, &[&taker_key]),
         ));
         w.take_surplus(0, 250, TAKER_GENESIS).expect("takes");
     }
@@ -334,7 +358,7 @@ fn surplus_rows(rows: &mut Vec<Row>) {
     rows.push(measured(
         "CloseSurplus",
         CLOSE_SURPLUS_EXECUTIONS,
-        system_cycles(&w, &close, &[], &[]),
+        system_cycles(&w, &close, &[]),
     ));
     w.close_surplus(1).expect("closes");
 
@@ -352,11 +376,11 @@ fn surplus_rows(rows: &mut Vec<Row>) {
     ));
 }
 
-/// The debt auction on the lot-3 shortfall (the buffer holding still absent at the start).
+/// The debt auction on the lot-3 shortfall (the buffer still the empty holding `Init` made).
 fn debt_rows(rows: &mut Vec<Row>) {
     let mut w = token_world();
     assert_eq!(w.book_shortfall(), SHORTFALL);
-    let (taker_key, taker) = w.chain.key(TAKER);
+    let taker = w.chain.key(TAKER).1;
     w.fund_bidder(TAKER, 1_000);
     let config = w.config.account_id;
     let start = EngineMsg::StartDebt {
@@ -364,26 +388,30 @@ fn debt_rows(rows: &mut Vec<Row>) {
         nonce: 0,
         now_ms: T,
     };
-    let evidence = w.buffer_evidence();
-    assert_eq!(evidence.len(), 1, "the buffer holding is absent");
+    // Upstream's token (ADR-089): `Init` initialised the buffer, so it is read as an empty holding.
+    assert_eq!(w.stable_balance(w.buffer().account_id), 0);
     rows.push(measured(
         "StartDebt",
         START_DEBT_EXECUTIONS,
-        system_cycles(&w, &start, &[], &evidence),
+        system_cycles(&w, &start, &[]),
     ));
     w.start_debt(0).expect("starts");
+    // The taker pays from its derived stablecoin holding, which signs too.
     let take = EngineMsg::TakeDebt {
-        taker,
+        taker: w.holding_account(taker, w.stable_def),
+        protocol_to: taker,
         config,
         nonce: 0,
         amount_coin: 500,
         min_protocol_out: 250,
         now_ms: T,
     };
+    let take_keys = w.system_signers(&take, TAKER);
+    let take_signers: Vec<&Key> = take_keys.iter().collect();
     rows.push(measured(
         "TakeDebt",
         TAKE_DEBT_EXECUTIONS,
-        system_cycles(&w, &take, &[&taker_key], &[]),
+        system_cycles(&w, &take, &take_signers),
     ));
     w.take_debt(0, 500, 250).expect("takes the lot");
 
@@ -399,7 +427,7 @@ fn debt_rows(rows: &mut Vec<Row>) {
     rows.push(measured(
         "CloseDebt",
         CLOSE_DEBT_EXECUTIONS,
-        system_cycles(&w, &close, &[], &[]),
+        system_cycles(&w, &close, &[]),
     ));
     w.close_debt(1).expect("closes");
 }

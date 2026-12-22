@@ -5,7 +5,8 @@
 //!   auction's vault and opens `surplus_actor(E, K, nonce)`.
 //! - `TakeSurplus` / `CloseSurplus` are roots at `K` too, which probes the auction and hands it
 //!   the config's context; a take burns the taker's protocol tokens for the filled stablecoin, a
-//!   close after the TTL sweeps the vault back to the buffer and books what it returned.
+//!   close after the TTL transfers the vault's balance back to the buffer and books what it
+//!   returned.
 //!
 //! `harness::invariants::check` after every send.
 
@@ -19,7 +20,6 @@ use harness::{
 };
 use lee::{AccountId, Actor, error::LeeError};
 use lee_core::program::{StateReply, TransactionEvent};
-use token_core::Definition;
 
 /// The protocol token's genesis supply, held by the taker.
 const GENESIS: u128 = 10_000;
@@ -98,11 +98,7 @@ fn protocol_balance(w: &mut World) -> u128 {
 }
 
 fn supply(w: &World, definition: AccountId) -> u128 {
-    w.chain
-        .raw_state(Actor::new(definition, w.token))
-        .and_then(|bytes| Definition::decode(&bytes))
-        .expect("a token definition")
-        .supply
+    w.supply(definition)
 }
 
 #[test]
@@ -140,6 +136,29 @@ fn surplus_auction_burns_protocol_tokens() {
         (false, 263, T0)
     );
     assert_eq!(w.surplus_state(0).phase, SystemPhase::Ended);
+}
+
+/// The take names another account for the stablecoin (Plan 16, T5): the taker's protocol tokens
+/// burn, the vault pays the named account.
+#[test]
+fn surplus_take_pays_the_coin_to_the_named_account() {
+    let mut w = world();
+    donate_buffer(&mut w, 1_500);
+    start(&mut w, 0).expect("starts");
+    let recipient = w.chain.key("coin-recipient").1;
+    w.ensure_holding(recipient, w.stable_def);
+    let sent = w.take_surplus_to(recipient, 0, 500, 263);
+    checked(&w, sent).expect("takes the lot");
+    let taker = taker(&mut w);
+    assert_eq!(
+        (w.stable_balance(recipient), w.stable_balance(taker)),
+        (500, 0),
+        "the stablecoin goes to the named account only"
+    );
+    assert_eq!(protocol_balance(&mut w), GENESIS - 263, "the taker pays");
+    let def = w.protocol_def();
+    assert_eq!(w.balance(recipient, def), 0);
+    assert_eq!(vault_balance(&w, 0), 0);
 }
 
 #[test]
@@ -331,16 +350,34 @@ fn unpublished_reference_oracle_falls_back_to_the_admin_price() {
     assert_eq!(w.surplus_state(0).ref_ray, 2 * RAY, "a foreign state");
 }
 
-/// Review Focus 2: a donation to the predictable vault of nonce 0 before the start stays there;
-/// a take moves only the filled amount; the close returns the whole balance and books it.
+/// Review Focus 2 on upstream's token (ADR-089; first half of what was
+/// `donation_to_a_future_surplus_vault_is_returned_and_booked`): the predictable vault of nonce 0
+/// is no holding before the start, so nobody can pay it; the start then moves exactly the lot.
 #[test]
-fn donation_to_a_future_surplus_vault_is_returned_and_booked() {
+fn donation_to_a_future_surplus_vault_is_refused() {
     let mut w = world();
-    let vault = w.surplus_vault(0).account_id;
-    w.donate_stable(vault, 7);
+    let (vault, sdef) = (w.surplus_vault(0), w.stable_def);
+    let donor = w.fund_bidder("early-donor", 7);
+    let sent = w.transfer(donor.account, sdef, vault.account_id, 7);
+    expect_revert(sent, "UnadmittedPublicActor");
+    assert_eq!(w.chain.raw_state(vault), None, "no vault yet");
+    assert_eq!(w.stable_balance(donor.account), 7);
     invariants::check(&w);
     donate_buffer(&mut w, 1_500);
     start(&mut w, 0).expect("starts");
+    assert_eq!(vault_balance(&w, 0), 500, "the lot only");
+}
+
+/// Review Focus 2 (second half): a donation to the live vault stays there; a take moves only the
+/// filled amount; the close returns the whole balance and books it.
+#[test]
+fn donation_to_a_live_surplus_vault_is_returned_and_booked() {
+    let mut w = world();
+    donate_buffer(&mut w, 1_500);
+    start(&mut w, 0).expect("starts");
+    let vault = w.surplus_vault(0).account_id;
+    w.donate_stable(vault, 7);
+    invariants::check(&w);
     assert_eq!(vault_balance(&w, 0), 507);
     take(&mut w, 0, 250, u128::MAX).expect("a partial take");
     let taker = taker(&mut w);

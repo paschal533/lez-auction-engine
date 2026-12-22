@@ -23,14 +23,14 @@ use engine_core::{
 };
 use harness::{
     World, expect_revert,
-    impostor::{encode, script},
+    impostor::{encode, read_script, script},
     invariants,
     system::{TAKER, TAKER_GENESIS},
     world::RAY,
 };
-use lee::{AccountId, Actor};
+use lee::Actor;
 use lee_core::program::StateReply;
-use token_core::Holding;
+use upstream_token_core::{TokenHolding, TokenState};
 
 /// The chain time the tests start at, ms.
 const T0: u64 = 1_000_000;
@@ -68,14 +68,15 @@ fn donate_buffer(w: &mut World, amount: u128) {
     invariants::check(w);
 }
 
-/// A `StateReply` carrying a token holding of `owner`'s stablecoin with `balance`.
-fn holding_reply(w: &World, owner: AccountId, balance: u128) -> Vec<u8> {
-    let holding = Holding {
+/// A `StateReply` carrying a stablecoin holding with `balance` (upstream's token: a holding
+/// names its definition only).
+fn holding_reply(w: &World, balance: u128) -> Vec<u8> {
+    let holding = TokenState::Holding(TokenHolding {
+        definition_id: w.stable_def,
         balance,
-        ..Holding::new(owner, w.stable_def)
-    };
+    });
     encode(&StateReply {
-        state: encode(&holding).into(),
+        state: holding.encode().into(),
     })
 }
 
@@ -110,16 +111,25 @@ fn state_reply_to_a_closing_surplus_from_another_actor_reverts() {
     // K' starts its surplus auction 0 on a scripted 1_500 buffer reading.
     let buffer = buffer_holding(e, imp, k);
     let buffer_reads = w.impostor_holding(buffer.account_id);
-    let reading = holding_reply(&w, buffer.account_id, 1_500);
-    w.impostor_at(buffer_reads.account_id, Some(script(&[(acc, reading)])));
-    w.impostor_at(buffer.account_id, None);
+    let reading = holding_reply(&w, 1_500);
+    // The buffer holding is read, then debited for the lot: it answers the read only.
+    w.impostor_at(
+        buffer_reads.account_id,
+        Some(read_script(&[(acc, reading)])),
+    );
+    assert_eq!(
+        buffer_reads, buffer,
+        "the holding is the buffer's own token actor"
+    );
     let s = surplus_actor(e, k, 0);
+    let sdef = Actor::new(w.stable_def, imp);
+    let vault_actor = surplus_vault_holding(e, imp, s.account_id);
     let start = EngineMsg::StartSurplus {
         config: k,
         nonce: 0,
         now_ms: T0,
     };
-    let actors = [rogue, acc, buffer_reads, buffer, w.chain.clock(), s];
+    let actors = [rogue, acc, buffer, sdef, w.chain.clock(), s, vault_actor];
     w.chain
         .send(rogue, &actors, &[], &start)
         .expect("K' starts its surplus auction");
@@ -128,16 +138,25 @@ fn state_reply_to_a_closing_surplus_from_another_actor_reverts() {
     w.set_now_ms(T0 + TTL);
     let vault = surplus_vault_holding(e, imp, s.account_id).account_id;
     let vault_reads = w.impostor_holding(vault);
-    let empty = holding_reply(&w, vault, 0);
+    let empty = holding_reply(&w, 0);
     let accomplice = w.impostor_with_state("accomplice", script(&[(s, empty.clone())]));
-    let forged = script(&[(accomplice, Vec::new()), (s, empty.clone())]);
+    let forged = read_script(&[(accomplice, Vec::new()), (s, empty.clone())]);
     w.impostor_at(vault_reads.account_id, Some(forged));
+    assert_eq!(vault_reads, vault_actor);
     let close = EngineMsg::CloseSurplus {
         config: k,
         nonce: 0,
         now_ms: T0 + TTL,
     };
-    let actors = [rogue, w.chain.clock(), s, vault_reads, accomplice, acc];
+    let actors = [
+        rogue,
+        w.chain.clock(),
+        s,
+        vault_reads,
+        accomplice,
+        acc,
+        buffer,
+    ];
     expect_revert(
         w.chain.send(rogue, &actors, &[], &close),
         "engine: BadMessage",
@@ -148,7 +167,7 @@ fn state_reply_to_a_closing_surplus_from_another_actor_reverts() {
         "S' is still live, no close scratch"
     );
 
-    w.impostor_at(vault_reads.account_id, Some(script(&[(s, empty)])));
+    w.impostor_at(vault_reads.account_id, Some(read_script(&[(s, empty)])));
     w.chain
         .send(rogue, &actors, &[], &close)
         .expect("the vault holding's own reply closes S'");
@@ -277,11 +296,8 @@ fn system_during_a_read_window_reverts() {
         };
         let mut actors = w.system_actors(&msg);
         actors.push(accomplice);
-        let evidence = w.buffer_evidence();
         let root_at = w.config;
-        let sent = w
-            .chain
-            .send_with_evidence(root_at, &actors, &[], &evidence, &msg);
+        let sent = w.chain.send(root_at, &actors, &[], &msg);
         expect_revert(sent, &err(expected));
         assert_eq!(w.chain.raw_state(acc), books);
     }

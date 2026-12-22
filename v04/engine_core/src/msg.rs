@@ -9,6 +9,7 @@ use lee_core::account::{AccountId, Actor};
 use risk_core::{EngineExtArgs, RiskArgs};
 
 use crate::{
+    host::{HostKind, HostSeen},
     pending::{CollateralPendingOp, PendingTarget},
     state::{CollateralState, ObserveCtx},
     system_state::{SystemCtx, SystemOp},
@@ -21,12 +22,13 @@ pub const SEIZED_INDEX: u8 = 5;
 pub enum EngineMsg {
     // Root variants (0-4): sent by a transaction, at a proxy `(signer, E)` or at the actor itself.
     /// 0. Creates the config at the config actor, then `Accounting` and the protocol token's
-    ///    definition `(protocol_def(E, K), T)` with minter `K`, its genesis supply credited to
+    ///    definition `(protocol_def(E, K), T)`, mint authority `(K, T)`, its genesis supply sent to
     ///    `protocol_genesis.to` (none without a genesis). The config names that definition only
     ///    while `params.protocol_token_enabled`; `ref_oracle` fills the reference-oracle slot,
     ///    present iff `params.ref_oracle_enabled`. `ext` is the engine's reference-oracle and
     ///    relist parameters (Plan 10, R10-1). `clock_granularity_ms` is the step the clock's
-    ///    timestamp is read at, `1..=slack_ms + 1` (ruling R13-2), appended last.
+    ///    timestamp is read at, `1..=slack_ms + 1` (ruling R13-2). `host_kind` is which program
+    ///    `host` is (Plan 16 step 5), appended last.
     Init {
         salt: u64,
         params: Box<EngineParamsArgs>,
@@ -40,6 +42,7 @@ pub enum EngineMsg {
         protocol_genesis: Option<ProtocolGenesis>,
         ext: Box<EngineExtArgs>,
         clock_granularity_ms: u64,
+        host_kind: HostKind,
     },
     /// 1. Sets (or replaces) a collateral type's parameters, then observes the feed with the new
     ///    admin flag at the clock claim `now_ms` (row 2). `risk` is the type's Tier 2 parameters
@@ -60,10 +63,12 @@ pub enum EngineMsg {
         now_ms: u64,
     },
     /// 3. A bid on the auction `(config, position, nonce)`, root at the collateral actor
-    ///    `collateral_actor(E, config, collateral_def)`. `bidder` pays the charge from, and is paid
-    ///    the collateral to, its own holding `(bidder, T)`, so it must sign (rows 5-6).
+    ///    `collateral_actor(E, config, collateral_def)`. `bidder` pays the charge from its own
+    ///    holding `(bidder, T)`, so it must sign (rows 5-6); the collateral is paid to
+    ///    `collateral_to`'s holding (the bidder itself, or any other account it names).
     Bid {
         bidder: AccountId,
+        collateral_to: AccountId,
         config: AccountId,
         collateral_def: AccountId,
         position: AccountId,
@@ -73,11 +78,13 @@ pub enum EngineMsg {
         now_ms: u64,
     },
     /// 4. The owner claims the leftover collateral of a settled auction, root at the owner's
-    ///    proxy `(owner, E)` (row 8).
+    ///    proxy `(owner, E)` (row 8); it is paid to `to`'s holding (the owner itself, or any
+    ///    other account it names), appended last.
     ClaimLeftover {
         config: AccountId,
         position: AccountId,
         nonce: u64,
+        to: AccountId,
     },
 
     // Internal variants (5 and up).
@@ -101,6 +108,10 @@ pub enum EngineMsg {
         collateral: Box<CollateralState>,
         /// The host's minimum collateral ratio, in RAY, of this observation (Plan 11).
         min_cr_ray: u128,
+        /// What else the host's reply of this observation told, on a host kind whose seizure
+        /// needs it (Plan 16 step 5); `None` on the mock. Appended last. Boxed as in
+        /// `PendingObserve`; the bytes are those of the value itself.
+        host_seen: Option<Box<HostSeen>>,
     },
     /// 7. Config to `position`'s record: auction number `nonce`; the record asserts
     ///    `nonce == count`, then increments.
@@ -155,8 +166,10 @@ pub enum EngineMsg {
     /// 13. Collateral actor to auction: a bid with its observation context (rows 5-6): the bid
     ///     price `P`, the clock claim, the type's pause total after this (live) observation, and
     ///     the type's current `min_bid` and `chost` (v0.2.4 quotes with the current parameters).
+    ///     `bidder` pays, `collateral_to` is paid the collateral, as in the root `Bid`.
     BidCtx {
         bidder: AccountId,
+        collateral_to: AccountId,
         position: AccountId,
         nonce: u64,
         max_debt_in: u128,
@@ -266,10 +279,12 @@ pub enum EngineMsg {
         now_ms: u64,
     },
     /// 27. Root at `K` (row 11; v0.2.4 `take_surplus`): `taker` pays protocol tokens from its own
-    ///     holding (so it signs) for up to `amount_coin` stablecoin. `K` reads the clock to check
-    ///     the claim (ADR-083), probes the auction and sends it `SurplusTake`.
+    ///     holding (so it signs) for up to `amount_coin` stablecoin, paid to `coin_to`'s holding
+    ///     (the taker itself, or any other account it names). `K` reads the clock to check the
+    ///     claim (ADR-083), probes the auction and sends it `SurplusTake`.
     TakeSurplus {
         taker: AccountId,
+        coin_to: AccountId,
         config: AccountId,
         nonce: u64,
         amount_coin: u128,
@@ -293,9 +308,11 @@ pub enum EngineMsg {
         start_ms: u64,
         ref_ray: u128,
     },
-    /// 30. Config to its surplus auction: a take with the config's context.
+    /// 30. Config to its surplus auction: a take with the config's context; `taker` pays,
+    ///     `coin_to` is paid the stablecoin, as in the root `TakeSurplus`.
     SurplusTake {
         taker: AccountId,
+        coin_to: AccountId,
         amount_coin: u128,
         max_protocol_in: u128,
         now_ms: u64,
@@ -329,9 +346,11 @@ pub enum EngineMsg {
         now_ms: u64,
     },
     /// 35. Root at `K` (row 14; v0.2.4 `take_debt`): `taker` burns up to `amount_coin` of its own
-    ///     stablecoin (so it signs) for at least `min_protocol_out` freshly minted protocol tokens.
+    ///     stablecoin (so it signs) for at least `min_protocol_out` freshly minted protocol tokens,
+    ///     minted to `protocol_to`'s holding (the taker itself, or any other account it names).
     TakeDebt {
         taker: AccountId,
+        protocol_to: AccountId,
         config: AccountId,
         nonce: u64,
         amount_coin: u128,
@@ -353,9 +372,11 @@ pub enum EngineMsg {
         start_amount: u128,
         start_ms: u64,
     },
-    /// 38. Config to its debt auction: a take with the config's context.
+    /// 38. Config to its debt auction: a take with the config's context; `taker` pays,
+    ///     `protocol_to` is minted the protocol tokens, as in the root `TakeDebt`.
     DebtTake {
         taker: AccountId,
+        protocol_to: AccountId,
         amount_coin: u128,
         min_protocol_out: u128,
         now_ms: u64,
@@ -385,7 +406,7 @@ pub enum EngineMsg {
         now_ms: u64,
     },
     /// 42. Debt auction `nonce` to its config: mint `amount` to `to`. `K` accepts it only from
-    ///     `debt_actor(E, K, nonce)` and sends `MintTo` to its protocol definition (minter `K`).
+    ///     `debt_actor(E, K, nonce)` and sends the token's `Mint` at `(K, T)`, the mint authority.
     Mint {
         nonce: u64,
         to: AccountId,
@@ -463,6 +484,21 @@ pub enum EngineMsg {
     ///     `global_cap`) or empties its slot (`NoPendingChange` when empty). Sends nothing; an
     ///     apply is followed by the config's `Observe { now_ms }`, which checks the claim.
     CollateralPending { op: CollateralPendingOp },
+    /// 52. Root at the admin's proxy (ADR-092, decision D2 as ruled): a seeded
+    ///     `Probe { Config }`, then this message unseeded to the config, which checks the admin
+    ///     and that its host kind takes an oracle change (`InvalidConfig` on the mock kind),
+    ///     writes `oracle` as its price oracle with both reads pending, and reads the oracle
+    ///     and the host once each, as `Init` does: the oracle must answer with a price and the
+    ///     host's state must name exactly `oracle` (`OracleMismatch`), its stablecoin and its
+    ///     token (`HostMismatch`). Its recorded collateral actor, if any, gets an
+    ///     [`EngineMsg::OracleUpdate`]; `Proceed` ends it. Until the admin sends this the config
+    ///     keeps the oracle it has, whatever the host names. Applies at once, with no delay: the
+    ///     only oracle it can write is the one the host already judges health by.
+    AcceptHostOracle { salt: u64, oracle: Actor },
+    /// 53. Config to its recorded collateral actor, behind a seeded `Probe { Collateral }`, from
+    ///     `AcceptHostOracle`: the collateral actor accepts it only from its own config, writes
+    ///     `ctx.oracle` and sends nothing. Not sent while the config has no collateral type.
+    OracleUpdate { oracle: Actor },
 }
 
 /// The protocol token's genesis at `Init`: `supply` credited to `to`'s holding.
@@ -517,3 +553,7 @@ pub enum ClockReply {
 #[cfg(test)]
 #[path = "msg_tests.rs"]
 mod tests;
+
+#[cfg(test)]
+#[path = "msg_layout_tests.rs"]
+mod layout_tests;

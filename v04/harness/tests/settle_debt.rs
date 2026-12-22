@@ -19,8 +19,7 @@ use harness::{
     World, expect_revert, invariants,
     world::{Forward, SALT},
 };
-use lee::{Actor, PublicAccountEvidence};
-use token_core::{Definition, holding_seed};
+use lee::Actor;
 
 /// The shortfall [`World::book_shortfall`] books.
 const SHORTFALL: u128 = 10_000;
@@ -28,11 +27,7 @@ const SHORTFALL: u128 = 10_000;
 const DONATION: u128 = 300;
 
 fn stable_supply(w: &World) -> u128 {
-    w.chain
-        .raw_state(Actor::new(w.stable_def, w.token))
-        .and_then(|bytes| Definition::decode(&bytes))
-        .expect("the stablecoin definition")
-        .supply
+    w.supply(w.stable_def)
 }
 
 fn buffer_balance(w: &World) -> u128 {
@@ -54,10 +49,9 @@ fn settle_debt_burns_min_of_amount_buffer_and_settleable() {
     w.donate_stable(buffer, DONATION);
     assert_eq!(buffer_balance(&w), DONATION);
     let supply = stable_supply(&w);
-    assert!(w.buffer_evidence().is_empty(), "the buffer holding exists");
 
     let msg = w.settle_debt_msg(100);
-    w.send_system(&msg, "settler", &[]).expect("settles 100");
+    w.send_system(&msg, "settler").expect("settles 100");
     invariants::check(&w);
     let acc = w.accounting_state();
     assert_eq!(
@@ -69,7 +63,7 @@ fn settle_debt_burns_min_of_amount_buffer_and_settleable() {
 
     // The rest of the buffer, whatever the amount asked.
     let msg = w.settle_debt_msg(u128::MAX);
-    w.send_system(&msg, "", &[]).expect("settles the buffer");
+    w.send_system(&msg, "").expect("settles the buffer");
     invariants::check(&w);
     let acc = w.accounting_state();
     assert_eq!(
@@ -81,33 +75,39 @@ fn settle_debt_burns_min_of_amount_buffer_and_settleable() {
 
     // An empty buffer burns nothing and changes nothing.
     let before = w.chain.raw_state(w.accounting);
-    w.send_system(&msg, "", &[]).expect("burns 0");
+    w.send_system(&msg, "").expect("burns 0");
     invariants::check(&w);
     assert_eq!(w.chain.raw_state(w.accounting), before);
     assert_eq!(stable_supply(&w), supply - DONATION);
 }
 
-/// Review Focus 1: no bid has paid a penalty, so the buffer holding was never created. With the
-/// `Pda` evidence for it the read sees 0 and nothing burns; without it the transaction cannot
-/// admit the holding.
+/// Review Focus 1, on upstream's token (ADR-089; was
+/// `settle_debt_on_a_fresh_config_reads_an_absent_buffer_as_zero`): no bid has paid a penalty.
+/// `Init` initialised the buffer as an empty stablecoin holding, so it is admitted with no
+/// transaction evidence, the read sees 0 and nothing burns.
 #[test]
-fn settle_debt_on_a_fresh_config_reads_an_absent_buffer_as_zero() {
+fn settle_debt_on_a_fresh_config_reads_the_empty_buffer_as_zero() {
     let mut w = with_shortfall();
     let holding = w.holding(w.buffer().account_id, w.stable_def);
-    assert_eq!(w.chain.raw_state(holding), None, "no buffer holding yet");
+    let before = w.chain.raw_state(holding);
+    assert_eq!(
+        w.token_holding(holding.account_id)
+            .map(|h| (h.definition_id, h.balance)),
+        Some((w.stable_def, 0)),
+        "Init initialised the buffer"
+    );
     let (accounting, supply) = (w.chain.raw_state(w.accounting), stable_supply(&w));
     let msg = w.settle_debt_msg(u128::MAX);
 
-    expect_revert(w.send_system(&msg, "", &[]), "UnadmittedPublicActor");
-    assert_eq!(w.chain.raw_state(w.accounting), accounting);
-
-    let evidence = w.buffer_evidence();
-    assert_eq!(evidence.len(), 1, "Pda evidence for the absent holding");
-    w.send_system(&msg, "", &evidence)
-        .expect("reads the absent buffer as 0");
+    w.send_system(&msg, "")
+        .expect("reads the empty buffer as 0");
     invariants::check(&w);
     assert_eq!(w.chain.raw_state(w.accounting), accounting, "burns 0");
-    assert_eq!(w.chain.raw_state(holding), None, "the read creates nothing");
+    assert_eq!(
+        w.chain.raw_state(holding),
+        before,
+        "the read changes nothing"
+    );
     assert_eq!(stable_supply(&w), supply);
 }
 
@@ -159,21 +159,23 @@ fn system_message_from_a_rogue_config_cannot_reach_the_victim_accounting() {
         .expect("the attacker's own config");
     let (e, t, sdef) = (w.engine, w.token, w.stable_def);
     let rogue = config_actor(e, attacker, SALT);
-    let rogue_buffer = buffer_holding(e, t, rogue.account_id).account_id;
+    let rogue_buffer = buffer_holding(e, t, rogue.account_id);
+    assert_eq!(w.stable_balance(rogue_buffer.account_id), 0);
 
     // The rogue config's `System` lands on its own accounting, the victim's declared beside it.
     let msg = EngineMsg::SettleDebt {
         config: rogue.account_id,
         amount: u128::MAX,
     };
-    let mut actors = w.system_actors(&msg);
+    let mut actors = vec![
+        rogue,
+        accounting_actor(e, rogue.account_id),
+        rogue_buffer,
+        Actor::new(sdef, t),
+    ];
     actors.push(w.accounting);
-    let evidence = [PublicAccountEvidence::Pda {
-        program: t,
-        seed: holding_seed(rogue_buffer, sdef),
-    }];
     w.chain
-        .send_with_evidence(rogue, &actors, &[], &evidence, &msg)
+        .send(rogue, &actors, &[], &msg)
         .expect("K' settles on its own accounting");
     assert!(!w.chain.changed_actors().contains(&w.accounting));
     assert_eq!(

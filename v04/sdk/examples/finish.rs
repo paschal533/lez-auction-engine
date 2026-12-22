@@ -77,6 +77,7 @@ async fn bid(live: &mut Live, s: &Setup, d: &Deployment, open: &Open) -> Res<boo
     let bid_at = |now_ms| {
         let args = BidArgs {
             bidder: open.bidder,
+            collateral_to: open.bidder,
             collateral_def: s.collateral_def,
             position: open.position,
             nonce: open.nonce,
@@ -128,7 +129,7 @@ async fn finish(live: &mut Live, s: &Setup, d: &Deployment, open: &Open) -> Res<
     }
     if settled.leftover_claimable > settled.leftover_claimed {
         let claim =
-            sdk::plan_claim_leftover(d, s.collateral_def, open.owner, open.position, open.nonce)?;
+            sdk::plan_claim_leftover(d, (open.owner, open.owner), open.position, open.nonce)?;
         if !step(live, open.send, "engine: ClaimLeftover", &claim).await? {
             return Ok(false);
         }

@@ -152,6 +152,7 @@ fn init_and_set_engine_params_plans_declare_every_touched_actor() {
             protocol_genesis: None,
             ext: clamped,
             clock_granularity_ms: CLOCK_GRANULARITY_MS,
+            host_kind: sdk::HostKind::Mock,
         },
     )
     .expect("the init plan builds");

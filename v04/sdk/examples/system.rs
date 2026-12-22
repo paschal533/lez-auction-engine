@@ -137,6 +137,7 @@ async fn engine_up(live: &mut Live, s: &Setup, taker: AccountId, slack_ms: u64) 
         }),
         ext: risk_core::EngineExtArgs::legacy(),
         clock_granularity_ms: live.clock_granularity_ms,
+        host_kind: sdk::HostKind::Mock,
     };
     let init = sdk::plan_init(s.p.engine, admin.account, args)?;
     live.run("engine: Init", &init).await?;
@@ -202,6 +203,7 @@ async fn debt_auction(live: &mut Live, d: &Deployment, taker: AccountId, slack_m
     let take_at = |now_ms| {
         let take = TakeArgs {
             taker,
+            pay_to: taker,
             nonce: 0,
             amount_coin: auction.lot_left,
             limit: auction.start_amount,
@@ -232,6 +234,7 @@ async fn surplus_auction(
     let take_at = |now_ms| {
         let take = TakeArgs {
             taker,
+            pay_to: taker,
             nonce: 0,
             amount_coin: auction.lot_left,
             limit,

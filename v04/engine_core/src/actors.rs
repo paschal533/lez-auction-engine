@@ -1,10 +1,10 @@
 //! Actor and PDA helpers (design note §3). Seed bytes come from `auction_engine_params::seeds`
 //! with the v0.2.4 literals (ADR-020); `engine` is the deployed engine program's address, in place
 //! of the v0.2.4 image id. A `*_seed` is what the engine must grant when it moves or creates the
-//! actor; an actor is the derived account under the engine (or, for the vaults' and the buffer's
-//! token actors, the token program). Since ADR-062 those token actors are stateless proxies: the
-//! balance of `owner` in `definition` lives in its own token actor `token_core::holding_actor(T,
-//! owner, definition)`, which a debit through the proxy reaches by one more hop.
+//! actor; an actor is the derived account under the engine (or, for the vaults', the buffer's
+//! and the protocol sink's token actors, the token program). On upstream's token (ADR-089) such a
+//! token actor is the holding itself: one account holds one definition, and the engine
+//! initialises each of its holdings for the definition it expects before anything is paid in.
 
 use auction_engine_params::seeds::{combine_seeds, seed_from_str, u64_seed};
 use lee_core::{
@@ -81,10 +81,26 @@ pub fn protocol_def_seed(config: AccountId) -> PdaSeed {
 }
 
 /// The protocol token's definition account `pda(E, ["PROTOCOL", config])`; its definition state
-/// is the token actor `(protocol_def, T)`, minter `(config, E)`.
+/// is the token actor `(protocol_def, T)`, mint authority the config's account (the engine mints
+/// by a message to the config's own token actor `(config, T)` under its `CONFIG` seed).
 #[must_use]
 pub fn protocol_def(engine: AccountId, config: AccountId) -> AccountId {
     AccountId::for_public_pda(&engine, &protocol_def_seed(config))
+}
+
+/// `["PSINK", config]`: the protocol sink. New with upstream's token (Plan 16, F1): a `Burn`
+/// names no definition, so a protocol-token payment is pulled into this holding of the protocol
+/// token and burnt there, never at the payer's holding.
+#[must_use]
+pub fn protocol_sink_seed(config: AccountId) -> PdaSeed {
+    seed(&[&seed_from_str("PSINK"), config.value()])
+}
+
+/// The protocol sink `(pda(E, PSINK), T)`: the config's protocol-token holding, initialised at
+/// `Init`, empty between transactions, debited (burnt) under the `PSINK` seed.
+#[must_use]
+pub fn protocol_sink_holding(engine: AccountId, token: AccountId, config: AccountId) -> Actor {
+    actor_at(token, engine, &protocol_sink_seed(config))
 }
 
 /// Config actor `(pda(E, CONFIG), E)`.
@@ -122,15 +138,16 @@ pub fn auction_actor(
     actor_at(engine, engine, &auction_seed(config, position, nonce))
 }
 
-/// An auction's vault `(pda(E, VAULT), T)`, the owner token actor the engine debits through (its
-/// `VAULT` seed); its collateral is `holding_actor(T, vault.account_id, collateral_def)`.
+/// An auction's vault `(pda(E, VAULT), T)`: its collateral holding, initialised at `Liquidate`
+/// and debited under the `VAULT` seed.
 #[must_use]
 pub fn vault_holding(engine: AccountId, token: AccountId, auction: AccountId) -> Actor {
     actor_at(token, engine, &vault_seed(auction))
 }
 
-/// The surplus buffer `(pda(E, BUFFER), T)`, the owner token actor the engine debits through (its
-/// `BUFFER` seed); its stablecoin is `holding_actor(T, buffer.account_id, stable_def)`.
+/// The surplus buffer `(pda(E, BUFFER), T)`: the config's stablecoin holding, initialised at
+/// `Init` and debited under the `BUFFER` seed. Every stablecoin payment is pulled into it, and
+/// what must be destroyed is burnt there.
 #[must_use]
 pub fn buffer_holding(engine: AccountId, token: AccountId, config: AccountId) -> Actor {
     actor_at(token, engine, &buffer_seed(config))
@@ -154,8 +171,8 @@ pub fn surplus_actor(engine: AccountId, config: AccountId, nonce: u64) -> Actor 
     actor_at(engine, engine, &surplus_seed(config, nonce))
 }
 
-/// A surplus auction's vault `(pda(E, SURPVAULT), T)`, the owner actor the engine debits; its
-/// stablecoin is `holding_actor(T, vault.account_id, stable_def)`.
+/// A surplus auction's vault `(pda(E, SURPVAULT), T)`: its stablecoin holding, initialised at
+/// `StartSurplus` and debited under the `SURPVAULT` seed.
 #[must_use]
 pub fn surplus_vault_holding(engine: AccountId, token: AccountId, surplus: AccountId) -> Actor {
     actor_at(token, engine, &surplus_vault_seed(surplus))
@@ -249,6 +266,11 @@ mod tests {
                 debt_seed(config, 7),
                 sha(&[&lit("DEBT"), config.value(), &le(7)]),
             ),
+            // New with upstream's token (Plan 16, F1).
+            (
+                protocol_sink_seed(config),
+                sha(&[&lit("PSINK"), config.value()]),
+            ),
         ];
         for (seed, expected) in cases {
             assert_eq!(seed.as_bytes(), &expected);
@@ -292,6 +314,11 @@ mod tests {
             protocol_def(engine, config),
             derive(protocol_def_seed(config))
         );
+        let sink = protocol_sink_holding(engine, token, config);
+        assert_eq!(sink, Actor::new(derive(protocol_sink_seed(config)), token));
+        assert_ne!(sink, buffer_holding(engine, token, config));
+        assert_ne!(sink, protocol_sink_holding(engine, token, id(5)));
+        assert_ne!(sink.account_id, protocol_def(engine, config));
         let s = surplus_actor(engine, config, 3);
         assert_eq!(s, Actor::new(derive(surplus_seed(config, 3)), engine));
         assert_ne!(s, surplus_actor(engine, config, 4));

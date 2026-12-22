@@ -1,0 +1,3 @@
+# The link to the local lez-programs clone (see Cargo.toml); made by scripts/upstream-host-tests.sh.
+/lez-programs
+/target

@@ -13,7 +13,9 @@ members = [
     "sdk",
 ]
 # Guests build for riscv32im-risc0-zkvm-elf through risc0_build, as in LEZ's examples.
-exclude = ["programs/methods/guest"]
+# `upstream_host_tests` has its own lock: it needs the patched stablecoin from a local lez-programs
+# clone (see its Cargo.toml), which a default checkout does not have.
+exclude = ["programs/methods/guest", "upstream_host_tests"]
 
 [workspace.package]
 edition = "2024"
@@ -33,6 +35,10 @@ auction_engine_params = { path = "params", features = ["borsh"] }
 mock_host_core = { path = "programs/mock_host_core" }
 oracle_core = { path = "programs/oracle_core" }
 token_core = { path = "programs/token_core" }
+# Upstream's token (ADR-089), from lez-programs at the commit in patches/stablecoin-v04/UPSTREAM. Renamed:
+# our own `token_core` keeps its name until the port retires it (Plan 16, T5-1).
+upstream_token_core = { git = "https://github.com/logos-blockchain/lez-programs.git", rev = "1bcbaa2c3e58be66fc38f98f601664aa01a3d481", package = "token_core" }
+upstream_token_methods = { git = "https://github.com/logos-blockchain/lez-programs.git", rev = "1bcbaa2c3e58be66fc38f98f601664aa01a3d481", package = "token-methods" }
 harness = { path = "harness" }
 sdk = { path = "sdk" }
 # The sequencer client side, for the SDK's live half.

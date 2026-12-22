@@ -1,0 +1,86 @@
+# The engine against upstream's stablecoin with the four hook patches (patches/stablecoin-v04), and
+# upstream's oracle: the tests of the upstream host kind (Plan 16 step 5).
+#
+# A crate outside the `v04` workspace, with its own lock, because the patched stablecoin exists only
+# as upstream's pin plus our patches and is not published anywhere a git dependency could name. The
+# `v04` workspace neither builds nor resolves anything here, so a default checkout is unaffected.
+#
+# Run it with `v04/scripts/upstream-host-tests.sh <lez-programs clone>`: the script checks that the
+# clone is exactly the pin plus the patches, links it as `lez-programs` beside this file, and runs
+# `cargo test --locked` here. It fails, and never skips, when the clone is missing or differs.
+[package]
+name = "upstream_host_tests"
+version = "0.1.0"
+edition = "2024"
+license = "MIT OR Apache-2.0"
+publish = false
+
+[workspace]
+# The linked clone is its own workspace; without this Cargo takes this manifest for its root.
+exclude = ["lez-programs"]
+
+[dependencies]
+# ---- The patched stablecoin and upstream's oracle: the one place their source is named. ----------
+# `lez-programs` is a link the script makes to a local clone at the pin plus the patches. Once the
+# patched branch is published, replace `path = "lez-programs/programs/..."` in these four lines with
+# `git = "<fork>", rev = "<commit>"` and delete the link step from the script.
+stablecoin_core = { path = "lez-programs/programs/stablecoin/core" }
+stablecoin-methods = { path = "lez-programs/programs/stablecoin/methods" }
+twap_oracle_core = { path = "lez-programs/programs/twap_oracle/core" }
+twap-oracle-methods = { path = "lez-programs/programs/twap_oracle/methods" }
+# ---------------------------------------------------------------------------------------------------
+harness = { path = "../harness" }
+methods = { path = "../programs/methods" }
+engine_core = { path = "../engine_core" }
+risk_core = { path = "../risk_core", features = ["borsh", "presets"] }
+auction_engine_params = { path = "../params", features = ["borsh"] }
+# The SDK's plans are sent to the real stablecoin here (`tests/sdk_plans.rs`): the one place they
+# can be, since the `v04` workspace cannot hold the stablecoin.
+sdk = { path = "../sdk" }
+# The same sources as `v04/Cargo.toml` names.
+lee = { git = "https://github.com/logos-blockchain/logos-execution-zone.git", tag = "v0.4.1", features = ["test-utils"] }
+lee_core = { git = "https://github.com/logos-blockchain/logos-execution-zone.git", tag = "v0.4.1", features = ["host"] }
+clock_core = { git = "https://github.com/logos-blockchain/logos-execution-zone.git", tag = "v0.4.1" }
+upstream_token_core = { git = "https://github.com/logos-blockchain/lez-programs.git", rev = "1bcbaa2c3e58be66fc38f98f601664aa01a3d481", package = "token_core" }
+upstream_token_methods = { git = "https://github.com/logos-blockchain/lez-programs.git", rev = "1bcbaa2c3e58be66fc38f98f601664aa01a3d481", package = "token-methods" }
+borsh = { version = "1.5.7", features = ["derive"] }
+
+# `v04/Cargo.toml`'s patches (LEZ v0.4.1's own), so both locks resolve LEZ alike.
+[patch.crates-io]
+keccak = { git = "https://github.com/logos-blockchain/sponges", rev = "3a56e99771beedf04946eab21a4a62adc2951377" }
+curve25519-dalek = { git = "https://github.com/risc0/curve25519-dalek", rev = "385adda1fa3b66d9aaa8b8fcc99ddc324d33ba32" }
+crypto-bigint = { git = "https://github.com/risc0/RustCrypto-crypto-bigint", rev = "3ab63a6f1048833f7047d5a50532e4a4cc789384" }
+
+# The `v04` workspace's lint policy.
+[lints.rust]
+rust_2018_idioms = { level = "deny", priority = -1 }
+unsafe_code = "deny"
+
+[lints.clippy]
+correctness = { level = "deny", priority = -1 }
+suspicious  = { level = "deny", priority = -1 }
+perf        = { level = "deny", priority = -1 }
+style       = { level = "warn", priority = -1 }
+dbg_macro = "deny"
+todo = "deny"
+unimplemented = "deny"
+unwrap_used = "deny"
+allow_attributes = "warn"
+allow_attributes_without_reason = "deny"
+arithmetic_side_effects = "deny"
+indexing_slicing = "deny"
+as_conversions = "deny"
+cast_possible_truncation = "deny"
+cast_possible_wrap = "deny"
+cast_sign_loss = "deny"
+large_enum_variant = "deny"
+wildcard_enum_match_arm = "deny"
+module_name_repetitions = "allow"
+similar_names = "allow"
+
+[profile.dev]
+debug = "line-tables-only"
+
+[profile.test]
+debug = "line-tables-only"
+overflow-checks = true

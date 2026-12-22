@@ -2,10 +2,14 @@
 //! proxy `(owner, E)` forwards the claim to the auction, which accepts it only from exactly
 //! `(owner recorded at liquidation, E)` (v0.2.4 `NotOwner`), books
 //! `leftover_claimed = leftover_claimable` (v0.2.4 `NothingToClaim` unless settled with something
-//! left), then sweeps the whole vault to the owner's holding with
-//! `at_least = claimable − claimed` (VAULT seed, R-8b's token exception). The sweep pays any
-//! donation too (ADR-033) and replaces v0.2.4's vault read (design note §4.3 a).
+//! left), then transfers exactly `claimable − claimed` from the vault to the holding of the
+//! recipient `to` the owner named (its own, or any other account's; VAULT seed, R-8b's token
+//! exception). A vault below that amount fails the transfer; a donation stays in the vault
+//! (ADR-090, amending ADR-033). There is no vault read (design note §4.3 a). The vault is the
+//! auction's collateral holding `(pda(E, VAULT), T)` itself (upstream's token); `to` must
+//! already be a collateral holding and be declared, or the token's credit fails the transaction.
 
+use crate::{admin::engine, token};
 use auction_engine_params::EngineError;
 use engine_core::{
     actors::{vault_holding, vault_seed},
@@ -15,18 +19,14 @@ use engine_core::{
 };
 use lee_core::{
     account::{AccountId, Actor},
-    program::{ReceiveInput, Response, SyncMessage},
+    program::{ReceiveInput, Response},
 };
-use token_core::TokenMsg;
 
-use crate::admin::engine;
-
-/// At the auction `(config, position, nonce)`, from its owner's proxy.
+/// At the auction `(config, position, nonce)`, from its owner's proxy; the leftover goes to `to`.
 pub fn on_claim(
     input: &ReceiveInput,
-    config: AccountId,
-    position: AccountId,
-    nonce: u64,
+    (config, position, nonce): (AccountId, AccountId, u64),
+    to: AccountId,
 ) -> Response {
     let a = AuctionState::decode(input.pre_state.as_ref())
         .unwrap_or_else(|| fail(EngineError::WrongAccount("auction")));
@@ -37,12 +37,7 @@ pub fn on_claim(
     expect_from(input, Actor::new(a.owner, e), EngineError::NotOwner);
     let (next, amount) = claim(&a).unwrap_or_else(|err| fail(err));
     let me = input.receiver.account_id;
-    let sweep = TokenMsg::Sweep {
-        definition: a.collateral_def,
-        to: a.owner,
-        at_least: amount,
-    };
     let vault = vault_holding(e, a.token, me);
-    Response::set_state(next.encode())
-        .send(SyncMessage::new(vault, &sweep).with_pda_seeds([vault_seed(me)]))
+    let payout = token::transfer(vault, to, amount);
+    Response::set_state(next.encode()).send(payout.with_pda_seeds([vault_seed(me)]))
 }

@@ -11,12 +11,14 @@ on:
       - "v04/**"
       - "crates/auction_core/**"
       - "crates/auction_engine_params/**"
+      - "patches/stablecoin-v04/**"
       - ".github/workflows/v04.yml"
   pull_request:
     paths:
       - "v04/**"
       - "crates/auction_core/**"
       - "crates/auction_engine_params/**"
+      - "patches/stablecoin-v04/**"
       - ".github/workflows/v04.yml"
   workflow_dispatch:
 permissions:
@@ -38,6 +40,9 @@ jobs:
         working-directory: .
       # The 0.4 stablecoin patch series check's own tests: a throwaway upstream under /tmp, no network.
       - run: bash v04/scripts/tests/stablecoin_patches_test.sh
+        working-directory: .
+      # The script that makes CI's patched stablecoin clone, against a throwaway upstream: no network.
+      - run: bash v04/scripts/tests/stablecoin_fetch_test.sh
         working-directory: .
       - run: scripts/ci/free-disk.sh
         working-directory: .
@@ -78,3 +83,49 @@ jobs:
       - run: cargo test --locked -p sdk --features session
         env:
           RISC0_DEV_MODE: "1"
+  # The engine against upstream's patched 0.4 stablecoin (ADR-092, decision D1 as ruled on
+  # 2026-12-22): the crate v04/upstream_host_tests, which the `v04` workspace excludes because the
+  # patched stablecoin is published nowhere. This job makes it: the one commit pinned in
+  # patches/stablecoin-v04/UPSTREAM is fetched from upstream's public repository and the four
+  # patches of that folder are applied (v04/scripts/fetch-patched-stablecoin.sh). No fork, no
+  # copied code. v04/scripts/upstream-host-tests.sh then proves the clone is the pin plus the
+  # series, links it and runs `cargo test --locked` in the crate; it fails, and never skips, when
+  # the clone differs. Its own job: a second target directory with upstream's guests would not
+  # fit beside the workspace's on one runner.
+  upstream-host:
+    runs-on: ubuntu-22.04
+    timeout-minutes: 180
+    env:
+      CARGO_BUILD_JOBS: "2"
+    defaults:
+      run:
+        working-directory: v04
+    steps:
+      - uses: actions/checkout@v4
+        with: { persist-credentials: false }
+      - run: scripts/ci/free-disk.sh
+        working-directory: .
+      - run: sudo apt-get update && sudo apt-get install -y --no-install-recommends clang libclang-dev pkg-config libssl-dev libpcsclite-dev
+      # Reads v04/upstream_host_tests/rust-toolchain.toml (channel 1.98.1, as the workspace's).
+      - name: Rust 1.98.1 from the toolchain file
+        working-directory: v04/upstream_host_tests
+        run: |
+          rustup toolchain install || rustup toolchain install 1.98.1 --profile default
+          cargo --version | grep -q "1.98.1"
+      - uses: ./.github/actions/install-risc0
+        with: { r0vm: "3.1.0" }
+      - uses: Swatinem/rust-cache@v2
+        with: { workspaces: v04/upstream_host_tests, shared-key: v04-upstream-host }
+      - name: lez-programs at the pin, with the hook patches
+        working-directory: .
+        run: bash v04/scripts/fetch-patched-stablecoin.sh "$RUNNER_TEMP/lez-programs"
+      # Dev mode, as the workspace's tests: the guests execute and no real proof is made.
+      - name: the upstream host kind tests
+        run: bash scripts/upstream-host-tests.sh "$RUNNER_TEMP/lez-programs"
+        env:
+          RISC0_DEV_MODE: "1"
+      # After the tests: the crate's path dependencies resolve only once the script has linked the clone.
+      - run: cargo fmt -p upstream_host_tests -- --check
+        working-directory: v04/upstream_host_tests
+      - run: RISC0_SKIP_BUILD=1 cargo clippy --locked --all-targets -- -D warnings
+        working-directory: v04/upstream_host_tests

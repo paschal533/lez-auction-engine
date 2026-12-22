@@ -3,11 +3,13 @@
 //! caller-supplied account list.
 //!
 //! - `proxy`: root `Init` / `SetEngineParams` / `SetSlack` / `SetCollateral` / `SetPauseLevel` /
-//!   `CancelPending` / `Liquidate` / `ClaimLeftover` / `SettleEmpty` at the signer's own engine
+//!   `CancelPending` / `AcceptHostOracle` / `Liquidate` / `ClaimLeftover` / `SettleEmpty` at the signer's own engine
 //!   actor `(signer, E)`, forwarded only if the signer signed (Proxy block).
-//! - `admin`: the config, accounting and collateral handlers of `Init` / `SetEngineParams` /
-//!   `SetCollateral` (with the protocol definition, `AssertCapAtMost` and `AssertSystemIdle`),
-//!   each accepting only the one actor that may send it (Relay block, whole-actor checks).
+//! - `admin`: the config, accounting and collateral handlers of `SetEngineParams` / `SetSlack` /
+//!   `SetCollateral` (with `AssertCapAtMost` and `AssertSystemIdle`), each accepting only the
+//!   one actor that may send it (Relay block, whole-actor checks).
+//! - `init`: the config's `Init` and `InitReads` (the oracle and host reads, the accounting, the
+//!   protocol definition).
 //! - `read`: the config's oracle read at `Init` (Read block), the `Proceed` sentinels, and the
 //!   routing of every `StateReply` to the actor kind awaiting it.
 //! - `observe`: the collateral actor's Observe block (host, oracle and clock reads,
@@ -28,7 +30,13 @@
 //!   config's `Mint` (variants 34-42, one [`debt::dispatch`] call).
 //! - `pause`: the config's `SetPauseLevel` and the collateral actor's `PauseLevelUpdate`
 //!   (ADR-073); the gates themselves are `engine_core::gate`.
-//! - `grants`: the payer's token-actor grant lent on the `Bid` and take paths (ADR-084).
+//! - `grants`: the payer's token-actor grant lent on the `Bid` and take paths (ADR-084), and
+//!   the genesis holder's at `Init`.
+//! - `genesis`: the config's token sends at `Init`: the protocol definition, the buffer and the
+//!   protocol sink.
+//! - `token`: every message to the token program (upstream's, ADR-089) and every token state
+//!   read.
+//! - `host`: every message to the host and to the oracles, and every reply of theirs.
 //! - `pending`: the pending slots (spec §3.8): queueing a loosening admin change at the config,
 //!   root `ApplyPending`, the admin's `CancelPending`, and the collateral actor's
 //!   `CollateralPending`.
@@ -46,8 +54,14 @@ mod bid;
 mod claim;
 #[path = "engine/debt.rs"]
 mod debt;
+#[path = "engine/genesis.rs"]
+mod genesis;
 #[path = "engine/grants.rs"]
 mod grants;
+#[path = "engine/host.rs"]
+mod host;
+#[path = "engine/init.rs"]
+mod init;
 #[path = "engine/liquidate.rs"]
 mod liquidate;
 #[path = "engine/observe.rs"]
@@ -66,6 +80,8 @@ mod settle;
 mod surplus;
 #[path = "engine/system.rs"]
 mod system;
+#[path = "engine/token.rs"]
+mod token;
 
 use borsh::BorshDeserialize;
 use engine_core::{
@@ -89,7 +105,7 @@ fn handle_message(input: &ReceiveInput) -> Response {
         return response;
     }
     match message {
-        EngineMsg::Init { .. } => admin::on_init(input, &message),
+        EngineMsg::Init { .. } => init::on_init(input, &message),
         EngineMsg::SetCollateral {
             salt,
             collateral_def,
@@ -113,7 +129,7 @@ fn handle_message(input: &ReceiveInput) -> Response {
             now_ms,
             loosen_delay_ms,
         ),
-        EngineMsg::InitReads => admin::on_init_reads(input),
+        EngineMsg::InitReads => init::on_init_reads(input),
         EngineMsg::Observe { now_ms } => observe::on_observe(input, now_ms),
         EngineMsg::Probe { kind } => proxy::probe(input, kind),
         EngineMsg::Liquidate {
@@ -141,6 +157,7 @@ fn handle_message(input: &ReceiveInput) -> Response {
             price_ray,
             collateral,
             min_cr_ray,
+            host_seen,
         } => liquidate::on_liq_ctx(
             input,
             &liquidate::LiqCtx {
@@ -150,6 +167,7 @@ fn handle_message(input: &ReceiveInput) -> Response {
                 now_ms,
                 price_ray,
                 min_cr_ray,
+                host_seen,
             },
             *collateral,
         ),
@@ -215,6 +233,7 @@ fn handle_message(input: &ReceiveInput) -> Response {
         EngineMsg::Finish => auction::on_finish(input),
         EngineMsg::Bid {
             bidder,
+            collateral_to,
             config,
             collateral_def,
             position,
@@ -231,6 +250,7 @@ fn handle_message(input: &ReceiveInput) -> Response {
             },
             BidRequestRec {
                 bidder,
+                collateral_to,
                 position,
                 nonce,
                 max_debt_in,
@@ -239,6 +259,7 @@ fn handle_message(input: &ReceiveInput) -> Response {
         ),
         EngineMsg::BidCtx {
             bidder,
+            collateral_to,
             position,
             nonce,
             max_debt_in,
@@ -254,6 +275,7 @@ fn handle_message(input: &ReceiveInput) -> Response {
             input,
             &bid::BidCtxArgs {
                 bidder,
+                collateral_to,
                 position,
                 nonce,
                 quote: BidQuote {
@@ -295,7 +317,8 @@ fn handle_message(input: &ReceiveInput) -> Response {
             config,
             position,
             nonce,
-        } => claim::on_claim(input, config, position, nonce),
+            to,
+        } => claim::on_claim(input, (config, position, nonce), to),
         EngineMsg::SettleEmpty {
             config,
             position,
@@ -307,6 +330,10 @@ fn handle_message(input: &ReceiveInput) -> Response {
             slack_ms,
             clock_granularity_ms,
         } => admin::on_slack_update(input, slack_ms, clock_granularity_ms),
+        EngineMsg::AcceptHostOracle { salt, oracle } => {
+            admin::on_accept_host_oracle(input, salt, oracle)
+        }
+        EngineMsg::OracleUpdate { oracle } => admin::on_oracle_update(input, oracle),
         EngineMsg::SetPauseLevel { .. } => pause::on_set_pause_level(input, &message),
         EngineMsg::PauseLevelUpdate { level } => pause::on_pause_level_update(input, level),
         EngineMsg::ObserveFeed {
@@ -327,6 +354,7 @@ fn handle_message(input: &ReceiveInput) -> Response {
         } => surplus::on_start(input, config, nonce, now_ms),
         EngineMsg::TakeSurplus {
             taker,
+            coin_to,
             config,
             nonce,
             amount_coin,
@@ -337,6 +365,7 @@ fn handle_message(input: &ReceiveInput) -> Response {
             (config, nonce),
             &surplus::TakeArgs {
                 taker,
+                coin_to,
                 amount_coin,
                 max_protocol_in,
                 now_ms,
@@ -356,6 +385,7 @@ fn handle_message(input: &ReceiveInput) -> Response {
         } => surplus::on_open(input, (config, nonce), lot, start_ms, ref_ray),
         EngineMsg::SurplusTake {
             taker,
+            coin_to,
             amount_coin,
             max_protocol_in,
             now_ms,
@@ -364,6 +394,7 @@ fn handle_message(input: &ReceiveInput) -> Response {
             input,
             &surplus::TakeArgs {
                 taker,
+                coin_to,
                 amount_coin,
                 max_protocol_in,
                 now_ms,

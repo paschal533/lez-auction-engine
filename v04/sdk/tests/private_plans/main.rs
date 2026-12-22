@@ -40,6 +40,7 @@ fn deployment() -> Deployment {
         admin: id(0xAD),
         salt: 7,
         host: Actor::new(id(0x40), id(0x41)),
+        host_kind: sdk::HostKind::Mock,
         token: id(0x70),
         stable_def: id(0x51),
         oracle: Actor::new(id(0x0A), id(0x0B)),
@@ -90,6 +91,7 @@ fn one_time(byte: u8) -> OneTime {
 fn bid() -> BidArgs {
     BidArgs {
         bidder: id(0),
+        collateral_to: id(0),
         collateral_def: collateral_def(),
         position: id(0x50),
         nonce: 1,

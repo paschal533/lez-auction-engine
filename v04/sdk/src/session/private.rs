@@ -6,6 +6,9 @@
 //! declared fee, its gas limit and `max_fee`; for an in-proof fee, `refund_to: None` and a tip of
 //! 0; a fresh random seed in each private witness; and the signers' nonces and zone signature.
 //!
+//! Our token's private holdings: not valid against the engine on upstream's token until Plan 16
+//! step 7 (see [`crate::private`]).
+//!
 //! Proofs: `lee::execute_and_prove` over a catalog of the programs the plan touches, loaded from
 //! the chain (the deployed guests, so a private holding's binding names the deployed token
 //! program), against the sequencer's current public state. Under `RISC0_DEV_MODE=1` the circuit and

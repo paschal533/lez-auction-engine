@@ -2,7 +2,9 @@
 //! v0.2.4 `set_engine_params`) and the permissionless `ObserveFeed` (row 3), with
 //! `harness::invariants::check` after every send.
 //!
-//! Every `Init` creates the protocol definition `(protocol_def(E, K), T)` with minter `K`; the
+//! Every `Init` creates the protocol definition `(protocol_def(E, K), T)` on upstream's token with
+//! the config's token actor `(K, T)` as its mint authority (the authority is an account id: `K`'s);
+//! the
 //! config names it only while `protocol_token_enabled`. `SetEngineParams` goes through the admin's
 //! proxy; the config asks its recorded collateral type to check its cap (`AssertCapAtMost`) and,
 //! when a locked field changes, the accounting to confirm no system auction is live
@@ -24,7 +26,6 @@ use harness::{
 };
 use lee::{AccountId, Actor};
 use risk_core::{RiskArgs, RiskError};
-use token_core::{Definition, TokenMsg};
 
 /// The genesis supply of the protocol token.
 const GENESIS: u128 = 10_000;
@@ -49,10 +50,17 @@ fn collateral_state(w: &World) -> CollateralState {
         .expect("a collateral state")
 }
 
-fn definition(w: &World) -> Option<Definition> {
-    w.chain
-        .raw_state(Actor::new(w.protocol_def(), w.token))
-        .map(|bytes| Definition::decode(&bytes).expect("a token definition"))
+/// The protocol definition's supply and its mint authority, read from the definition's own state
+/// on upstream's token; `None` before `Init`.
+fn definition(w: &World) -> Option<(u128, Option<AccountId>)> {
+    let protocol_def = w.protocol_def();
+    w.try_supply(protocol_def)
+        .map(|supply| (supply, w.mint_authority(protocol_def)))
+}
+
+/// A protocol definition of `supply` whose mint authority is exactly the account of `(K, T)`.
+fn minted_by_k(w: &World, supply: u128) -> Option<(u128, Option<AccountId>)> {
+    Some((supply, Some(w.config.account_id)))
 }
 
 /// `World::bare()` initialised with `params`, the protocol token's genesis going to a fresh
@@ -99,7 +107,7 @@ fn expect_err(result: Result<(), String>, err: EngineError) {
 }
 
 #[test]
-fn init_creates_the_protocol_definition_with_minter_k() {
+fn init_creates_the_protocol_definition_with_mint_authority_k() {
     let enabled = EngineParamsArgs {
         protocol_token_enabled: true,
         ..World::engine_params()
@@ -108,55 +116,62 @@ fn init_creates_the_protocol_definition_with_minter_k() {
     let protocol_def = w.protocol_def();
     assert_eq!(
         definition(&w),
-        Some(Definition::new(GENESIS, Some(w.config))),
-        "minter is the config actor K"
+        minted_by_k(&w, GENESIS),
+        "the mint authority is the config's token actor (K, T)"
     );
+    // The stablecoin's mint authority is the host's PDA for this params actor, nothing else.
+    assert_eq!(
+        w.mint_authority(w.stable_def),
+        Some(mock_host_core::mint_authority_id(
+            w.host_prog,
+            w.params.account_id
+        )),
+        "the stablecoin is minted only through the host's mint authority"
+    );
+    assert_ne!(w.mint_authority(w.stable_def), Some(w.params.account_id));
     assert_eq!(w.balance(taker, protocol_def), GENESIS);
     assert_eq!(config_state(&w).protocol_token, Some(protocol_def));
 
     // Disabled: the config names no protocol token, but the definition exists all the same.
     let (w, taker) = initialised_with(World::engine_params());
     assert_eq!(config_state(&w).protocol_token, None);
-    assert_eq!(
-        definition(&w),
-        Some(Definition::new(GENESIS, Some(w.config)))
-    );
+    assert_eq!(definition(&w), minted_by_k(&w, GENESIS));
     assert_eq!(w.balance(taker, w.protocol_def()), GENESIS);
 
     // Without a genesis the definition starts with no supply.
     let w = configured();
-    assert_eq!(definition(&w), Some(Definition::new(0, Some(w.config))));
+    assert_eq!(definition(&w), minted_by_k(&w, 0));
 }
 
 #[test]
 fn protocol_definition_cannot_be_pre_blocked() {
     let mut w = World::bare();
     let protocol_def = w.protocol_def();
-    // The whale credits the derivable definition account before `Init` (ADR-062: the credit
-    // lands in the account's holding of the collateral, never at `(protocol_def, T)`).
-    let whale = Actor::new(w.whale, w.token);
-    let transfer = TokenMsg::Transfer {
+    let at = Actor::new(protocol_def, w.token);
+    // On upstream's token (ADR-089) one account holds one token state, so a state at the
+    // derivable definition account would block `Init`. Nobody can put one there: a credit needs
+    // an initialised holding, and only the account itself authorises its initialisation.
+    w.chain.fund(protocol_def, 1);
+    expect_revert(
+        w.transfer(w.whale, w.collateral_def, protocol_def, 1),
+        "recipient has no token holding; initialize it first",
+    );
+    let initialize = upstream_token_core::Message::InitializeHolding {
         definition: w.collateral_def,
-        to: protocol_def,
-        amount: 1,
     };
-    let actors = [
-        whale,
-        w.holding(w.whale, w.collateral_def),
-        w.holding(protocol_def, w.collateral_def),
-    ];
-    let key = w.whale_key.clone();
-    w.chain
-        .send(whale, &actors, &[&key], &transfer)
-        .expect("anyone may credit the derivable account");
-    assert_eq!(w.balance(protocol_def, w.collateral_def), 1);
-    assert_eq!(definition(&w), None);
+    let cdef = Actor::new(w.collateral_def, w.token);
+    let whale_key = w.whale_key.clone();
+    expect_revert(
+        w.chain.send(at, &[at, cdef], &[&whale_key], &initialize),
+        "holding account must authorize its initialization",
+    );
+    assert_eq!(w.chain.raw_state(at), None);
 
     let (key, init) = (w.admin_key.clone(), w.init_msg());
     w.send_engine(w.admin, &[&key], &init)
-        .expect("the credit does not block Init");
+        .expect("the refused credit and initialisation leave Init unblocked");
     invariants::check(&w);
-    assert_eq!(definition(&w), Some(Definition::new(0, Some(w.config))));
+    assert_eq!(definition(&w), minted_by_k(&w, 0));
 }
 
 #[test]

@@ -1,25 +1,33 @@
 //! Plans: the root actor, declared actors, signers, admission evidence and message bytes of one
 //! engine instruction, built from `engine_core::actors` and the deployment read from state.
 //!
-//! Token actors (ADR-062): a plan declares the owner token actors `(owner, T)` it debits through
-//! and every per-definition holding `holding_actor(T, owner, definition)` it debits or credits.
+//! Token actors (ADR-089, Plan 16): the engine runs on upstream's token, where one account holds
+//! one definition and the holding is the account's own token actor `(account, T)`
+//! ([`Deployment::holding`]). A plan declares the holding that pays (its account signs), every
+//! holding the run credits, the definition a burn, a mint or an initialisation asks, and the
+//! engine's own holdings (buffer, protocol sink, vaults). Every recipient a plan names (a bid's
+//! `collateral_to`, a claim's `to`, a take's `pay_to`, the keeper of a liquidation) is a *holding
+//! account* that already holds the right definition: the token does not create a holding on its
+//! first credit, and a credit to an account that holds nothing, or another definition, fails the
+//! whole transaction. A recipient the plan did not declare is refused at settlement
+//! (`UnboundAsyncDestination`), which simulation does not see: the token's credit is an async
+//! message.
 //!
 //! Evidence rule (settlement admits signers ∪ accounts that exist ∪ accounts a message's PDA seed
 //! grants ∪ accounts proven public by evidence): no plan in this module carries evidence (the
-//! system plans in [`crate::system`] carry a `Pda` for an absent buffer holding and, on the timed
-//! ones, the caller-supplied evidence for an absent reference-oracle account). A fresh
-//! holding is a token PDA that the token program's `Credit` grants with its `HOLDING` seed; the
-//! engine's vault and buffer token actors are granted by the engine's own seeds on the messages
-//! that debit them; engine actors written by their own seed-granted messages need none (S9). No
-//! plan here touches a fresh non-signer plain account, so none here carries
-//! `PublicAccountEvidence::Key`.
+//! timed system plans in [`crate::system`] carry the caller-supplied evidence for an absent
+//! reference-oracle account). The engine's holdings sit at PDAs its own seeds grant on the
+//! messages that initialise or debit them; the buffer and the protocol sink exist from `Init` on;
+//! engine actors written by their own seed-granted messages need none (S9). No plan here touches
+//! a fresh non-signer plain account, so none here carries `PublicAccountEvidence::Key`.
 //!
 //! Authority (ruling R13-9, least privilege): a plan marks [`Authority::Signer`] only on its
 //! signer's engine proxy `(signer, E)` (the root of an admin, keeper or owner instruction) and, for
-//! a payer whose tokens the engine debits, on that payer's token actor `(payer, T)`; every other
-//! declared actor is [`Authority::None`]. A root holds a grant only over the actors marked
-//! `Signer`, and LEZ refuses a `Signer` mark on an account that does not sign, so a plan marks
-//! only its own signer's actor. Fee payment is separate: LEZ reserves the fee from the declared
+//! a payer whose tokens the engine debits, on that payer's token actor `(payer, T)`; `Init` also
+//! marks the holding the protocol token's first supply is written to, whose account signs too;
+//! every other declared actor is [`Authority::None`]. A root holds a grant only over the actors
+//! marked `Signer`, and LEZ refuses a `Signer` mark on an account that does not sign, so a plan
+//! marks only its own signers' actors. Fee payment is separate: LEZ reserves the fee from the declared
 //! payer in its own settlement invocation, authorised by the fee declaration and the payer's
 //! signature, never by a mark on the plan's actors.
 //!
@@ -35,9 +43,10 @@ use auction_engine_params::args::{CollateralArgs, EngineParamsArgs};
 use engine_core::{
     actors::{
         accounting_actor, auction_actor, buffer_holding, collateral_actor, config_actor,
-        debt_actor, protocol_def, record_actor, surplus_actor, surplus_vault_holding,
-        vault_holding,
+        debt_actor, protocol_def, protocol_sink_holding, record_actor, surplus_actor,
+        surplus_vault_holding, vault_holding,
     },
+    host::HostKind,
     msg::{EngineMsg, ProtocolGenesis},
     state::ConfigState,
 };
@@ -112,6 +121,10 @@ pub(crate) enum Marks {
     /// The payer's account signs; the plan marks its token actor `(payer, T)`, the one actor the
     /// engine forwards the payer's grant to for the token debit.
     Payer(Actor),
+    /// `Init`: the admin's account signs and the plan marks its proxy; the account that receives
+    /// the protocol token's first supply signs too (once, if it is the admin itself) and the plan
+    /// marks its token actor `holding`, which the token writes only if it authorises.
+    Init { proxy: Actor, holding: Actor },
 }
 
 impl Marks {
@@ -120,6 +133,13 @@ impl Marks {
         match self {
             Self::Nobody => (Vec::new(), Vec::new()),
             Self::Proxy(actor) | Self::Payer(actor) => (vec![actor.account_id], vec![actor]),
+            Self::Init { proxy, holding } => {
+                let mut signers = vec![proxy.account_id];
+                if holding.account_id != proxy.account_id {
+                    signers.push(holding.account_id);
+                }
+                (signers, vec![proxy, holding])
+            }
         }
     }
 }
@@ -156,8 +176,11 @@ pub struct Deployment {
     pub config: Actor,
     pub admin: AccountId,
     pub salt: u64,
-    /// The bound host's params actor.
+    /// The bound host actor: on the mock kind its params actor, on upstream's kind the
+    /// stablecoin's engine actor ([`crate::upstream::stablecoin_engine`]).
     pub host: Actor,
+    /// Which program the host is, as the config recorded it at `Init`.
+    pub host_kind: HostKind,
     /// The token program `T`.
     pub token: AccountId,
     pub stable_def: AccountId,
@@ -206,6 +229,7 @@ impl Deployment {
             admin: state.admin,
             salt: state.salt,
             host: state.host,
+            host_kind: state.host_kind,
             token: state.token,
             stable_def: state.stablecoin_definition_id,
             oracle: state.oracle,
@@ -239,16 +263,15 @@ impl Deployment {
         auction_actor(self.engine, self.config.account_id, position, nonce)
     }
 
-    /// The vault's token actor of auction `nonce` of `position` (its collateral is
-    /// `holding_of(vault.account_id, collateral_def)`).
+    /// The vault of auction `nonce` of `position`: the collateral holding itself, which the
+    /// engine initialises at `Liquidate`.
     #[must_use]
     pub fn vault(&self, position: AccountId, nonce: u64) -> Actor {
         let auction = self.auction(position, nonce).account_id;
         vault_holding(self.engine, self.token, auction)
     }
 
-    /// The surplus buffer's token actor (its stablecoin is
-    /// `holding_of(buffer.account_id, stable_def)`).
+    /// The surplus buffer: the stablecoin holding itself, which the engine initialises at `Init`.
     #[must_use]
     pub fn buffer(&self) -> Actor {
         buffer_holding(self.engine, self.token, self.config.account_id)
@@ -260,8 +283,8 @@ impl Deployment {
         surplus_actor(self.engine, self.config.account_id, nonce)
     }
 
-    /// The surplus auction `nonce`'s vault token actor (its stablecoin is
-    /// `holding_of(surplus_vault.account_id, stable_def)`).
+    /// The surplus auction `nonce`'s vault: the stablecoin holding itself, which the engine
+    /// initialises at `StartSurplus`.
     #[must_use]
     pub fn surplus_vault(&self, nonce: u64) -> Actor {
         surplus_vault_holding(self.engine, self.token, self.surplus(nonce).account_id)
@@ -273,14 +296,30 @@ impl Deployment {
         debt_actor(self.engine, self.config.account_id, nonce)
     }
 
-    /// `account`'s own token actor `(account, T)`, the stateless proxy its debits go through.
+    /// `account`'s own token actor `(account, T)`: on upstream's token the holding itself, of
+    /// the one definition the account holds (or the definition's own actor).
     #[must_use]
     pub fn holding(&self, account: AccountId) -> Actor {
         Actor::new(account, self.token)
     }
 
-    /// `owner`'s holding of `definition`, `holding_actor(T, owner, definition)`: where the
-    /// balance lives (ADR-062).
+    /// The protocol sink: the engine's protocol-token holding, into which a surplus take's
+    /// payment is pulled and burnt.
+    #[must_use]
+    pub fn protocol_sink(&self) -> Actor {
+        protocol_sink_holding(self.engine, self.token, self.config.account_id)
+    }
+
+    /// The protocol token's mint authority: the config's own token actor `(K, T)`, through which
+    /// a debt take mints. It keeps no state.
+    #[must_use]
+    pub fn mint_authority(&self) -> Actor {
+        Actor::new(self.config.account_id, self.token)
+    }
+
+    /// `owner`'s holding of `definition` on *our* token, `holding_actor(T, owner, definition)`
+    /// (ADR-062). Used only by the private path ([`crate::private`]); it names nothing on
+    /// upstream's token, which the engine runs on (Plan 16 step 7).
     #[must_use]
     pub fn holding_of(&self, owner: AccountId, definition: AccountId) -> Actor {
         holding_actor(self.token, owner, definition)
@@ -306,18 +345,25 @@ pub struct InitArgs {
     pub slack_ms: u64,
     /// The reference oracle, present iff `params.ref_oracle_enabled`.
     pub ref_oracle: Option<Actor>,
-    /// The protocol token's genesis supply and recipient, if any.
+    /// The protocol token's genesis supply and recipient, if any. The recipient's own account
+    /// becomes the protocol holding: it must hold nothing under the token program, and it signs.
     pub protocol_genesis: Option<ProtocolGenesis>,
     /// The engine's reference-oracle and relist parameters (Plan 10, R10-1).
     pub ext: EngineExtArgs,
     /// The step the engine reads the clock in, ms (ruling R13-2), in `1..=slack_ms + 1`; see
     /// [`recommended_clock_granularity`].
     pub clock_granularity_ms: u64,
+    /// Which program `host` is. The config keeps it for its life, and `Init` is refused unless
+    /// the host and the oracle answer as that kind. On [`HostKind::UpstreamStablecoin`] the
+    /// other fields are those [`crate::upstream`] describes, and `clock` must be the chain's
+    /// clock actor.
+    pub host_kind: HostKind,
 }
 
 /// The keeper's `Liquidate`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct LiquidateArgs {
+    /// Signs; its own account is the collateral holding the keeper reward is paid to.
     pub keeper: AccountId,
     pub collateral_def: AccountId,
     pub position: AccountId,
@@ -330,7 +376,11 @@ pub struct LiquidateArgs {
 /// A bidder's `Bid`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct BidArgs {
+    /// The stablecoin holding account that pays the charge, and signs.
     pub bidder: AccountId,
+    /// The collateral holding account that is paid; it must already hold the collateral
+    /// definition, and is never the bidder (one account holds one definition).
+    pub collateral_to: AccountId,
     pub collateral_def: AccountId,
     pub position: AccountId,
     pub nonce: u64,
@@ -340,10 +390,14 @@ pub struct BidArgs {
     pub now_ms: u64,
 }
 
-/// `Init` at the admin's proxy `(admin, E)`, signed by the admin: proxy, config, oracle, host
-/// params (whose parameters the config checks, ADR-065), accounting, the protocol definition
-/// `(protocol_def(E, K), T)` and, with a genesis, its recipient's holding (a fresh holding is
-/// granted by the token's `Credit`, so no evidence).
+/// `Init` at the admin's proxy `(admin, E)`: proxy, config, oracle, host params (whose parameters
+/// the config checks, ADR-065), accounting, the protocol definition `(protocol_def(E, K), T)`,
+/// the holding its first supply is written to, the stablecoin definition (the buffer's
+/// initialisation asks it), the buffer and the protocol sink.
+///
+/// The first holding is the genesis recipient's own account, or with no genesis the admin's
+/// (left an empty protocol holding). It must hold nothing under the token program. Its account
+/// signs beside the admin, and the plan marks its token actor beside the admin's proxy.
 ///
 /// # Errors
 /// [`SdkError::Encode`] if the message does not encode.
@@ -352,18 +406,20 @@ pub fn plan_init(engine: AccountId, admin: AccountId, args: InitArgs) -> Result<
     let accounting = accounting_actor(engine, config.account_id);
     let proxy = Actor::new(admin, engine);
     let definition = protocol_def(engine, config.account_id);
-    let mut actors = vec![
+    let first = args.protocol_genesis.map_or(admin, |genesis| genesis.to);
+    let holding = Actor::new(first, args.token);
+    let actors = vec![
         proxy,
         config,
         args.oracle,
         args.host,
         accounting,
         Actor::new(definition, args.token),
+        holding,
+        Actor::new(args.stable_def, args.token),
+        buffer_holding(engine, args.token, config.account_id),
+        protocol_sink_holding(engine, args.token, config.account_id),
     ];
-    actors.extend(
-        args.protocol_genesis
-            .map(|genesis| holding_actor(args.token, genesis.to, definition)),
-    );
     let msg = EngineMsg::Init {
         salt: args.salt,
         params: Box::new(args.params),
@@ -377,8 +433,10 @@ pub fn plan_init(engine: AccountId, admin: AccountId, args: InitArgs) -> Result<
         protocol_genesis: args.protocol_genesis,
         ext: Box::new(args.ext),
         clock_granularity_ms: args.clock_granularity_ms,
+        host_kind: args.host_kind,
     };
-    Plan::new(proxy, actors, Marks::Proxy(proxy), Vec::new(), &msg)
+    let marks = Marks::Init { proxy, holding };
+    Plan::new(proxy, actors, marks, Vec::new(), &msg)
 }
 
 /// `SetCollateral` at the admin's proxy, signed by the admin: proxy, config, collateral actor,
@@ -423,6 +481,11 @@ pub fn plan_set_collateral_with(
 
 /// What the caller knows of the oracle's own answer bounds (ruling R10-8): a feed that answers at
 /// either bound is pinned there, not priced (E3, code 6076).
+///
+/// The unit is the reading as the engine takes it. On the mock kind that is the oracle's raw
+/// number. On upstream's kind it is RAY, collateral per coin, after the pair's order is
+/// resolved: an oracle bound stated in `Q64.64`, or for the inverse pair, must be converted
+/// first (and for the inverse pair the oracle's largest answer is the smallest reading).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum OracleBounds {
     /// The oracle states no bounds: the pinned check stays off.
@@ -512,9 +575,12 @@ pub fn plan_set_pause_level(
 
 /// `Liquidate` at the keeper's proxy, signed by the keeper. `host_actors` are the actors the
 /// bound host touches when it seizes the position (host-specific; for the mock host: the
-/// position `(position, H)`, the owner's host vault token actor and that vault's collateral
-/// holding). The plan adds the auction vault's token actor (the keeper reward's debit) and
-/// collateral holding, and the keeper's collateral holding.
+/// position `(position, H)` and the owner's host vault, a collateral holding; for upstream's
+/// stablecoin, where `position` is the owner's account:
+/// [`upstream_host_actors`](crate::upstream::upstream_host_actors)). The plan adds the
+/// auction vault (initialised here, credited the seizure, debited the keeper reward), the
+/// collateral definition (the vault's initialisation asks it) and the keeper's own token actor,
+/// which must be an initialised collateral holding: the reward is paid there.
 ///
 /// # Errors
 /// [`SdkError::Encode`] if the message does not encode.
@@ -539,8 +605,8 @@ pub fn plan_liquidate(
     let vault = d.vault(args.position, args.nonce);
     actors.extend([
         vault,
-        d.holding_of(vault.account_id, args.collateral_def),
-        d.holding_of(args.keeper, args.collateral_def),
+        d.holding(args.collateral_def),
+        d.holding(args.keeper),
     ]);
     let msg = EngineMsg::Liquidate {
         config: d.config.account_id,
@@ -553,17 +619,15 @@ pub fn plan_liquidate(
 }
 
 /// `Bid` at the collateral actor, signed by the bidder, whose token actor `(bidder, T)` it marks
-/// `Signer` (ruling R13-9): collateral actor, host params, oracle,
-/// clock, auction, the bidder's token actor (pays the charge) with its stablecoin and collateral
-/// holdings, the stablecoin definition (burn), the buffer's stablecoin holding, the auction
-/// vault's token actor and collateral holding, accounting, config.
+/// `Signer` (ruling R13-9): collateral actor, host params, oracle, clock, auction, the bidder's
+/// stablecoin holding (pays the charge), the collateral holding `collateral_to`, the stablecoin
+/// definition (the burn of the debt part), the buffer (the charge is pulled into it and the debt
+/// part burnt there), the auction vault, accounting, config.
 ///
 /// # Errors
 /// [`SdkError::Encode`] if the message does not encode.
 pub fn plan_bid(d: &Deployment, args: &BidArgs) -> Result<Plan, SdkError> {
     let root = d.collateral(args.collateral_def);
-    let (cdef, sdef) = (args.collateral_def, d.stable_def);
-    let vault = d.vault(args.position, args.nonce);
     let actors = vec![
         root,
         d.host,
@@ -571,17 +635,16 @@ pub fn plan_bid(d: &Deployment, args: &BidArgs) -> Result<Plan, SdkError> {
         d.clock,
         d.auction(args.position, args.nonce),
         d.holding(args.bidder),
-        d.holding_of(args.bidder, sdef),
-        d.holding_of(args.bidder, cdef),
-        d.holding(sdef),
-        d.holding_of(d.buffer().account_id, sdef),
-        vault,
-        d.holding_of(vault.account_id, cdef),
+        d.holding(args.collateral_to),
+        d.holding(d.stable_def),
+        d.buffer(),
+        d.vault(args.position, args.nonce),
         d.accounting,
         d.config,
     ];
     let msg = EngineMsg::Bid {
         bidder: args.bidder,
+        collateral_to: args.collateral_to,
         config: d.config.account_id,
         collateral_def: args.collateral_def,
         position: args.position,
@@ -599,31 +662,30 @@ pub fn plan_bid(d: &Deployment, args: &BidArgs) -> Result<Plan, SdkError> {
     )
 }
 
-/// `ClaimLeftover` at the owner's proxy, signed by the owner: proxy, auction, its vault's token
-/// actor and collateral holding, the owner's collateral holding.
+/// `ClaimLeftover` at the owner's proxy, signed by the owner, paid to the collateral holding
+/// account `to` (the owner's own account if it holds the collateral, or any other initialised
+/// collateral holding): proxy, auction, its vault, the holding `to`.
 ///
 /// # Errors
 /// [`SdkError::Encode`] if the message does not encode.
 pub fn plan_claim_leftover(
     d: &Deployment,
-    collateral_def: AccountId,
-    owner: AccountId,
+    (owner, to): (AccountId, AccountId),
     position: AccountId,
     nonce: u64,
 ) -> Result<Plan, SdkError> {
     let proxy = d.proxy(owner);
-    let vault = d.vault(position, nonce);
     let actors = vec![
         proxy,
         d.auction(position, nonce),
-        vault,
-        d.holding_of(vault.account_id, collateral_def),
-        d.holding_of(owner, collateral_def),
+        d.vault(position, nonce),
+        d.holding(to),
     ];
     let msg = EngineMsg::ClaimLeftover {
         config: d.config.account_id,
         position,
         nonce,
+        to,
     };
     Plan::new(proxy, actors, Marks::Proxy(proxy), Vec::new(), &msg)
 }

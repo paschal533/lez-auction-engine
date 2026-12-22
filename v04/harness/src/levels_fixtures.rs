@@ -74,7 +74,7 @@ pub struct Fixture {
     pub actors: Vec<Actor>,
     pub signers: Vec<Key>,
     pub msg: EngineMsg,
-    /// The buffer holding's `Pda` evidence while it is absent, for the system roots that read it.
+    /// Admission evidence; none of these transactions needs any since the buffer exists from `Init`.
     pub evidence: Vec<PublicAccountEvidence>,
 }
 
@@ -386,8 +386,10 @@ fn observe_tx(w: &World) -> Tx {
 }
 
 fn take_surplus_tx(w: &mut World) -> Tx {
+    let taker = w.chain.key(TAKER).1;
     let msg = EngineMsg::TakeSurplus {
-        taker: w.chain.key(TAKER).1,
+        taker,
+        coin_to: w.holding_account(taker, w.stable_def),
         config: w.config.account_id,
         nonce: 0,
         amount_coin: SURPLUS_TAKE,
@@ -398,8 +400,10 @@ fn take_surplus_tx(w: &mut World) -> Tx {
 }
 
 fn take_debt_tx(w: &mut World) -> Tx {
+    let taker = w.chain.key(TAKER).1;
     let msg = EngineMsg::TakeDebt {
-        taker: w.chain.key(TAKER).1,
+        taker: w.holding_account(taker, w.stable_def),
+        protocol_to: w.holding_account(taker, w.protocol_def()),
         config: w.config.account_id,
         nonce: 0,
         amount_coin: DEBT_TAKE,
@@ -441,27 +445,18 @@ fn close_debt(config: AccountId, now_ms: u64) -> EngineMsg {
     }
 }
 
-/// The system root `msg` at its config, signed by the signer `signer` (if any), with the
-/// buffer's evidence when it reads the buffer holding (`World::buffer_evidence`).
+/// The system root `msg` at its config, signed by the signer `signer` (if any). No evidence: the
+/// buffer exists from `Init` on.
 fn system_tx(w: &mut World, msg: EngineMsg, signer: Option<&str>) -> Tx {
     let actors = w.system_actors(&msg);
     let root = *actors.first().expect("the root config");
-    let signers = signer
-        .map(|label| w.chain.key(label).0)
-        .into_iter()
-        .collect();
-    let holding = w.holding(w.buffer().account_id, w.stable_def);
-    let evidence = if actors.contains(&holding) {
-        w.buffer_evidence()
-    } else {
-        Vec::new()
-    };
+    let signers = w.system_signers(&msg, signer.unwrap_or_default());
     Tx {
         root,
         actors,
         signers,
         msg,
-        evidence,
+        evidence: Vec::new(),
     }
 }
 

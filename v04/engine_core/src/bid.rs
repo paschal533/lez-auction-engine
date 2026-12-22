@@ -51,7 +51,7 @@ pub struct BidOutcome {
     pub fill: BidFill,
     /// `Some` exactly when this fill ends the auction (target reached or lot exhausted).
     pub end: Option<ChainEnd>,
-    /// The fill takes the whole remaining lot, so the payout sweeps the vault (ADR-033).
+    /// The fill takes the whole remaining lot. The payout is still exactly the fill (ADR-090).
     pub lot_empties: bool,
 }
 

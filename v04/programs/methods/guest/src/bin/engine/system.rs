@@ -13,21 +13,22 @@
 //!    store its config, and an absent surplus/debt auction could not yield the engine's error.
 //! 2. `System` at `Acc` ([`on_system`]), only from `(k, E)` with `receiver ==
 //!    accounting_actor(E, k)` and `ctx.config == k`: writes a [`SystemPending`], sends `ReadState`
-//!    to the buffer's stablecoin holding, `ReadState` to the reference oracle (every op but
-//!    `SettleDebt`, when configured), and `Proceed` to itself.
+//!    to the buffer `(pda(E, BUFFER), T)`, the config's stablecoin holding since `Init`,
+//!    `ReadState` to the reference oracle (every op but `SettleDebt`, when configured), and
+//!    `Proceed` to itself.
 //! 3. [`on_reply`] takes each reading from exactly the actor asked, once; a second reply fails
-//!    `WrongAccount("pending")`. An empty buffer holding (never credited) reads as 0; a reference
-//!    reply that is not an oracle state is `RefReading::Undecodable` (admin price, never a panic).
+//!    `WrongAccount("pending")`. The buffer's reply must be a holding of the config's stablecoin
+//!    (`WrongAccount("buffer")` otherwise; an empty state reads as 0); a reference reply that is
+//!    not an oracle state is `RefReading::Undecodable` (admin price, never a panic).
 //! 4. [`proceed`] needs every reading, clears the scratch and runs the op: `SettleDebt` burns
 //!    `min(amount, buffer, unbacked - debt_on_auction)` from the buffer under its `BUFFER` seed;
 //!    `StartSurplus` (its nonce checked before the reads) starts a surplus auction
 //!    (`surplus::start`); `StartDebt` (its nonce and relist delay checked before the reads)
 //!    starts a debt auction (`debt::start`); `CheckSolvency` settles, then refuses while a debt
 //!    auction is live or, on a `Freeze` decision, sends `Freeze` to the config, which sends
-//!    `EngineFreezeNewDebt` to its bound host ([`on_freeze`]).
+//!    the freeze of new debt to its bound host ([`on_freeze`]).
 
 use auction_engine_params::EngineError;
-use borsh::BorshDeserialize;
 use engine_core::{
     SystemCtx, SystemOp, SystemPending,
     actors::{accounting_actor, buffer_holding, buffer_seed},
@@ -36,20 +37,17 @@ use engine_core::{
     gate,
     msg::{ClockMsg, EngineMsg},
     solvency::SolvencyDecision,
-    state::{AccountingState, ConfigState, OracleReadingRec},
+    state::{AccountingState, ConfigState},
     system::{check_solvency_op, debt_precheck, ref_price},
     system_state::RefReading,
 };
 use lee_core::{
     account::{AccountId, Actor},
-    program::{ReceiveInput, Response, StateReply, SyncMessage},
+    program::{ReceiveInput, Response},
 };
-use mock_host_core::HostMsg;
-use oracle_core::{OracleMsg, OracleState};
 use risk_core::pause::Op;
-use token_core::{Holding, TokenMsg, holding_actor};
 
-use crate::{admin::engine, debt, surplus};
+use crate::{admin::engine, debt, host, surplus, token};
 
 /// Root `SettleDebt` at the named config (row 9).
 pub fn on_settle_debt(input: &ReceiveInput, config: AccountId, amount: u128) -> Response {
@@ -63,11 +61,12 @@ pub fn on_check_solvency(input: &ReceiveInput, config: AccountId, now_ms: u64) -
     root(input, config, SystemOp::CheckSolvency, now_ms)
 }
 
-/// `Freeze` at the config, from exactly its accounting (`freeze_sender`): `EngineFreezeNewDebt`
-/// to the config's bound host, which accepts it only from this config actor.
+/// `Freeze` at the config, from exactly its accounting (`freeze_sender`): the freeze of new
+/// debt (`host::freeze`) to the config's bound host, which accepts it only from this config
+/// actor.
 pub fn on_freeze(input: &ReceiveInput) -> Response {
     let c = freeze_sender(input).unwrap_or_else(|err| fail(err));
-    Response::keep_state().send_sync(c.host, &HostMsg::EngineFreezeNewDebt)
+    Response::keep_state().send(host::freeze(c.host_kind, c.host))
 }
 
 /// A system root at the config `config`: reads the clock for the claim `now_ms` (except for
@@ -148,10 +147,9 @@ pub fn end_at_config(input: &ReceiveInput, response: Response, c: &ConfigState) 
     response.send_sync(input.receiver, &EngineMsg::Proceed)
 }
 
-/// The buffer's stablecoin holding of `ctx`'s config, the one actor whose balance counts.
+/// The buffer of `ctx`'s config, its stablecoin holding: the one actor whose balance counts.
 fn buffer_reader(e: AccountId, ctx: &SystemCtx) -> Actor {
-    let buffer = buffer_holding(e, ctx.token, ctx.config);
-    holding_actor(ctx.token, buffer.account_id, ctx.stable_def)
+    buffer_holding(e, ctx.token, ctx.config)
 }
 
 /// `System` at the accounting, from exactly its config (`system_sender`): start the Read block.
@@ -174,9 +172,9 @@ pub fn on_system(input: &ReceiveInput, op: SystemOp, now_ms: u64, ctx: SystemCtx
         pending: Some(pending),
         ..acc
     };
-    let mut response = Response::set_state(next.encode()).send_sync(buffer, &TokenMsg::ReadState);
+    let mut response = Response::set_state(next.encode()).send(token::read(buffer));
     if let Some(oracle) = oracle {
-        response = response.send_sync(oracle, &OracleMsg::ReadState);
+        response = response.send(host::read_reference(oracle));
     }
     response.send_sync(input.receiver, &EngineMsg::Proceed)
 }
@@ -211,7 +209,8 @@ pub fn on_reply(input: &ReceiveInput) -> Option<Response> {
         .ref_oracle
         .filter(|_| pending.awaits_reference());
     if from == buffer && pending.buffer.is_none() {
-        pending.buffer = Some(holding_balance(input, EngineError::WrongAccount("buffer")));
+        let err = EngineError::WrongAccount("buffer");
+        pending.buffer = Some(token::balance(input, pending.ctx.stable_def, err));
     } else if Some(from) == reference && pending.reference.is_none() {
         pending.reference = Some(reference_reading(input));
     } else if from == buffer || Some(from) == reference {
@@ -226,29 +225,9 @@ pub fn on_reply(input: &ReceiveInput) -> Option<Response> {
     Some(Response::set_state(next.encode()))
 }
 
-/// A holding's balance from its `StateReply`: 0 for an empty state (never credited), else a
-/// holding's; anything else fails with `err`.
-pub fn holding_balance(input: &ReceiveInput, err: EngineError) -> u128 {
-    let reply = StateReply::try_from_slice(&input.message).unwrap_or_else(|_| fail(err));
-    let state = reply.state.as_ref();
-    if state.is_empty() {
-        return 0;
-    }
-    Holding::decode(state).unwrap_or_else(|| fail(err)).balance
-}
-
 /// The reference oracle's reading; anything but an oracle state is `Undecodable`.
 fn reference_reading(input: &ReceiveInput) -> RefReading {
-    StateReply::try_from_slice(&input.message)
-        .ok()
-        .and_then(|reply| OracleState::decode(reply.state.as_ref()))
-        .map_or(RefReading::Undecodable, |o| {
-            RefReading::Valid(OracleReadingRec {
-                price_raw: o.price_ray,
-                confidence_raw: o.confidence,
-                timestamp_ms: o.timestamp_ms,
-            })
-        })
+    host::reference(input).map_or(RefReading::Undecodable, RefReading::Valid)
 }
 
 /// The sentinel at the accounting (the caller checked it came from the actor itself): every
@@ -315,9 +294,9 @@ fn check_solvency(
     response.send_sync(Actor::new(ctx.config, engine(input)), &EngineMsg::Freeze)
 }
 
-/// Appends the buffer's `Burn` of `burned` at its token actor (`BUFFER` seed, R-8b's token
-/// exception) if anything burns; a `Burn` on an absent holding would write a fresh state the
-/// transaction cannot admit.
+/// Appends the buffer's `Burn` of `burned` (`BUFFER` seed, R-8b's token exception) if anything
+/// burns. The buffer is the engine's own holding, initialised for the config's stablecoin at
+/// `Init`, and `burned` is at most the balance read from it as that definition.
 fn buffer_burn(
     input: &ReceiveInput,
     ctx: &SystemCtx,
@@ -327,10 +306,7 @@ fn buffer_burn(
     if burned == 0 {
         return response;
     }
-    let burn = TokenMsg::Burn {
-        definition: ctx.stable_def,
-        amount: burned,
-    };
     let holder = buffer_holding(engine(input), ctx.token, ctx.config);
-    response.send(SyncMessage::new(holder, &burn).with_pda_seeds([buffer_seed(ctx.config)]))
+    let burn = token::burn(holder, burned);
+    response.send(burn.with_pda_seeds([buffer_seed(ctx.config)]))
 }

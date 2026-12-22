@@ -9,11 +9,17 @@
 //!
 //! - `Bid`: the collateral actor does not know `T`, so its root `Proceed` and its `BidCtx` carry
 //!   [`lend`]`(bidder)`; the auction knows `T` and narrows to [`lend_actor`]`((bidder, T))` on its
-//!   `Burn` and `Transfer` at `(bidder, T)`.
+//!   one `Transfer` at `(bidder, T)`, which pulls the whole charge into the buffer.
 //! - `TakeSurplus` / `TakeDebt`: the config knows `T`, so its `SurplusTake` / `DebtTake` carry
-//!   [`lend_actor`]`((taker, T))`, and so does the auction's `Burn` at `(taker, T)`.
+//!   [`lend_actor`]`((taker, T))`, and so does the auction's one `Transfer` at `(taker, T)`,
+//!   which pulls the payment into the protocol sink or the buffer.
+//! - `Init`: the admin proxy lends `InitReads` [`lend_actor`]`((holder, T))`, the token actor of
+//!   the protocol token's first holder, and the config lends it on to the `NewDefinition` that
+//!   initialises that holding (`genesis`).
 //!
-//! No other send carries a grant; seeded sends are unchanged.
+//! A payer's grant ends at that `Transfer`: on upstream's token (ADR-089) the engine never sends
+//! `Burn` to a payer's holding; what must be destroyed is burnt at the engine's own holding
+//! under its seed. No other send carries a grant.
 
 use lee_core::{
     account::{AccountId, Actor},

@@ -10,6 +10,7 @@ use engine_core::ext::{CollateralExt, ConfigExt};
 use engine_core::{
     actors::config_actor,
     check::fail_text,
+    host::HostKind,
     msg::EngineMsg,
     state::{
         AccountingState, CollateralState, ConfigState, ObserveCtx, SchedulePointRec,
@@ -73,6 +74,7 @@ fn expected_config(w: &World) -> ConfigState {
         ext: ConfigExt::new(risk_core::EngineExtArgs::legacy()),
         clock_granularity_ms: 1,
         pending_clock: None,
+        host_kind: HostKind::Mock,
     }
 }
 
@@ -120,6 +122,7 @@ fn expected_collateral(w: &World) -> CollateralState {
             clock: w.chain.clock(),
             slack_ms: SLACK_MS,
             clock_granularity_ms: 1,
+            host_kind: HostKind::Mock,
         },
         pending: None,
         // `SetCollateral` observes the feed and `record` stores the reading time (Plan 10, R10-10).
@@ -470,4 +473,34 @@ fn world_binds_the_config_and_opens_an_unsafe_position() {
     assert!(is_unsafe(1_000, 600, oracle.price_ray, MIN_CR_RAY));
     let second = w.open_unsafe_position(2_000, 900);
     assert_ne!(second, position, "each call opens a fresh owner's position");
+}
+
+/// ADR-092: `AcceptHostOracle` is for a host whose admin can change its oracle. A config of the
+/// mock kind keeps the oracle named at `Init` (`InvalidConfig`), and the admin check comes first.
+#[test]
+fn the_mock_kind_takes_no_new_oracle() {
+    let mut w = World::new();
+    let before = (config_state(&w, w.config), collateral_state(&w));
+    let key = w.admin_key.clone();
+    let msg = EngineMsg::AcceptHostOracle {
+        salt: SALT,
+        oracle: w.oracle,
+    };
+    expect_revert(
+        w.send_engine(w.admin, &[&key], &msg),
+        &fail_text(EngineError::InvalidConfig),
+    );
+    let (stranger_key, stranger) = w.chain.key("stranger");
+    w.chain.fund(stranger, 1);
+    expect_revert(
+        w.send_engine(w.admin, &[&stranger_key], &msg),
+        &fail_text(EngineError::NotAdmin),
+    );
+    // The relay to the collateral actor is accepted only from its config.
+    let (to, update) = (w.collateral, EngineMsg::OracleUpdate { oracle: w.oracle });
+    expect_revert(
+        w.chain.send(to, &[to], &[], &update),
+        &fail_text(EngineError::NotAdmin),
+    );
+    assert_eq!((config_state(&w, w.config), collateral_state(&w)), before);
 }

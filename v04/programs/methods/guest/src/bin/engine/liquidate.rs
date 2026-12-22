@@ -3,10 +3,16 @@
 //! The config `K`, on `LiqCtx` from exactly its collateral actor, sends in this order:
 //! 1. `Bump { position, nonce }` to the record (LIQREC seed): `nonce == count`, then `count + 1`;
 //! 2. `Open` to the auction `auction_actor(E, K, position, nonce)` (AUCTION seed);
-//! 3. `LiquidatePosition { custody: auction vault, reply_to: auction }` to the host (which checks
-//!    `from == (K, E)`, moves the seized part of the position vault (all of it for a whole
-//!    seizure) to custody, then reports `Seized`);
-//! 4. `Finish` to the auction: depth-first order runs it after every earlier subtree, so it sees
+//! 3. `InitializeHolding { collateral definition }` to the auction's vault `(pda(E, VAULT), T)`
+//!    (VAULT seed): on upstream's token a holding must exist, for the right definition, before it
+//!    can be paid, so the vault is created here, before the host is asked. The token asks the
+//!    collateral definition, which the transaction must declare;
+//! 4. the seizure (`host::seize`, custody the auction's vault, the report to the auction) to
+//!    the host (which checks `from == (K, E)`, moves exactly the seized part of the position
+//!    vault to custody, then reports `Seized`); on upstream's stablecoin it goes to the
+//!    position's own actor, its limits converted with the accumulator bounds the observation
+//!    saw (`LiqCtx.host_seen`);
+//! 5. `Finish` to the auction: depth-first order runs it after every earlier subtree, so it sees
 //!    the whole conversation (Sentinel).
 //!
 //! `Reserve` (after the quote) and `Release` (at the chain end of a bid) from the auction land at
@@ -17,19 +23,23 @@ use auction_engine_params::EngineError;
 use engine_core::{
     actors::{
         auction_actor, auction_seed, collateral_actor, record_actor, record_seed, vault_holding,
+        vault_seed,
     },
     check::{expect_from, fail},
+    host::HostSeen,
     msg::EngineMsg,
     state::{CollateralState, ConfigState, LiquidationRecordState, TAG_LIQREC},
 };
 use lee_core::{
-    account::AccountId,
+    account::{AccountId, Actor},
     program::{ReceiveInput, Response, SyncMessage},
 };
-use mock_host_core::HostMsg;
 use risk_core::{ChunkLimit, NoRoom, Room, chunk_limit};
 
-use crate::admin::{engine, engine_sender};
+use crate::{
+    admin::{engine, engine_sender},
+    host, token,
+};
 
 /// `LiqCtx` without the collateral state.
 pub struct LiqCtx {
@@ -39,6 +49,7 @@ pub struct LiqCtx {
     pub now_ms: u64,
     pub price_ray: u128,
     pub min_cr_ray: u128,
+    pub host_seen: Option<Box<HostSeen>>,
 }
 
 /// At the config: the observed liquidation from exactly `collateral_actor(E, K, def)`.
@@ -55,14 +66,32 @@ pub fn on_liq_ctx(input: &ReceiveInput, c: &LiqCtx, collateral: CollateralState)
     if cfg.pending_read.is_some() || collateral.config != k.account_id {
         fail(EngineError::WrongAccount("config"));
     }
+    let max_debt = max_chunk(&cfg, &collateral);
+    let auction = auction_actor(e, k.account_id, c.position, c.nonce);
+    let vault = vault_holding(e, cfg.token, auction.account_id);
+    let seizure = host::Seizure {
+        position: c.position,
+        custody: vault.account_id,
+        reply_to: auction,
+        max_debt,
+        min_remainder: collateral.debt_floor,
+    };
+    let seize = host::seize(cfg.host_kind, cfg.host, &seizure, c.host_seen.as_deref());
+    seeded_sends((e, k.account_id), c, &cfg, collateral, (auction, vault))
+        .send(seize)
+        .send_sync(auction, &EngineMsg::Finish)
+}
+
+/// The most debt one liquidation may take now. Before any message: a full cap refuses as the
+/// quote's cap check does, and nothing moves.
+fn max_chunk(cfg: &ConfigState, collateral: &CollateralState) -> u128 {
     let room = Room {
         type_cap: collateral.type_cap,
         type_reserved: collateral.type_reserved,
         global_cap: cfg.global_cap,
         global_reserved: cfg.global_reserved,
     };
-    // Before any message: a full cap refuses as the quote's cap check does, and nothing moves.
-    let max_debt = match chunk_limit(
+    match chunk_limit(
         &room,
         collateral.penalty_bps,
         collateral.ext.risk.max_liquidation_debt,
@@ -71,19 +100,29 @@ pub fn on_liq_ctx(input: &ReceiveInput, c: &LiqCtx, collateral: CollateralState)
         Ok(ChunkLimit::Unlimited) => u128::MAX,
         Ok(ChunkLimit::Debt(chunk)) => chunk,
         Err(NoRoom) => fail(EngineError::CapacityExhausted),
+    }
+}
+
+/// The config's three seeded sends, in order: `Bump` to the record (LIQREC seed), `Open` to
+/// `auction` (AUCTION seed), and the initialisation of `vault` as a holding of the type's
+/// collateral definition (VAULT seed, the seed of exactly that vault). Each handler sends
+/// nothing back into the engine.
+fn seeded_sends(
+    (e, k): (AccountId, AccountId),
+    c: &LiqCtx,
+    cfg: &ConfigState,
+    collateral: CollateralState,
+    (auction, vault): (Actor, Actor),
+) -> Response {
+    let bump = EngineMsg::Bump {
+        position: c.position,
+        nonce: c.nonce,
     };
-    let auction = auction_actor(e, k.account_id, c.position, c.nonce);
-    let vault = vault_holding(e, cfg.token, auction.account_id);
+    let bump = SyncMessage::new(record_actor(e, k, c.position), &bump)
+        .with_pda_seeds([record_seed(k, c.position)]);
     // Read before `collateral` moves into `Open`.
-    let collateral_debt_floor = collateral.debt_floor;
-    let bump = SyncMessage::new(
-        record_actor(e, k.account_id, c.position),
-        &EngineMsg::Bump {
-            position: c.position,
-            nonce: c.nonce,
-        },
-    )
-    .with_pda_seeds([record_seed(k.account_id, c.position)]);
+    let custody = token::initialize(vault, collateral.collateral_definition_id)
+        .with_pda_seeds([vault_seed(auction.account_id)]);
     let open = EngineMsg::Open {
         position: c.position,
         nonce: c.nonce,
@@ -98,23 +137,9 @@ pub fn on_liq_ctx(input: &ReceiveInput, c: &LiqCtx, collateral: CollateralState)
         global_reserved: cfg.global_reserved,
         min_cr_ray: c.min_cr_ray,
     };
-    let open = SyncMessage::new(auction, &open).with_pda_seeds([auction_seed(
-        k.account_id,
-        c.position,
-        c.nonce,
-    )]);
-    let seize = HostMsg::LiquidatePosition {
-        position: c.position,
-        custody: vault.account_id,
-        reply_to: auction,
-        max_debt,
-        min_remainder: collateral_debt_floor,
-    };
-    Response::keep_state()
-        .send(bump)
-        .send(open)
-        .send_sync(cfg.host, &seize)
-        .send_sync(auction, &EngineMsg::Finish)
+    let open =
+        SyncMessage::new(auction, &open).with_pda_seeds([auction_seed(k, c.position, c.nonce)]);
+    Response::keep_state().send(bump).send(open).send(custody)
 }
 
 /// At `record_actor(E, K, position)`, from its config `K` (LIQREC seed): created on first use;

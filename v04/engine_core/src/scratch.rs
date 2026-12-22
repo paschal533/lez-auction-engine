@@ -6,7 +6,7 @@ use auction_core::price::OracleReading;
 use borsh::{BorshDeserialize, BorshSerialize};
 use lee_core::account::{AccountId, Actor};
 
-use crate::state::CollateralState;
+use crate::{host::HostSeen, state::CollateralState};
 
 /// One oracle publication as the engine reads it (v0.2.4 `OracleReading`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, BorshSerialize, BorshDeserialize)]
@@ -41,8 +41,14 @@ pub struct PendingObserve {
     /// The host's minimum collateral ratio, once its reply is in (Plan 11).
     pub min_cr_ray: Option<u128>,
     /// Whether the clock's reply is in and the claim `now_ms` held against it (ruling R13-4);
-    /// `Proceed` refuses without it (6078). Appended last.
+    /// `Proceed` refuses without it (6078).
     pub clock_ok: bool,
+    /// What else the host's reply told, on a host kind that needs it (Plan 16 step 5); `None`
+    /// on the mock. Appended last. Boxed so that the mock kind, which never has one, does not
+    /// carry the room for it through every move of a collateral state (measured: about 4,400
+    /// cycles per observation, `v04/CYCLES.md`, 2026-12-21); the bytes on the wire are those
+    /// of the value itself.
+    pub host_seen: Option<Box<HostSeen>>,
 }
 
 /// What the collateral actor does once an observation is complete.
@@ -63,8 +69,10 @@ pub enum ObserveThen {
 /// A bidder's `Bid`, as the collateral actor keeps it while it observes.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, BorshSerialize, BorshDeserialize)]
 pub struct BidRequestRec {
-    /// Pays from, and is paid to, its own holding `(bidder, T)`; must sign.
+    /// Pays from its own holding `(bidder, T)`; must sign.
     pub bidder: AccountId,
+    /// Is paid the collateral, to its holding.
+    pub collateral_to: AccountId,
     pub position: AccountId,
     pub nonce: u64,
     pub max_debt_in: u128,
@@ -78,8 +86,8 @@ pub enum AuctionScratch {
     Quote(Box<QuoteCtx>),
     /// Set by `Seized` (phase `Auctioning`): the vault read must show at least `at_least` of
     /// `definition` (R6 as a floor, ruling R-5e). `vault` is the actor read, the only one whose
-    /// reply counts: the vault's per-definition holding `holding_actor(T, vault, definition)`
-    /// (ADR-062), not the vault's stateless token actor.
+    /// reply counts: the vault's own token actor `(pda(E, VAULT), T)`, on upstream's token the
+    /// holding itself (ADR-089); `definition` is what its reply is checked against.
     VaultRead {
         vault: Actor,
         definition: AccountId,

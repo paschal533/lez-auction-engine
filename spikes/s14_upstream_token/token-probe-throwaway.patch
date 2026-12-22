@@ -1,0 +1,387 @@
+diff --git a/programs/integration_tests/methods/guest/Cargo.toml b/programs/integration_tests/methods/guest/Cargo.toml
+index fa90cd0..516f6dc 100644
+--- a/programs/integration_tests/methods/guest/Cargo.toml
++++ b/programs/integration_tests/methods/guest/Cargo.toml
+@@ -55,6 +55,10 @@ similar_names = "allow"
+ name = "price_source"
+ path = "src/bin/price_source.rs"
+ 
++[[bin]]
++name = "auction_probe"
++path = "src/bin/auction_probe.rs"
++
+ [dependencies]
+ lee_core = { git = "https://github.com/logos-blockchain/logos-execution-zone.git", tag = "v0.4.1" }
+ borsh = { version = "1.5", features = ["derive"] }
+diff --git a/programs/integration_tests/methods/guest/src/bin/auction_probe.rs b/programs/integration_tests/methods/guest/src/bin/auction_probe.rs
+new file mode 100644
+index 0000000..6b23ea0
+--- /dev/null
++++ b/programs/integration_tests/methods/guest/src/bin/auction_probe.rs
+@@ -0,0 +1,122 @@
++//! SPIKE S14, throwaway: the token moves an auction makes, on this repository's token program,
++//! to measure them. Custody and sink are this program's PDAs; a holding is one account's whole
++//! token state, so each asset has its own account.
++
++use borsh::{BorshDeserialize, BorshSerialize};
++use lee_core::{
++    account::{AccountId, Actor},
++    program::{PdaSeed, ReceiveInput, Response, StateReply, SyncMessage},
++};
++
++const CUSTODY_SEED: [u8; 32] = [0xC1; 32];
++const SINK_SEED: [u8; 32] = [0x51; 32];
++
++// The token's `Message` variant indices (`programs/token/core/src/lib.rs`).
++const INITIALIZE_HOLDING: u8 = 1;
++const TRANSFER: u8 = 2;
++const BURN: u8 = 3;
++const READ_STATE: u8 = 6;
++
++/// The tests encode the same enum.
++#[derive(BorshSerialize, BorshDeserialize)]
++enum ProbeMessage {
++    /// Initialise the custody (collateral) and sink (stablecoin) holdings.
++    Open {
++        token: AccountId,
++        collateral_definition: AccountId,
++        stable_definition: AccountId,
++    },
++    /// Read the custody holding; the reply is stored as this actor's state.
++    Check { token: AccountId },
++    /// Signed by the bidder: `pay` from `stable_holding` to the sink (burnt there if `burn`),
++    /// then `take` from custody to `collateral_to`.
++    Bid {
++        token: AccountId,
++        stable_holding: AccountId,
++        pay: u128,
++        collateral_to: AccountId,
++        take: u128,
++        burn: bool,
++    },
++    /// `take` from custody to `collateral_to`, then read `collateral_to` in the same transaction.
++    PayOutThenRead {
++        token: AccountId,
++        collateral_to: AccountId,
++        take: u128,
++    },
++}
++
++lee_core::actor_entrypoint!(raw handle_message);
++
++fn pda(input: &ReceiveInput, seed: [u8; 32]) -> AccountId {
++    AccountId::for_public_pda(&input.receiver.program_account_id, &PdaSeed::new(seed))
++}
++
++fn handle_message(input: &ReceiveInput) -> Response {
++    if input.from.is_some() {
++        // The token's `StateReply`: keep the holding's bytes for the test to read.
++        let reply: StateReply = borsh::from_slice(&input.message).expect("a state reply");
++        return Response::set_state(reply.state);
++    }
++    let message: ProbeMessage = borsh::from_slice(&input.message).expect("probe message");
++    let custody = pda(input, CUSTODY_SEED);
++    let sink = pda(input, SINK_SEED);
++    match message {
++        ProbeMessage::Open {
++            token,
++            collateral_definition,
++            stable_definition,
++        } => Response::keep_state()
++            .send(
++                SyncMessage::new(
++                    Actor::new(custody, token),
++                    &(INITIALIZE_HOLDING, collateral_definition),
++                )
++                .with_pda_seeds([PdaSeed::new(CUSTODY_SEED)]),
++            )
++            .send(
++                SyncMessage::new(
++                    Actor::new(sink, token),
++                    &(INITIALIZE_HOLDING, stable_definition),
++                )
++                .with_pda_seeds([PdaSeed::new(SINK_SEED)]),
++            ),
++        ProbeMessage::Check { token } => {
++            Response::keep_state().send_sync(Actor::new(custody, token), &READ_STATE)
++        }
++        ProbeMessage::Bid {
++            token,
++            stable_holding,
++            pay,
++            collateral_to,
++            take,
++            burn,
++        } => {
++            assert!(input.is_authorized(), "the bidder signs");
++            let mut response = Response::keep_state().send(
++                SyncMessage::new(Actor::new(stable_holding, token), &(TRANSFER, sink, pay))
++                    .with_lent_grant(input),
++            );
++            if burn {
++                response = response.send(
++                    SyncMessage::new(Actor::new(sink, token), &(BURN, pay))
++                        .with_pda_seeds([PdaSeed::new(SINK_SEED)]),
++                );
++            }
++            response.send(
++                SyncMessage::new(Actor::new(custody, token), &(TRANSFER, collateral_to, take))
++                    .with_pda_seeds([PdaSeed::new(CUSTODY_SEED)]),
++            )
++        }
++        ProbeMessage::PayOutThenRead {
++            token,
++            collateral_to,
++            take,
++        } => Response::keep_state()
++            .send(
++                SyncMessage::new(Actor::new(custody, token), &(TRANSFER, collateral_to, take))
++                    .with_pda_seeds([PdaSeed::new(CUSTODY_SEED)]),
++            )
++            .send_sync(Actor::new(collateral_to, token), &READ_STATE),
++    }
++}
+diff --git a/programs/integration_tests/tests/stablecoin/harness.rs b/programs/integration_tests/tests/stablecoin/harness.rs
+index 222fcee..c599289 100644
+--- a/programs/integration_tests/tests/stablecoin/harness.rs
++++ b/programs/integration_tests/tests/stablecoin/harness.rs
+@@ -13,7 +13,7 @@ use std::collections::BTreeMap;
+ 
+ use borsh::{BorshDeserialize, BorshSerialize};
+ use clock_core::clock_actor;
+-use integration_test_methods::PRICE_SOURCE_ELF;
++use integration_test_methods::{AUCTION_PROBE_ELF, PRICE_SOURCE_ELF};
+ use integration_tests::{account, deploy_at, key, submit, with_clock, TestSigner};
+ use lee::{
+     error::LeeError,
+@@ -92,6 +92,7 @@ pub fn world_with_source_at(header: AccountId) -> World {
+         (TOKEN, TOKEN_ELF),
+         (ORACLE, TWAP_ORACLE_ELF),
+         (header, PRICE_SOURCE_ELF),
++        (PROBE, AUCTION_PROBE_ELF),
+     ]);
+     let state = with_clock(state, T0);
+     let mut world = World {
+@@ -872,3 +873,67 @@ pub fn auction_engine_inbox(world: &World) -> Vec<u8> {
+         .actor_state(SOURCE)
+         .to_vec()
+ }
++
++// ── SPIKE S14 (throwaway) ────────────────────────────────────────────────────────
++
++/// The auction probe's program header.
++pub const PROBE: AccountId = AccountId::new([0xA7; 32]);
++
++/// The probe guest's message (`methods/guest/src/bin/auction_probe.rs`).
++#[derive(BorshSerialize, BorshDeserialize)]
++pub enum ProbeMessage {
++    Open {
++        token: AccountId,
++        collateral_definition: AccountId,
++        stable_definition: AccountId,
++    },
++    Check {
++        token: AccountId,
++    },
++    Bid {
++        token: AccountId,
++        stable_holding: AccountId,
++        pay: u128,
++        collateral_to: AccountId,
++        take: u128,
++        burn: bool,
++    },
++    PayOutThenRead {
++        token: AccountId,
++        collateral_to: AccountId,
++        take: u128,
++    },
++}
++
++pub fn probe_custody() -> AccountId {
++    AccountId::for_public_pda(&PROBE, &PdaSeed::new([0xC1; 32]))
++}
++
++pub fn probe_sink() -> AccountId {
++    AccountId::for_public_pda(&PROBE, &PdaSeed::new([0x51; 32]))
++}
++
++/// A probe message rooted at `at`'s probe actor, signed by `signers`.
++pub fn probe(
++    world: &mut World,
++    at: AccountId,
++    past_root: &[Actor],
++    signers: &[&TestSigner],
++    message: &ProbeMessage,
++) -> Result<Vec<TransactionEvent>, LeeError> {
++    send(world, Actor::new(at, PROBE), past_root, signers, message)
++}
++
++/// The token holding the probe last read, as its actor at `at` stored it.
++pub fn probe_read(world: &World, at: AccountId) -> TokenHolding {
++    let bytes = world
++        .state
++        .get_account_by_id(at)
++        .data
++        .actor_state(PROBE)
++        .to_vec();
++    match TokenState::decode(&bytes) {
++        Some(TokenState::Holding(holding)) => holding,
++        other => panic!("expected a token holding, got {other:?}"),
++    }
++}
+diff --git a/programs/integration_tests/tests/stablecoin_cycles.rs b/programs/integration_tests/tests/stablecoin_cycles.rs
+index 47c9420..33d0593 100644
+--- a/programs/integration_tests/tests/stablecoin_cycles.rs
++++ b/programs/integration_tests/tests/stablecoin_cycles.rs
+@@ -231,3 +231,150 @@ fn spike_s13_seizure_cycles() {
+     }
+     println!();
+ }
++
++/// SPIKE S14 (throwaway): the token moves of an auction on this repository's token program.
++#[test]
++#[ignore = "cycle measurement; run explicitly with --ignored --nocapture"]
++fn spike_s14_auction_token_cycles() {
++    use stablecoin_core::Message;
++
++    let mut world = world();
++    let mut rows = Vec::new();
++    try_initialize(&mut world).expect("initialize");
++    let user = user(&mut world, 30, 600_000_000);
++    open_position(&mut world, &user, 300_000_000).expect("open");
++    generate(&mut world, &user, 100_000_000).expect("generate");
++    make_silent_oracle(&mut world);
++    admin(
++        &mut world,
++        &Message::SetFreezeAuthority {
++            new_freeze_authority_account_id: auction_engine_account(),
++        },
++    )
++    .expect("the stand-in is bound");
++
++    let token_id = world.token;
++    let collateral_definition = world.collateral_definition;
++    let stable_definition = definition_id(&world);
++    let custody = probe_custody();
++    let sink = probe_sink();
++    let anyone = integration_tests::key(50);
++    let at = integration_tests::account(&anyone);
++    world.observer = Some(record_charge);
++
++    let open_actors = [
++        token(&world, custody),
++        token(&world, sink),
++        token(&world, collateral_definition),
++        token(&world, stable_definition),
++    ];
++    measure("SPIKE Open (two holdings)", &mut rows, || {
++        probe(
++            &mut world,
++            at,
++            &open_actors,
++            &[&anyone],
++            &ProbeMessage::Open {
++                token: token_id,
++                collateral_definition,
++                stable_definition,
++            },
++        )
++    });
++
++    // The seizure pays the probe's custody.
++    liquidate(&mut world, user.id(), custody, 40_000_000, 1).expect("seize");
++    assert_eq!(holding_balance(&world, custody), 120_000_000);
++
++    let custody_actor = [token(&world, custody)];
++    measure("SPIKE Check (read custody)", &mut rows, || {
++        probe(
++            &mut world,
++            at,
++            &custody_actor,
++            &[&anyone],
++            &ProbeMessage::Check { token: token_id },
++        )
++    });
++    assert_eq!(probe_read(&world, at).balance, 120_000_000);
++
++    let bid_actors = [
++        token(&world, user.stable_id()),
++        token(&world, sink),
++        token(&world, custody),
++        token(&world, user.collateral_id()),
++        token(&world, stable_definition),
++    ];
++    let collateral_before = holding_balance(&world, user.collateral_id());
++    measure("SPIKE Bid (pay in, pay out)", &mut rows, || {
++        probe(
++            &mut world,
++            user.id(),
++            &bid_actors,
++            &[&user.owner, &user.stable],
++            &ProbeMessage::Bid {
++                token: token_id,
++                stable_holding: user.stable_id(),
++                pay: 10_000_000,
++                collateral_to: user.collateral_id(),
++                take: 30_000_000,
++                burn: false,
++            },
++        )
++    });
++    assert_eq!(holding_balance(&world, sink), 10_000_000);
++    assert_eq!(holding_balance(&world, custody), 90_000_000);
++    assert_eq!(
++        holding_balance(&world, user.collateral_id()),
++        collateral_before.checked_add(30_000_000).expect("fits")
++    );
++
++    // Same transaction: is a credit visible to a read that follows it?
++    world.observer = None;
++    let pay_out_actors = [token(&world, custody), token(&world, user.collateral_id())];
++    probe(
++        &mut world,
++        at,
++        &pay_out_actors,
++        &[&anyone],
++        &ProbeMessage::PayOutThenRead {
++            token: token_id,
++            collateral_to: user.collateral_id(),
++            take: 1_000_000,
++        },
++    )
++    .expect("pay out then read");
++    let seen = probe_read(&world, at).balance;
++    let after = holding_balance(&world, user.collateral_id());
++    println!("\nSPIKE same-transaction read after a credit: read {seen}, final {after}");
++
++    // Same transaction: can the sink burn what was just paid in?
++    let supply_before = total_supply(&world, stable_definition);
++    let burnt = probe(
++        &mut world,
++        user.id(),
++        &bid_actors,
++        &[&user.owner, &user.stable],
++        &ProbeMessage::Bid {
++            token: token_id,
++            stable_holding: user.stable_id(),
++            pay: 5_000_000,
++            collateral_to: user.collateral_id(),
++            take: 1_000_000,
++            burn: true,
++        },
++    );
++    println!(
++        "SPIKE pay in then burn 5,000,000 in the same transaction: {:?}; sink {}, supply {} -> {}",
++        burnt.as_ref().map(|_| "ok").map_err(|error| format!("{error:?}")),
++        holding_balance(&world, sink),
++        supply_before,
++        total_supply(&world, stable_definition),
++    );
++
++    println!();
++    for (name, cycles) in &rows {
++        println!("| {name:<50} | {cycles:>10} |");
++    }
++    println!();
++}

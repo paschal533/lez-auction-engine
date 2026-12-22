@@ -171,6 +171,7 @@ async fn engine_up(live: &mut Live, s: &Setup, slack_ms: u64, t: &Timing) -> Res
         protocol_genesis: None,
         ext: risk_core::EngineExtArgs::legacy(),
         clock_granularity_ms: live.clock_granularity_ms,
+        host_kind: sdk::HostKind::Mock,
     };
     let init = sdk::plan_init(s.p.engine, admin.account, args)?;
     live.run("engine: Init", &init).await?;
@@ -438,6 +439,7 @@ async fn set_level(run: &mut Run, level: u8) -> Res<()> {
 async fn bid(run: &mut Run, bidder: &Signer, p1: &Pos, max_debt_in: u128, label: &str) -> Res<()> {
     let args = BidArgs {
         bidder: bidder.account,
+        collateral_to: bidder.account,
         collateral_def: run.s.collateral_def,
         position: p1.position,
         nonce: 0,
@@ -462,6 +464,7 @@ async fn bid_timed(
     let bid_at = |now_ms| {
         let args = BidArgs {
             bidder: bidder.account,
+            collateral_to: bidder.account,
             collateral_def,
             position: p1.position,
             nonce: 0,
@@ -664,7 +667,8 @@ async fn level_3_settles(run: &mut Run, p1: &Pos, p2: &Pos) -> Res<()> {
     set_level(run, 3).await?;
     let cdef = run.s.collateral_def;
     let claimable = auction(run, p1).await?.leftover_claimable;
-    let claim = sdk::plan_claim_leftover(&run.d, cdef, p1.owner.account, p1.position, 0)?;
+    let claim =
+        sdk::plan_claim_leftover(&run.d, (p1.owner.account, p1.owner.account), p1.position, 0)?;
     run.live.run("engine: ClaimLeftover P1", &claim).await?;
     let settle = sdk::plan_settle_empty(&run.d, cdef, p2.position, 0)?;
     run.live.run("engine: SettleEmpty P2", &settle).await?;

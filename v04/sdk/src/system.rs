@@ -9,21 +9,22 @@
 //! a booked shortfall turns a `Healthy` check into a `Freeze`, both through actors an exact plan
 //! left out. Hence the may-touch actors, declared whatever today's state predicts:
 //!
-//! - the buffer's token actor and the stablecoin definition (the implicit settle's `Burn`) on
+//! - the stablecoin definition (the implicit settle's `Burn` at the buffer lowers its supply) on
 //!   `StartDebt`, `CheckSolvency` and a non-zero `SettleDebt` whenever the accounting carries
-//!   unbacked debt, and on `StartSurplus` only when, in addition, the start simulates as
-//!   successful (a refused start declares only what runs before the refusal);
+//!   unbacked debt (a start of a surplus auction that simulates as successful declares it always:
+//!   the new vault's initialisation asks it; a refused start declares only what runs before the
+//!   refusal);
 //! - the bound host on `CheckSolvency` whenever the config can freeze (no protocol token, or
 //!   `freeze_on_bad_debt`).
 //!
-//! So a 1-unit donation to the buffer cannot revert a pending `CheckSolvency` or `Start*` (the
-//! griefing fix of ruling R-8b). One race remains: the burn pair is keyed on `unbacked_debt` at
+//! So a 1-unit donation to the buffer cannot revert a pending `CheckSolvency` or `StartDebt` (the
+//! griefing fix of ruling R-8b). One race remains: the definition is keyed on `unbacked_debt` at
 //! planning time, so a plan built at zero leaves it out; if a shortfall is booked together with a
 //! buffer credit before inclusion, the send reverts and is charged its gas limit (ADR-061), and
 //! the keeper re-plans from fresh state.
 //!
 //! A declared actor the run does not reach costs nothing: it does not execute. Everything else is
-//! exact. Where it depends on state the attacker cannot steer cheaply (a sweep only of a
+//! exact. Where it depends on state the attacker cannot steer cheaply (a transfer back only from a
 //! non-empty vault, the accounting only if `SetEngineParams` changes a locked field, a start's
 //! auction only if the start succeeds), the plan reads `source` and runs the engine's own pure
 //! computation (`engine_core::system`) at the claimed time; a plan whose state then changes fails
@@ -31,14 +32,16 @@
 //! what runs before the refusal (and the may-touch actors), so the simulation reports the
 //! engine's own error.
 //!
-//! Evidence (ADR-062): fresh holdings self-admit through the token's `HOLDING` seed, so the only
-//! token evidence is `Pda { T, holding_seed(buffer, stable_def) }`, attached only by the plans
-//! whose accounting reads the buffer's stablecoin holding (`SettleDebt`, `StartSurplus`,
-//! `StartDebt`, `CheckSolvency`) and only while that holding's account is absent (Review Focus 1);
-//! it then reads as 0. `CloseSurplus` credits the buffer, which a surplus start needed a balance
-//! in, so it never needs evidence. The plans that claim time (`StartSurplus`, `StartDebt`,
-//! `CheckSolvency`) also read the reference oracle, which may sit at an account nobody has funded
-//! yet (final review Minor 1): while that account is absent they attach the deployment's
+//! Token actors (ADR-089, Plan 16): on upstream's token the buffer, the protocol sink and each
+//! surplus vault are holdings, each the token actor of its own PDA; the buffer and the sink exist
+//! from `Init` on and a surplus vault is initialised by its `StartSurplus`. A take's payer and
+//! `pay_to` are *holding accounts* (see [`crate::builder`]); `pay_to` must already hold the right
+//! definition.
+//!
+//! Evidence: the buffer always exists, so no plan needs evidence for it ([`buffer_evidence`] is
+//! empty). The plans that claim time (`StartSurplus`, `StartDebt`, `CheckSolvency`) read the
+//! reference oracle, which may sit at an account nobody has funded yet (final review Minor 1):
+//! while that account is absent they attach the deployment's
 //! [`Deployment::ref_oracle_evidence`]. An oracle lives at a key account, so that is `Key`, whose
 //! public key the chain does not record: the caller supplies it, and a plan without it fails
 //! with [`SdkError::MissingState`]. The absent oracle then reads as unpublished (the admin price).
@@ -55,7 +58,7 @@ use engine_core::{
 use lee::{AccountId, Actor, PublicAccountEvidence};
 use oracle_core::OracleState;
 use risk_core::EngineExtArgs;
-use token_core::{Holding, holding_seed};
+use upstream_token_core::TokenState;
 
 use crate::{
     SdkError,
@@ -81,6 +84,9 @@ pub struct SetEngineParamsArgs {
 pub struct TakeArgs {
     /// The taker, who signs (its tokens pay).
     pub taker: AccountId,
+    /// Is paid what the take buys (the stablecoin of a surplus take, the protocol tokens of a
+    /// debt take); the taker itself, or any other account.
+    pub pay_to: AccountId,
     pub nonce: u64,
     pub amount_coin: u128,
     /// `max_protocol_in` for a surplus take, `min_protocol_out` for a debt take.
@@ -168,6 +174,36 @@ pub fn plan_set_slack(
     Plan::new(proxy, actors, Marks::Proxy(proxy), Vec::new(), &msg)
 }
 
+/// `AcceptHostOracle` at the admin's proxy, signed by the admin (ADR-092; upstream's host kind
+/// only): the proxy, the config, the oracle to accept, the host, and the config's recorded
+/// collateral actor (`OracleUpdate`) if it has one, as read from `source`. The engine accepts
+/// only the oracle the host's state names and that answers the price read. Once it has
+/// applied, `d.oracle` is out of date: build later plans from a [`Deployment`] that names
+/// `oracle`.
+///
+/// # Errors
+/// [`SdkError::MissingState`] if the config is absent or does not decode; [`SdkError::Encode`].
+pub fn plan_accept_host_oracle(
+    source: &impl StateSource,
+    d: &Deployment,
+    admin: AccountId,
+    oracle: Actor,
+) -> Result<Plan, SdkError> {
+    let proxy = Actor::new(admin, d.engine);
+    let state = config_state(source, d.config)?;
+    let mut actors = vec![proxy, d.config, oracle, d.host];
+    actors.extend(
+        state
+            .collateral_def
+            .map(|def| collateral_actor(d.engine, d.config.account_id, def)),
+    );
+    let msg = EngineMsg::AcceptHostOracle {
+        salt: d.salt,
+        oracle,
+    };
+    Plan::new(proxy, actors, Marks::Proxy(proxy), Vec::new(), &msg)
+}
+
 /// `ObserveFeed` at the collateral actor, permissionless: collateral actor, host params, oracle,
 /// clock.
 ///
@@ -188,14 +224,13 @@ pub fn plan_observe_feed(
     Plan::new(root, actors, Marks::Nobody, Vec::new(), &msg)
 }
 
-/// `SettleDebt` at the config, permissionless: config, accounting, the buffer's stablecoin
-/// holding (read) and, if the settle may burn (a non-zero `amount` while the accounting carries
-/// unbacked debt; see the module doc), the buffer's token actor and the stablecoin definition.
-/// Buffer evidence while the holding is absent.
+/// `SettleDebt` at the config, permissionless: config, accounting, the buffer (read, and burnt
+/// from) and, if the settle may burn (a non-zero `amount` while the accounting carries unbacked
+/// debt; see the module doc), the stablecoin definition.
 ///
 /// # Errors
-/// [`SdkError::MissingState`] if the config, the accounting or the buffer holding does not
-/// decode; [`SdkError::Encode`].
+/// [`SdkError::MissingState`] if the config or the accounting does not decode, or the buffer is
+/// not a stablecoin holding; [`SdkError::Encode`].
 pub fn plan_settle_debt(
     source: &impl StateSource,
     d: &Deployment,
@@ -213,11 +248,11 @@ pub fn plan_settle_debt(
     Plan::new(d.config, actors, Marks::Nobody, reading.evidence, &msg)
 }
 
-/// `StartSurplus` at the config, permissionless: config, accounting, the buffer's stablecoin
-/// holding (read), the clock, the reference oracle (if configured); then, if the start succeeds,
-/// the buffer's token actor (the lot's transfer), the stablecoin definition (if the implicit
-/// settle may burn), the new auction and its vault's stablecoin holding (the lot's credit). Buffer
-/// evidence while the holding is absent.
+/// `StartSurplus` at the config, permissionless: config, accounting, the buffer (read, then
+/// debited the lot), the clock, the reference oracle (if configured); then, if the start
+/// succeeds, the stablecoin definition (the new vault's initialisation asks it, and an implicit
+/// settle's burn lowers its supply), the new auction and its vault (initialised, then credited
+/// the lot).
 ///
 /// # Errors
 /// As [`plan_settle_debt`].
@@ -239,16 +274,10 @@ pub fn plan_start_surplus(
         nonce,
     );
     if started.is_ok() {
-        // The lot's transfer debits through the buffer's token actor, whether or not it burns.
-        let burn = reading.may_burn(d);
-        if burn.is_empty() {
-            actors.push(d.buffer());
-        }
-        actors.extend(burn);
-        let vault = d.surplus_vault(nonce);
         actors.extend([
+            d.holding(d.stable_def),
             d.surplus(nonce),
-            d.holding_of(vault.account_id, d.stable_def),
+            d.surplus_vault(nonce),
         ]);
     }
     let msg = EngineMsg::StartSurplus {
@@ -260,28 +289,27 @@ pub fn plan_start_surplus(
 }
 
 /// `TakeSurplus` at the config, signed by the taker, whose token actor `(taker, T)` it marks
-/// `Signer` (ruling R13-9): config, clock, the auction, its vault's
-/// token actor and stablecoin holding, the accounting, the taker's token actor (the protocol
-/// burn) with its protocol and stablecoin holdings, the protocol definition.
+/// `Signer` (ruling R13-9): config, clock, the auction, its vault, the accounting, the taker's
+/// protocol holding (pays), the protocol sink (the payment is pulled into it and burnt there),
+/// the protocol definition, the stablecoin holding `pay_to`.
 ///
 /// # Errors
 /// [`SdkError::Encode`] if the message does not encode.
 pub fn plan_take_surplus(d: &Deployment, args: TakeArgs) -> Result<Plan, SdkError> {
-    let vault = d.surplus_vault(args.nonce);
     let actors = vec![
         d.config,
         d.clock,
         d.surplus(args.nonce),
-        vault,
-        d.holding_of(vault.account_id, d.stable_def),
+        d.surplus_vault(args.nonce),
         d.accounting,
         d.holding(args.taker),
-        d.holding_of(args.taker, d.protocol_def),
+        d.protocol_sink(),
         d.holding(d.protocol_def),
-        d.holding_of(args.taker, d.stable_def),
+        d.holding(args.pay_to),
     ];
     let msg = EngineMsg::TakeSurplus {
         taker: args.taker,
+        coin_to: args.pay_to,
         config: d.config.account_id,
         nonce: args.nonce,
         amount_coin: args.amount_coin,
@@ -297,12 +325,11 @@ pub fn plan_take_surplus(d: &Deployment, args: TakeArgs) -> Result<Plan, SdkErro
     )
 }
 
-/// `CloseSurplus` at the config, permissionless: config, clock, the auction, its vault's
-/// stablecoin holding (read), the accounting; and, if the vault holds anything, the vault's
-/// token actor and the buffer's stablecoin holding (the sweep). No evidence.
+/// `CloseSurplus` at the config, permissionless: config, clock, the auction, its vault (read),
+/// the accounting; and, if the vault holds anything, the buffer (the transfer back). No evidence.
 ///
 /// # Errors
-/// [`SdkError::MissingState`] if the vault holding does not decode; [`SdkError::Encode`].
+/// [`SdkError::MissingState`] if the vault is not a stablecoin holding; [`SdkError::Encode`].
 pub fn plan_close_surplus(
     source: &impl StateSource,
     d: &Deployment,
@@ -310,16 +337,9 @@ pub fn plan_close_surplus(
     now_ms: u64,
 ) -> Result<Plan, SdkError> {
     let vault = d.surplus_vault(nonce);
-    let vault_stable = d.holding_of(vault.account_id, d.stable_def);
-    let mut actors = vec![
-        d.config,
-        d.clock,
-        d.surplus(nonce),
-        vault_stable,
-        d.accounting,
-    ];
-    if balance(source, vault_stable)? > 0 {
-        actors.extend([vault, d.holding_of(d.buffer().account_id, d.stable_def)]);
+    let mut actors = vec![d.config, d.clock, d.surplus(nonce), vault, d.accounting];
+    if balance(source, vault, d.stable_def)? > 0 {
+        actors.push(d.buffer());
     }
     let msg = EngineMsg::CloseSurplus {
         config: d.config.account_id,
@@ -329,10 +349,9 @@ pub fn plan_close_surplus(
     Plan::new(d.config, actors, Marks::Nobody, Vec::new(), &msg)
 }
 
-/// `StartDebt` at the config, permissionless: config, accounting, the buffer's stablecoin
-/// holding (read), the clock, the reference oracle (if configured), the buffer's token actor and
-/// the stablecoin definition (if the implicit settle may burn); then, if the start succeeds, the
-/// new auction. Buffer evidence while the holding is absent.
+/// `StartDebt` at the config, permissionless: config, accounting, the buffer (read), the clock,
+/// the reference oracle (if configured), the stablecoin definition (if the implicit settle may
+/// burn); then, if the start succeeds, the new auction.
 ///
 /// # Errors
 /// As [`plan_settle_debt`].
@@ -366,9 +385,10 @@ pub fn plan_start_debt(
 }
 
 /// `TakeDebt` at the config, signed by the taker, whose token actor `(taker, T)` it marks
-/// `Signer` (ruling R13-9): config, clock, the auction, the accounting,
-/// the taker's token actor and stablecoin holding, the stablecoin definition (the burn), the
-/// protocol definition and the taker's protocol holding (the mint through the config).
+/// `Signer` (ruling R13-9): config, clock, the auction, the accounting, the taker's stablecoin
+/// holding (pays), the buffer (the payment is pulled into it and burnt there), the stablecoin
+/// definition, the config's own token actor (the protocol token's mint authority), the protocol
+/// definition and the protocol holding `pay_to` (the mint).
 ///
 /// # Errors
 /// [`SdkError::Encode`] if the message does not encode.
@@ -379,13 +399,15 @@ pub fn plan_take_debt(d: &Deployment, args: TakeArgs) -> Result<Plan, SdkError> 
         d.debt(args.nonce),
         d.accounting,
         d.holding(args.taker),
-        d.holding_of(args.taker, d.stable_def),
+        d.buffer(),
         d.holding(d.stable_def),
+        d.mint_authority(),
         d.holding(d.protocol_def),
-        d.holding_of(args.taker, d.protocol_def),
+        d.holding(args.pay_to),
     ];
     let msg = EngineMsg::TakeDebt {
         taker: args.taker,
+        protocol_to: args.pay_to,
         config: d.config.account_id,
         nonce: args.nonce,
         amount_coin: args.amount_coin,
@@ -415,13 +437,12 @@ pub fn plan_close_debt(d: &Deployment, nonce: u64, now_ms: u64) -> Result<Plan, 
     Plan::new(d.config, actors, Marks::Nobody, Vec::new(), &msg)
 }
 
-/// `CheckSolvency` at the config, permissionless: config, accounting, the buffer's stablecoin
-/// holding (read), the clock, the reference oracle (if configured); the buffer's token actor and
-/// the stablecoin definition if the implicit settle may burn; the bound host whenever the config
+/// `CheckSolvency` at the config, permissionless: config, accounting, the buffer (read), the
+/// clock, the reference oracle (if configured); the stablecoin definition if the implicit settle
+/// may burn; the bound host whenever the config
 /// can freeze (routed finding 1, ruling R-8b: without a protocol token the threshold alone
 /// freezes, ADR-017; with one only if `freeze_on_bad_debt`), whatever the decision on today's
-/// state, so a later donation or booked shortfall cannot revert the check. Buffer evidence while
-/// the holding is absent.
+/// state, so a later donation or booked shortfall cannot revert the check.
 ///
 /// # Errors
 /// As [`plan_settle_debt`].
@@ -443,18 +464,15 @@ pub fn plan_check_solvency(
     Plan::new(d.config, actors, Marks::Nobody, reading.evidence, &msg)
 }
 
-/// The evidence a system plan that reads the buffer needs: `Pda` for the buffer's stablecoin
-/// holding (the token program's `HOLDING` seed) while its account is absent, else none.
+/// The evidence a system plan that reads the buffer needs: none. On upstream's token the buffer
+/// is a holding the engine initialises at `Init`, so its account always exists (Plan 16, F9).
+/// Kept so callers written against the old token still build; it goes with the session's port.
 #[must_use]
-pub fn buffer_evidence(source: &impl StateSource, d: &Deployment) -> Vec<PublicAccountEvidence> {
-    let buffer = d.buffer().account_id;
-    if source.account_exists(d.holding_of(buffer, d.stable_def).account_id) {
-        return Vec::new();
-    }
-    vec![PublicAccountEvidence::Pda {
-        program: d.token,
-        seed: holding_seed(buffer, d.stable_def),
-    }]
+pub const fn buffer_evidence(
+    _source: &impl StateSource,
+    _d: &Deployment,
+) -> Vec<PublicAccountEvidence> {
+    Vec::new()
 }
 
 /// The evidence a timed system plan needs for the config's reference oracle `oracle`: none
@@ -500,7 +518,7 @@ fn ref_reading(source: &impl StateSource, oracle: Actor) -> RefReading {
 }
 
 /// What the accounting reads for a system op, from `source`: the config (its context), the
-/// accounting, the buffer's balance (0 while absent) and the reference oracle's state.
+/// accounting, the buffer's balance and the reference oracle's state.
 struct SystemReading {
     config: ConfigState,
     ctx: SystemCtx,
@@ -513,8 +531,8 @@ struct SystemReading {
 }
 
 impl SystemReading {
-    /// The reading for an op that claims time iff `timed`: its evidence is the buffer's and, if
-    /// `timed`, the reference oracle's.
+    /// The reading for an op that claims time iff `timed`: its evidence is, if `timed`, the
+    /// reference oracle's.
     fn load(source: &impl StateSource, d: &Deployment, timed: bool) -> Result<Self, SdkError> {
         let config = config_state(source, d.config)?;
         let ctx = SystemCtx::from_config(d.config.account_id, &config);
@@ -522,13 +540,14 @@ impl SystemReading {
             .actor_state(d.accounting)
             .and_then(|bytes| AccountingState::decode(&bytes))
             .ok_or_else(|| SdkError::MissingState("no engine accounting".into()))?;
-        let buffer = balance(source, d.holding_of(d.buffer().account_id, d.stable_def))?;
+        let buffer = balance(source, d.buffer(), d.stable_def)?;
         let reference = ctx.ref_oracle.map(|oracle| ref_reading(source, oracle));
-        let mut evidence = buffer_evidence(source, d);
-        if timed {
+        let evidence = if timed {
             let supplied = d.ref_oracle_evidence.as_ref();
-            evidence.extend(ref_oracle_evidence(source, ctx.ref_oracle, supplied)?);
-        }
+            ref_oracle_evidence(source, ctx.ref_oracle, supplied)?
+        } else {
+            Vec::new()
+        };
         Ok(Self {
             config,
             ctx,
@@ -545,24 +564,17 @@ impl SystemReading {
         ref_price(&self.ctx, self.reference, now_ms)
     }
 
-    /// The buffer's token actor and the stablecoin definition while the accounting carries
-    /// unbacked debt: an implicit settle (or a `SettleDebt`) may then burn from the buffer, since
-    /// anyone can credit it between planning and inclusion (ruling R-8b, may-touch).
-    fn may_burn(&self, d: &Deployment) -> Vec<Actor> {
-        if self.acc.unbacked_debt == 0 {
-            return Vec::new();
-        }
-        vec![d.buffer(), d.holding(d.stable_def)]
+    /// The stablecoin definition while the accounting carries unbacked debt: an implicit settle
+    /// (or a `SettleDebt`) may then burn from the buffer, which lowers the definition's supply,
+    /// since anyone can credit the buffer between planning and inclusion (ruling R-8b, may-touch).
+    fn may_burn(&self, d: &Deployment) -> Option<Actor> {
+        (self.acc.unbacked_debt > 0).then(|| d.holding(d.stable_def))
     }
 
-    /// The actors every run of the op touches: config, accounting, the buffer's stablecoin
-    /// holding; for an op that claims time, the clock and the reference oracle.
+    /// The actors every run of the op touches: config, accounting, the buffer; for an op that
+    /// claims time, the clock and the reference oracle.
     fn base(&self, d: &Deployment) -> Vec<Actor> {
-        let mut actors = vec![
-            d.config,
-            d.accounting,
-            d.holding_of(d.buffer().account_id, d.stable_def),
-        ];
+        let mut actors = vec![d.config, d.accounting, d.buffer()];
         if self.timed {
             actors.push(d.clock);
             actors.extend(self.ctx.ref_oracle);
@@ -582,12 +594,80 @@ pub(crate) fn config_state(
         .ok_or_else(|| SdkError::MissingState(format!("no engine config at {}", config.account_id)))
 }
 
-/// The balance of the holding `holding`, 0 while absent.
-fn balance(source: &impl StateSource, holding: Actor) -> Result<u128, SdkError> {
-    let Some(bytes) = source.actor_state(holding) else {
+/// The balance of `holding`, a holding of `definition`; 0 while it has no token state.
+fn balance(
+    source: &impl StateSource,
+    holding: Actor,
+    definition: AccountId,
+) -> Result<u128, SdkError> {
+    let Some(bytes) = source
+        .actor_state(holding)
+        .filter(|bytes| !bytes.is_empty())
+    else {
         return Ok(0);
     };
-    Holding::decode(&bytes)
-        .map(|h| h.balance)
-        .ok_or_else(|| SdkError::MissingState(format!("{} holds no holding", holding.account_id)))
+    match borsh::from_slice::<TokenState>(&bytes) {
+        Ok(TokenState::Holding(held)) if held.definition_id == definition => Ok(held.balance),
+        _ => Err(SdkError::MissingState(format!(
+            "{} is not a holding of {definition}",
+            holding.account_id
+        ))),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::collections::BTreeMap;
+
+    use upstream_token_core::{TokenDefinition, TokenHolding};
+
+    use super::*;
+
+    struct States(BTreeMap<Actor, Vec<u8>>);
+
+    impl StateSource for States {
+        fn actor_state(&self, actor: Actor) -> Option<Vec<u8>> {
+            self.0.get(&actor).cloned()
+        }
+
+        fn account_exists(&self, account: AccountId) -> bool {
+            self.0.keys().any(|actor| actor.account_id == account)
+        }
+    }
+
+    fn id(byte: u8) -> AccountId {
+        AccountId::new([byte; 32])
+    }
+
+    fn held(state: Option<TokenState>) -> Result<u128, SdkError> {
+        let holding = Actor::new(id(1), id(9));
+        let states = state.map(|state| (holding, state.encode())).into_iter();
+        balance(&States(states.collect()), holding, id(2))
+    }
+
+    #[test]
+    fn a_holding_of_the_definition_reads_its_balance_and_no_state_reads_zero() {
+        let holding = TokenState::Holding(TokenHolding {
+            definition_id: id(2),
+            balance: 77,
+        });
+        assert_eq!(held(Some(holding)), Ok(77));
+        assert_eq!(held(None), Ok(0));
+    }
+
+    #[test]
+    fn a_holding_of_another_token_or_a_definition_is_not_read_as_a_balance() {
+        let other = TokenState::Holding(TokenHolding {
+            definition_id: id(3),
+            balance: 77,
+        });
+        let definition = TokenState::Definition(TokenDefinition {
+            name: "x".to_owned(),
+            total_supply: 77,
+            authority: None,
+        });
+        for state in [other, definition] {
+            assert!(matches!(held(Some(state)), Err(SdkError::MissingState(_))));
+        }
+    }
 }

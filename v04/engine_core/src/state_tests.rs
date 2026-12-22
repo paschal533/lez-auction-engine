@@ -127,8 +127,9 @@ fn auction_core_view_follows_the_phase() {
     );
 }
 
-/// Ruling R13-2/R13-4: the clock fields are appended after every existing field, so the layout
-/// before them is unchanged.
+/// Ruling R13-2/R13-4: the clock fields are appended after every field that existed then, so the
+/// layout before them is unchanged; only the host kind follows them
+/// (`the_host_kind_is_appended_last`).
 #[test]
 fn the_clock_fields_are_appended_last() {
     let g = 0x0102_0304_0506_0708_u64;
@@ -140,11 +141,45 @@ fn the_clock_fields_are_appended_last() {
     let mut tail = g.to_le_bytes().to_vec();
     tail.push(1);
     tail.extend(9_u64.to_le_bytes());
+    tail.push(0);
     assert!(c.encode().ends_with(&tail));
     let ctx = ObserveCtx {
         clock_granularity_ms: g,
         ..coll().ctx
     };
     let bytes = borsh::to_vec(&ctx).expect("encodes");
-    assert!(bytes.ends_with(&g.to_le_bytes()));
+    let mut tail = g.to_le_bytes().to_vec();
+    tail.push(0);
+    assert!(bytes.ends_with(&tail));
+}
+
+/// Plan 16 step 5: the host kind is appended after every existing field of the config and of
+/// the observe context, one byte, so the layout before it is unchanged.
+#[test]
+fn the_host_kind_is_appended_last() {
+    use crate::host::HostKind;
+    let g = 0x0102_0304_0506_0708_u64;
+    for (host_kind, byte) in [(HostKind::Mock, 0_u8), (HostKind::UpstreamStablecoin, 1)] {
+        let c = ConfigState {
+            pending_clock: Some(9),
+            host_kind,
+            ..config()
+        };
+        let mut tail = vec![1];
+        tail.extend(9_u64.to_le_bytes());
+        tail.push(byte);
+        assert!(c.encode().ends_with(&tail), "{host_kind:?}");
+        assert_eq!(ConfigState::decode(&c.encode()), Some(c));
+        let ctx = ObserveCtx {
+            clock_granularity_ms: g,
+            host_kind,
+            ..coll().ctx
+        };
+        let bytes = borsh::to_vec(&ctx).expect("encodes");
+        let mut tail = g.to_le_bytes().to_vec();
+        tail.push(byte);
+        assert!(bytes.ends_with(&tail), "{host_kind:?}");
+    }
+    assert_eq!(config().host_kind, HostKind::Mock);
+    assert_eq!(coll().ctx.host_kind, HostKind::Mock);
 }

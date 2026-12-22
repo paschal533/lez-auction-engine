@@ -55,6 +55,11 @@ pub fn slack_update(input: &ReceiveInput) -> Result<CollateralState, EngineError
     collateral_of_sender(input)
 }
 
+/// `OracleUpdate` at a collateral actor, from exactly its config: the decoded state to update.
+pub fn oracle_update(input: &ReceiveInput) -> Result<CollateralState, EngineError> {
+    collateral_of_sender(input)
+}
+
 /// `PauseLevelUpdate` at a collateral actor, from exactly its config: the decoded state to update.
 pub fn pause_level_update(input: &ReceiveInput) -> Result<CollateralState, EngineError> {
     collateral_of_sender(input)
@@ -282,6 +287,34 @@ mod tests {
         );
         assert_eq!(
             collateral_pending(&delivery(c, Some(k), Vec::new())),
+            Err(EngineError::WrongAccount("coll_config"))
+        );
+    }
+
+    /// `OracleUpdate` at `K`'s collateral actor: only from `K` itself.
+    #[test]
+    fn oracle_update_accepts_only_its_config() {
+        let (admin, k, k2) = actors();
+        let (c, state) = collateral_at(k);
+        let impostor = Actor::new(k.account_id, id(77));
+        for from in [None, Some(admin), Some(k2), Some(impostor)] {
+            assert_eq!(
+                oracle_update(&delivery(c, from, state.clone())),
+                Err(EngineError::NotAdmin),
+                "{from:?}"
+            );
+        }
+        let (c2, _) = collateral_at(k2);
+        assert_eq!(
+            oracle_update(&delivery(c2, Some(k2), state.clone())),
+            Err(EngineError::NotAdmin)
+        );
+        assert_eq!(
+            oracle_update(&delivery(c, Some(k), state.clone())),
+            Ok(CollateralState::decode(&state).expect("a collateral state"))
+        );
+        assert_eq!(
+            oracle_update(&delivery(c, Some(k), Vec::new())),
             Err(EngineError::WrongAccount("coll_config"))
         );
     }

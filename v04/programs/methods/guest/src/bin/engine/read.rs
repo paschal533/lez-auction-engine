@@ -1,11 +1,11 @@
 //! Read block and its Sentinel (design note §4.1), and the routing of replies.
 //!
 //! - Config: `Init` stores the oracle actor in `pending_read` and sets `pending_host_read`, sends
-//!   a `ReadState` to each, and ends with `Proceed` to itself. The oracle's `StateReply` is
-//!   accepted only from exactly the pending actor and must hold an oracle state; the host's, only
-//!   from exactly the config's host, must hold `Params` naming the config's stablecoin, token and
-//!   oracle (ADR-065). `Proceed`, run after every earlier subtree, fails the transaction if
-//!   either read never completed.
+//!   a read to each, and ends with `Proceed` to itself. The oracle's reply is accepted only
+//!   from exactly the pending actor and must hold a price; the host's, only from exactly the
+//!   config's host, must hold a host state naming the config's stablecoin, token and oracle
+//!   (ADR-065; both decoded by `host`). `Proceed`, run after every earlier subtree, fails the
+//!   transaction if either read never completed.
 //! - Config, system roots (ADR-083, ruling R13-4): `system::config_root` stores the claim in
 //!   `pending_clock` and reads the clock. Its reply is accepted only from exactly the config's
 //!   clock while `pending_clock` is set, must be a `Timestamp` the claim holds against (6078),
@@ -17,7 +17,6 @@
 //!   message dispatch.
 
 use auction_engine_params::EngineError;
-use borsh::BorshDeserialize;
 use engine_core::{
     check::{clock_reply_holds, expect_from, fail, host_params_match},
     state::{
@@ -26,12 +25,10 @@ use engine_core::{
     },
     system_state::{SurplusAuctionState, TAG_SURPLUS},
 };
-use lee_core::program::{ReceiveInput, Response, StateReply};
-use mock_host_core::Params;
-use oracle_core::OracleState;
+use lee_core::program::{ReceiveInput, Response};
 use risk_core::RiskError;
 
-use crate::{auction, observe, surplus, system};
+use crate::{auction, host, observe, surplus, system};
 
 /// The awaited reply's handling, if `input` is one, chosen by the receiver's state tag.
 pub fn route_reply(input: &ReceiveInput) -> Option<Response> {
@@ -87,11 +84,9 @@ fn on_clock_reply(input: &ReceiveInput, config: ConfigState, now_ms: u64) -> Res
     Response::set_state(read.encode())
 }
 
-/// The oracle's `StateReply`: it must hold an oracle state.
+/// The oracle's reply: it must hold a price.
 fn on_oracle_reply(input: &ReceiveInput, config: ConfigState) -> Response {
-    let reply = StateReply::try_from_slice(&input.message)
-        .unwrap_or_else(|_| fail(EngineError::OracleMismatch));
-    if OracleState::decode(reply.state.as_ref()).is_none() {
+    if !host::is_price(config.host_kind, input) {
         fail(EngineError::OracleMismatch);
     }
     let read = ConfigState {
@@ -101,15 +96,11 @@ fn on_oracle_reply(input: &ReceiveInput, config: ConfigState) -> Response {
     Response::set_state(read.encode())
 }
 
-/// The host's `StateReply` (ADR-065): it must hold the mock host's `Params`, whose stablecoin,
-/// token and oracle are the config's. This reads the mock's layout; re-point it to the upstream
-/// host's parameters when that lands.
+/// The host's reply (ADR-065): it must hold the host's state (`host::view`), whose stablecoin,
+/// token and oracle are the config's.
 fn on_host_reply(input: &ReceiveInput, config: ConfigState) -> Response {
-    let reply = StateReply::try_from_slice(&input.message)
-        .unwrap_or_else(|_| fail(EngineError::HostMismatch));
-    let params =
-        Params::decode(reply.state.as_ref()).unwrap_or_else(|| fail(EngineError::HostMismatch));
-    host_params_match(&config, params.stable_def, params.token, params.oracle)
+    let view = host::view(config.host_kind, input, host::Claim::NONE);
+    host_params_match(&config, view.stable_def, view.token, view.oracle)
         .unwrap_or_else(|err| fail(err));
     let read = ConfigState {
         pending_host_read: false,

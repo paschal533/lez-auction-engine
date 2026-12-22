@@ -1,6 +1,6 @@
 //! Debt auction (design note §4.2 rows 13-15; v0.2.4 `debt.rs`): instant Dutch, the taker's
 //! stablecoin is burned and reduces `unbacked_debt`, protocol tokens are minted through the
-//! config `K`, the protocol definition's minter (ADR-056). `debt_on_auction` reserves the lot so
+//! config `K` (`(K, T)` is the definition's mint authority). `debt_on_auction` reserves the lot so
 //! `settle_debt` cannot cover the same debt twice (ADR-024 pairing: start ↔ `record_debt_start`,
 //! take ↔ `record_debt_take(filled)` and a burn of exactly `filled`, close ↔ `record_debt_close`).
 //!
@@ -10,10 +10,16 @@
 //!   then the seeded leaf `DebtOpen` that creates `D = debt_actor(E, K, nonce)`.
 //! - **Take** (root `TakeDebt` at `K`): `K` refuses a config without protocol token, reads the
 //!   clock (ADR-083), sends a seeded `Probe { Debt }` and `DebtTake`. `D` runs `take_debt` and
-//!   sends the taker's stablecoin `Burn` (the taker signs; `DebtTake` and the `Burn` carry exactly
-//!   its token-actor grant `(taker, T)`, ADR-084), `DebtTaken` to the accounting and `Mint` to
-//!   `K`, which accepts it only from `debt_actor(E, K, nonce)` and sends `MintTo` to its
-//!   definition.
+//!   sends, in order: the taker's stablecoin `Transfer` of the filled amount from `(taker, T)`
+//!   into the buffer (the taker signs; `DebtTake` and the `Transfer` carry exactly its
+//!   token-actor grant `(taker, T)`, ADR-084; the buffer is a stablecoin holding, so any other
+//!   token is refused by the token's credit), the buffer's `Burn` of the same amount (`BUFFER`
+//!   seed; never a `Burn` at the taker's holding, which would burn whatever token it holds),
+//!   `DebtTaken` to the accounting and `Mint` (to `protocol_to`) to `K`, which accepts it only
+//!   from `debt_actor(E, K, nonce)` and sends the token's `Mint` to its own token actor
+//!   `(K, T)` under its CONFIG seed: `K`'s account is the protocol definition's mint authority,
+//!   and the token forwards to the definition. `protocol_to` must already hold the protocol
+//!   token.
 //! - **Close** (root `CloseDebt` at `K`): clock, probe, `DebtClose`; `D` runs `close_debt` and
 //!   reports `DebtClosed` with the released lot.
 //!
@@ -23,7 +29,10 @@
 use auction_engine_params::EngineError;
 use engine_core::{
     SystemCtx, SystemOp, SystemPending,
-    actors::{accounting_actor, buffer_holding, buffer_seed, debt_actor, debt_seed, protocol_def},
+    actors::{
+        accounting_actor, buffer_holding, buffer_seed, config_seed, debt_actor, debt_seed,
+        protocol_def,
+    },
     assertions::{debt_report_sender, mint_sender},
     check::{expect_from, expect_root, fail},
     gate,
@@ -39,9 +48,8 @@ use lee_core::{
     program::{ReceiveInput, Response, SyncMessage},
 };
 use risk_core::{MintBucketArgs, pause::Op};
-use token_core::TokenMsg;
 
-use crate::{admin::engine, grants, proxy::debt_probe, system};
+use crate::{admin::engine, grants, proxy::debt_probe, system, token};
 
 /// Variants 34-42 (the caller matched only these).
 pub fn dispatch(input: &ReceiveInput, message: EngineMsg) -> Response {
@@ -53,6 +61,7 @@ pub fn dispatch(input: &ReceiveInput, message: EngineMsg) -> Response {
         } => on_start(input, config, nonce, now_ms),
         EngineMsg::TakeDebt {
             taker,
+            protocol_to,
             config,
             nonce,
             amount_coin,
@@ -63,6 +72,7 @@ pub fn dispatch(input: &ReceiveInput, message: EngineMsg) -> Response {
             (config, nonce),
             &TakeArgs {
                 taker,
+                protocol_to,
                 amount_coin,
                 min_protocol_out,
                 now_ms,
@@ -89,6 +99,7 @@ fn dispatch_internal(input: &ReceiveInput, message: EngineMsg) -> Response {
     match message {
         EngineMsg::DebtTake {
             taker,
+            protocol_to,
             amount_coin,
             min_protocol_out,
             now_ms,
@@ -97,6 +108,7 @@ fn dispatch_internal(input: &ReceiveInput, message: EngineMsg) -> Response {
             input,
             &TakeArgs {
                 taker,
+                protocol_to,
                 amount_coin,
                 min_protocol_out,
                 now_ms,
@@ -156,13 +168,9 @@ pub fn start(
     let e = engine(input);
     let mut response = Response::set_state(next.encode());
     if burned > 0 {
-        let burn = TokenMsg::Burn {
-            definition: ctx.stable_def,
-            amount: burned,
-        };
         let holder = buffer_holding(e, ctx.token, ctx.config);
-        response = response
-            .send(SyncMessage::new(holder, &burn).with_pda_seeds([buffer_seed(ctx.config)]));
+        let burn = token::burn(holder, burned);
+        response = response.send(burn.with_pda_seeds([buffer_seed(ctx.config)]));
     }
     let open = EngineMsg::DebtOpen {
         config: ctx.config,
@@ -217,7 +225,11 @@ fn root_at_config(
     expect_root(input);
     let (c, response) = system::config_root(input, config, Some(now_ms));
     // The pause gate (ADR-073): level 3 stops the takes; a close always runs.
-    let op = if token_required { Op::TakeDebt } else { Op::CloseDebt };
+    let op = if token_required {
+        Op::TakeDebt
+    } else {
+        Op::CloseDebt
+    };
     gate::system_gate(&c, op).unwrap_or_else(|err| fail(err));
     if token_required && c.protocol_token.is_none() {
         fail(EngineError::TokenNotConfigured);
@@ -229,7 +241,10 @@ fn root_at_config(
 
 /// `TakeDebt` without its routing fields.
 struct TakeArgs {
+    /// Burns the stablecoin.
     taker: AccountId,
+    /// Is minted the protocol tokens.
+    protocol_to: AccountId,
     amount_coin: u128,
     min_protocol_out: u128,
     now_ms: u64,
@@ -242,6 +257,7 @@ fn on_take_root(input: &ReceiveInput, at: (AccountId, u64), t: &TakeArgs) -> Res
     let lent = grants::lend_actor(input, Actor::new(t.taker, ctx.token));
     let take = EngineMsg::DebtTake {
         taker: t.taker,
+        protocol_to: t.protocol_to,
         amount_coin: t.amount_coin,
         min_protocol_out: t.min_protocol_out,
         now_ms: t.now_ms,
@@ -275,9 +291,10 @@ fn load_from_config(input: &ReceiveInput, ctx: &SystemCtx) -> DebtAuctionState {
     d
 }
 
-/// `DebtTake` at the auction: v0.2.4's `take_debt`, then the taker's burn of exactly the filled
-/// amount, the report and the mint request. Token refusals (an unsigned taker, too little
-/// stablecoin) are the token's.
+/// `DebtTake` at the auction: v0.2.4's `take_debt`, then exactly the filled amount pulled from
+/// the taker into the buffer and burnt there (the burn also pins the buffer, so its credit is
+/// delivered or fails the transaction), the report and the mint request for `protocol_to`.
+/// Token refusals (an unsigned taker, too little stablecoin, another token) are the token's.
 fn on_take(input: &ReceiveInput, t: &TakeArgs, ctx: &SystemCtx) -> Response {
     let d = load_from_config(input, ctx);
     if ctx.protocol_token.is_none() {
@@ -287,10 +304,6 @@ fn on_take(input: &ReceiveInput, t: &TakeArgs, ctx: &SystemCtx) -> Response {
         take_debt_op(&d, ctx, (t.amount_coin, t.min_protocol_out), t.now_ms)
             .unwrap_or_else(|err| fail(err));
     let e = engine(input);
-    let burn = TokenMsg::Burn {
-        definition: ctx.stable_def,
-        amount: filled,
-    };
     let taken = EngineMsg::DebtTaken {
         config: d.config,
         nonce: d.nonce,
@@ -303,13 +316,15 @@ fn on_take(input: &ReceiveInput, t: &TakeArgs, ctx: &SystemCtx) -> Response {
     };
     let mint = EngineMsg::Mint {
         nonce: d.nonce,
-        to: t.taker,
+        to: t.protocol_to,
         amount: minted,
     };
     let payer = Actor::new(t.taker, ctx.token);
     let lent = grants::lend_actor(input, payer);
+    let buffer = buffer_holding(e, ctx.token, d.config);
     Response::set_state(next.encode())
-        .send(SyncMessage::new(payer, &burn).with_grants(lent))
+        .send(token::transfer(payer, buffer.account_id, filled).with_grants(lent))
+        .send(token::burn(buffer, filled).with_pda_seeds([buffer_seed(d.config)]))
         .send_sync(accounting_actor(e, d.config), &taken)
         .send_sync(Actor::new(d.config, e), &mint)
 }
@@ -361,13 +376,17 @@ fn on_closed(
     Response::set_state(next.encode())
 }
 
-/// `Mint` at the config `K`, only from `debt_actor(E, K, nonce)`: `MintTo` at the protocol
-/// definition `(protocol_def(E, K), T)`, which checks the sender is its minter `K`.
+/// `Mint` at the config `K`, only from `debt_actor(E, K, nonce)`: the token's `Mint` of the
+/// protocol definition `protocol_def(E, K)` at `K`'s own token actor `(K, T)`, authorised by
+/// `K`'s CONFIG seed (the seed of exactly `K`'s account); the token forwards it to the
+/// definition, which checks the sender's account is its mint authority, `K`.
 fn on_mint(input: &ReceiveInput, nonce: u64, to: AccountId, amount: u128) -> Response {
     mint_sender(input, nonce).unwrap_or_else(|err| fail(err));
     let c = ConfigState::decode(input.pre_state.as_ref())
         .unwrap_or_else(|| fail(EngineError::WrongAccount("config")));
     let k = input.receiver;
-    let definition = Actor::new(protocol_def(k.program_account_id, k.account_id), c.token);
-    Response::keep_state().send_sync(definition, &TokenMsg::MintTo { to, amount })
+    let definition = protocol_def(k.program_account_id, k.account_id);
+    let authority = Actor::new(k.account_id, c.token);
+    let mint = token::mint(authority, definition, to, amount);
+    Response::keep_state().send(mint.with_pda_seeds([config_seed(c.admin, c.salt)]))
 }

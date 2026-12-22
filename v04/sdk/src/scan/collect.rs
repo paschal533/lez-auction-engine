@@ -61,6 +61,7 @@ fn note(found: &mut Found, msg: &EngineMsg, config: AccountId) {
             config: c,
             position,
             nonce,
+            ..
         }
         | EngineMsg::SettleEmpty {
             config: c,

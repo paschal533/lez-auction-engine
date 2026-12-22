@@ -2,7 +2,7 @@
 //! part of the wire format (appended only), pinned one by one. A child module of `msg`.
 
 use super::*;
-use crate::state::fixtures::id;
+use crate::{host::HostKind, state::fixtures::id};
 use auction_engine_params::args::{CollateralArgs, EngineParamsArgs};
 
 #[test]
@@ -25,6 +25,7 @@ fn root_variant_indices_are_fixed() {
             }),
             ext: Box::new(EngineExtArgs::legacy()),
             clock_granularity_ms: 1,
+            host_kind: HostKind::Mock,
         },
         EngineMsg::SetCollateral {
             salt: 1,
@@ -42,6 +43,7 @@ fn root_variant_indices_are_fixed() {
         },
         EngineMsg::Bid {
             bidder: id(9),
+            collateral_to: id(9),
             config: id(1),
             collateral_def: id(2),
             position: id(3),
@@ -54,6 +56,7 @@ fn root_variant_indices_are_fixed() {
             config: id(1),
             position: id(2),
             nonce: 3,
+            to: id(4),
         },
     ];
     assert_indices(&roots, 0);
@@ -92,6 +95,7 @@ fn internal_variant_indices_are_fixed() {
             price_ray: 5,
             collateral: Box::new(coll()),
             min_cr_ray: 6,
+            host_seen: None,
         },
         EngineMsg::Bump { position, nonce },
         EngineMsg::Open {
@@ -132,6 +136,7 @@ fn internal_variant_indices_are_fixed() {
         EngineMsg::Finish,
         EngineMsg::BidCtx {
             bidder: id(3),
+            collateral_to: id(3),
             position,
             nonce,
             max_debt_in: 4,
@@ -154,6 +159,7 @@ fn internal_variant_indices_are_fixed() {
                 clock: actor(8, 9),
                 slack_ms: 10,
                 clock_granularity_ms: 1,
+                host_kind: HostKind::Mock,
             },
             risk: Box::new(RiskArgs::legacy()),
             now_ms: 11,
@@ -218,6 +224,7 @@ fn surplus_variant_indices_are_fixed() {
         },
         EngineMsg::TakeSurplus {
             taker: id(4),
+            coin_to: id(4),
             config,
             nonce,
             amount_coin: 5,
@@ -238,6 +245,7 @@ fn surplus_variant_indices_are_fixed() {
         },
         EngineMsg::SurplusTake {
             taker: id(4),
+            coin_to: id(4),
             amount_coin: 5,
             max_protocol_in: 6,
             now_ms,
@@ -294,6 +302,7 @@ fn debt_variant_indices_are_fixed() {
         },
         EngineMsg::TakeDebt {
             taker,
+            protocol_to: taker,
             config,
             nonce,
             amount_coin,
@@ -314,6 +323,7 @@ fn debt_variant_indices_are_fixed() {
         },
         EngineMsg::DebtTake {
             taker,
+            protocol_to: taker,
             amount_coin,
             min_protocol_out,
             now_ms,
@@ -522,6 +532,7 @@ fn set_collateral_and_bid_ctx_carry_the_appended_fields() {
     };
     let ctx = EngineMsg::BidCtx {
         bidder: id(3),
+        collateral_to: id(3),
         position: id(4),
         nonce: 5,
         max_debt_in: 6,
@@ -553,6 +564,7 @@ fn min_cr_ray_is_the_last_field_of_liq_ctx_and_open() {
         price_ray: 5,
         collateral: Box::new(coll()),
         min_cr_ray,
+        host_seen: None,
     };
     let open = EngineMsg::Open {
         position: id(1),
@@ -568,9 +580,12 @@ fn min_cr_ray_is_the_last_field_of_liq_ctx_and_open() {
         global_reserved: 11,
         min_cr_ray,
     };
-    for msg in [liq_ctx, open] {
+    // `LiqCtx` ends with the ratio and then what the host told beside it (Plan 16 step 5),
+    // absent on the mock: one zero byte. `Open` ends with the ratio.
+    for (msg, after) in [(liq_ctx, &[0_u8][..]), (open, &[][..])] {
         let bytes = borsh::to_vec(&msg).expect("encodes");
-        assert!(bytes.ends_with(&min_cr_ray.to_le_bytes()), "{msg:?}");
+        let tail = [&min_cr_ray.to_le_bytes()[..], after].concat();
+        assert!(bytes.ends_with(&tail), "{msg:?}");
         assert_eq!(EngineMsg::try_from_slice(&bytes).expect("decodes"), msg);
     }
 }
@@ -594,6 +609,7 @@ fn init_and_set_engine_params_carry_the_ext() {
         protocol_genesis: None,
         ext: Box::new(ext),
         clock_granularity_ms: 1,
+        host_kind: HostKind::Mock,
     };
     let set = EngineMsg::SetEngineParams {
         salt: 1,
@@ -609,8 +625,9 @@ fn init_and_set_engine_params_carry_the_ext() {
     }
 }
 
-/// `Init`, `SetSlack` and `SlackUpdate` carry `clock_granularity_ms` as their last field
-/// (ruling R13-2), so the fields before it keep their layout.
+/// `SlackUpdate` carries `clock_granularity_ms` as its last field (ruling R13-2) and `Init` as
+/// its last but one, before the appended `host_kind` (`init_carries_the_host_kind_last`), so the
+/// fields before it keep their layout.
 #[test]
 fn the_clock_granularity_is_the_last_field() {
     let g = 0x0102_0304_0506_0708_u64;
@@ -627,17 +644,20 @@ fn the_clock_granularity_is_the_last_field() {
         protocol_genesis: None,
         ext: Box::new(EngineExtArgs::legacy()),
         clock_granularity_ms: g,
+        host_kind: HostKind::Mock,
     };
     let update = EngineMsg::SlackUpdate {
         slack_ms: 2,
         clock_granularity_ms: g,
     };
+    let mut init_tail = g.to_le_bytes().to_vec();
+    init_tail.push(0);
     // `SetSlack` carries it last but one, before the appended `now_ms`
     // (`set_engine_params_and_set_slack_carry_now_ms_last`).
-    for (msg, index) in [(init, 0), (update, 46)] {
+    for (msg, index, tail) in [(init, 0, init_tail), (update, 46, g.to_le_bytes().to_vec())] {
         let bytes = borsh::to_vec(&msg).expect("encodes");
         assert_eq!(bytes.first(), Some(&index), "{msg:?}");
-        assert!(bytes.ends_with(&g.to_le_bytes()), "{msg:?}");
+        assert!(bytes.ends_with(&tail), "{msg:?}");
         assert_eq!(EngineMsg::try_from_slice(&bytes).expect("decodes"), msg);
     }
 }
@@ -766,34 +786,32 @@ fn configure_carries_now_and_delay_last() {
     assert_eq!(EngineMsg::try_from_slice(&bytes).expect("decodes"), msg);
 }
 
-/// `SetEngineParams` and `SetSlack` carry the queueing claim `now_ms` as their last field, so the
-/// fields before it keep their layout (`SetSlack`'s granularity is then last but one).
+/// `AcceptHostOracle` (ADR-092, decision D2 as ruled) is appended after `CollateralPending`:
+/// variant 52, the salt and then the oracle's two ids.
 #[test]
-fn set_engine_params_and_set_slack_carry_now_ms_last() {
-    let now_ms = 0x0102_0304_0506_0708_u64;
-    let g = 0x1112_1314_1516_1718_u64;
-    let set = EngineMsg::SetEngineParams {
-        salt: 1,
-        params: Box::new(EngineParamsArgs::defaults_for_tests()),
-        ref_oracle: None,
-        ext: Box::new(EngineExtArgs::legacy()),
-        now_ms,
+fn accept_host_oracle_round_trips_at_index_52() {
+    let msg = EngineMsg::AcceptHostOracle {
+        salt: 7,
+        oracle: Actor::new(id(3), id(4)),
     };
-    let slack = EngineMsg::SetSlack {
-        salt: 1,
-        slack_ms: 2,
-        clock_granularity_ms: g,
-        now_ms,
+    let bytes = borsh::to_vec(&msg).expect("encodes");
+    let mut expected = vec![52, 7, 0, 0, 0, 0, 0, 0, 0];
+    expected.extend_from_slice(&[3; 32]);
+    expected.extend_from_slice(&[4; 32]);
+    assert_eq!(bytes, expected);
+    assert_eq!(EngineMsg::try_from_slice(&bytes).expect("decodes"), msg);
+}
+
+/// `OracleUpdate` is appended after `AcceptHostOracle`: variant 53, the oracle's two ids.
+#[test]
+fn oracle_update_round_trips_at_index_53() {
+    let msg = EngineMsg::OracleUpdate {
+        oracle: Actor::new(id(3), id(4)),
     };
-    let mut slack_tail = g.to_le_bytes().to_vec();
-    slack_tail.extend_from_slice(&now_ms.to_le_bytes());
-    for (msg, index, tail) in [
-        (set, 20, now_ms.to_le_bytes().to_vec()),
-        (slack, 45, slack_tail),
-    ] {
-        let bytes = borsh::to_vec(&msg).expect("encodes");
-        assert_eq!(bytes.first(), Some(&index), "{msg:?}");
-        assert!(bytes.ends_with(&tail), "{msg:?}");
-        assert_eq!(EngineMsg::try_from_slice(&bytes).expect("decodes"), msg);
-    }
+    let bytes = borsh::to_vec(&msg).expect("encodes");
+    let mut expected = vec![53];
+    expected.extend_from_slice(&[3; 32]);
+    expected.extend_from_slice(&[4; 32]);
+    assert_eq!(bytes, expected);
+    assert_eq!(EngineMsg::try_from_slice(&bytes).expect("decodes"), msg);
 }

@@ -1,0 +1,411 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: paschal533 <okwuosahpaschal@gmail.com>
+Date: Sat, 19 Dec 2026 23:59:40 +0100
+Subject: [PATCH 1/4] feat(stablecoin): bind a liquidation engine
+ (SetLiquidationEngine)
+
+The admin stores the one actor allowed to seize positions. Engine gains a
+last field, liquidation_engine; Message and AdminAction gain a last
+variant. Nothing reads the field yet.
+---
+ artifacts/stablecoin-idl.json                 |  38 ++++++
+ .../stablecoin/ffi/src/api/health_tests.rs    |   1 +
+ .../stablecoin/ffi/src/api/test_support.rs    |   1 +
+ programs/stablecoin/core/src/engine.rs        |  22 +++-
+ programs/stablecoin/core/src/lib.rs           |  15 ++-
+ programs/stablecoin/src/admin.rs              | 116 +++++++++++++++++-
+ programs/stablecoin/src/initialize.rs         |   2 +
+ programs/stablecoin/src/lib.rs                |  10 ++
+ programs/stablecoin/src/test_utils.rs         |   1 +
+ 9 files changed, 201 insertions(+), 5 deletions(-)
+
+diff --git a/artifacts/stablecoin-idl.json b/artifacts/stablecoin-idl.json
+index 0900f36..b9a16a6 100644
+--- a/artifacts/stablecoin-idl.json
++++ b/artifacts/stablecoin-idl.json
+@@ -271,6 +271,21 @@
+           "type": "u128"
+         }
+       ]
++    },
++    {
++      "name": "SetLiquidationEngine",
++      "tag": 21,
++      "docs": "Bind (or rebind) the liquidation engine: the one actor allowed to seize positions.",
++      "fields": [
++        {
++          "name": "liquidation_engine_account_id",
++          "type": "account_id"
++        },
++        {
++          "name": "liquidation_engine_program_id",
++          "type": "account_id"
++        }
++      ]
+     }
+   ],
+   "state_types": [
+@@ -458,6 +473,15 @@
+             }
+           },
+           "docs": "The operation waiting for a reply; `None` between transactions."
++        },
++        {
++          "name": "liquidation_engine",
++          "type": {
++            "option": {
++              "defined": "LiquidationEngine"
++            }
++          },
++          "docs": "The liquidation (auction) engine the admin bound, if any: the only actor that may\nseize a position or freeze new debt as a liquidator. Last, so that the fields before\nit keep their encoding."
+         }
+       ]
+     },
+@@ -485,6 +509,20 @@
+         }
+       ]
+     },
++    {
++      "name": "LiquidationEngine",
++      "kind": "struct",
++      "fields": [
++        {
++          "name": "account_id",
++          "type": "account_id"
++        },
++        {
++          "name": "program_id",
++          "type": "account_id"
++        }
++      ]
++    },
+     {
+       "name": "ParametersChanged",
+       "kind": "struct",
+diff --git a/modules/stablecoin/ffi/src/api/health_tests.rs b/modules/stablecoin/ffi/src/api/health_tests.rs
+index 46bcec9..2a8c116 100644
+--- a/modules/stablecoin/ffi/src/api/health_tests.rs
++++ b/modules/stablecoin/ffi/src/api/health_tests.rs
+@@ -58,6 +58,7 @@ impl Fixture {
+                 fee: self.accumulator.clone(),
+                 redemption: self.redemption.clone(),
+                 pending: None,
++                liquidation_engine: None,
+             }),
+             clock: clock(self.now),
+         }
+diff --git a/modules/stablecoin/ffi/src/api/test_support.rs b/modules/stablecoin/ffi/src/api/test_support.rs
+index 272dcc9..ca29b32 100644
+--- a/modules/stablecoin/ffi/src/api/test_support.rs
++++ b/modules/stablecoin/ffi/src/api/test_support.rs
+@@ -75,5 +75,6 @@ pub fn engine() -> Engine {
+             last_updated_at: 1000,
+         },
+         pending: None,
++        liquidation_engine: None,
+     }
+ }
+diff --git a/programs/stablecoin/core/src/engine.rs b/programs/stablecoin/core/src/engine.rs
+index bfe11b9..1e367ed 100644
+--- a/programs/stablecoin/core/src/engine.rs
++++ b/programs/stablecoin/core/src/engine.rs
+@@ -2,7 +2,7 @@
+ //! operation it is waiting on.
+ 
+ use borsh::{BorshDeserialize, BorshSerialize};
+-use lee_core::account::AccountId;
++use lee_core::account::{AccountId, Actor};
+ use serde::{Deserialize, Serialize};
+ 
+ use crate::{ProtocolParameters, RedemptionPriceState, StabilityFeeAccumulator};
+@@ -15,6 +15,26 @@ pub struct Engine {
+     pub redemption: RedemptionPriceState,
+     /// The operation waiting for a reply; `None` between transactions.
+     pub pending: Option<Pending>,
++    /// The liquidation (auction) engine the admin bound, if any: the only actor that may
++    /// seize a position or freeze new debt as a liquidator. Last, so that the fields before
++    /// it keep their encoding.
++    pub liquidation_engine: Option<LiquidationEngine>,
++}
++
++/// The bound liquidation engine: an account under a program, which is an actor.
++#[derive(
++    Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, BorshSerialize, BorshDeserialize,
++)]
++pub struct LiquidationEngine {
++    pub account_id: AccountId,
++    pub program_id: AccountId,
++}
++
++impl LiquidationEngine {
++    #[must_use]
++    pub const fn actor(&self) -> Actor {
++        Actor::new(self.account_id, self.program_id)
++    }
+ }
+ 
+ /// What the engine is waiting on. One at a time.
+diff --git a/programs/stablecoin/core/src/lib.rs b/programs/stablecoin/core/src/lib.rs
+index ed26a7f..d428b80 100644
+--- a/programs/stablecoin/core/src/lib.rs
++++ b/programs/stablecoin/core/src/lib.rs
+@@ -43,7 +43,7 @@ pub use controller::{
+     bound_redemption_price, run_controller_tick, ControllerOutput, INTEGRAL_CLAMP,
+     MAXIMUM_REDEMPTION_PRICE, MINIMUM_REDEMPTION_PRICE, RATE_DELTA_CLAMP,
+ };
+-pub use engine::{Engine, Pending};
++pub use engine::{Engine, LiquidationEngine, Pending};
+ use lee_core::{account::AccountId, program::PdaSeed};
+ pub use math::FIXED_POINT_ONE;
+ pub use position::Position;
+@@ -197,6 +197,11 @@ pub enum Message {
+         minimum_debt_amount: u128,
+         debt_ceiling: u128,
+     },
++    /// Bind (or rebind) the liquidation engine: the one actor allowed to seize positions.
++    SetLiquidationEngine {
++        liquidation_engine_account_id: AccountId,
++        liquidation_engine_program_id: AccountId,
++    },
+ }
+ 
+ /// Everything `Initialize` sets up: the fields of `Message::Initialize`.
+@@ -261,7 +266,7 @@ impl From<InitializeArgs> for Message {
+     }
+ }
+ 
+-/// The eleven seat-forwarded actions, with the fields of the `Message` variants they come
++/// The twelve seat-forwarded actions, with the fields of the `Message` variants they come
+ /// from.
+ #[derive(Debug, Clone, PartialEq, Eq, BorshSerialize, BorshDeserialize)]
+ pub enum AdminAction {
+@@ -296,6 +301,11 @@ pub enum AdminAction {
+         minimum_debt_amount: u128,
+         debt_ceiling: u128,
+     },
++    /// Bind (or rebind) the liquidation engine: the one actor allowed to seize positions.
++    SetLiquidationEngine {
++        liquidation_engine_account_id: AccountId,
++        liquidation_engine_program_id: AccountId,
++    },
+ }
+ 
+ /// Messages only stablecoin actors send each other. The guest decodes these only when the
+@@ -531,6 +541,7 @@ mod tests {
+                 last_updated_at: 22,
+             },
+             pending,
++            liquidation_engine: None,
+         }
+     }
+ 
+diff --git a/programs/stablecoin/src/admin.rs b/programs/stablecoin/src/admin.rs
+index f418392..d56422a 100644
+--- a/programs/stablecoin/src/admin.rs
++++ b/programs/stablecoin/src/admin.rs
+@@ -13,7 +13,8 @@ use stablecoin_core::{
+     bound_redemption_price,
+     event::{FrozenChanged, ParametersChanged, StablecoinEvent as _},
+     math::{compute_current_redemption_price_wide, FIXED_POINT_ONE},
+-    AdminAction, Engine, Internal, Pending, ProtocolParameters, RedemptionPriceState,
++    AdminAction, Engine, Internal, LiquidationEngine, Pending, ProtocolParameters,
++    RedemptionPriceState,
+ };
+ 
+ use crate::{accrue_stability_fee::accrue, checks, clock, engine_actor, engine_state, save_engine};
+@@ -117,9 +118,37 @@ pub(crate) fn apply(input: &ReceiveInput, from: Actor, action: AdminAction) -> R
+             parameters.minimum_debt_amount = minimum_debt_amount;
+             parameters.debt_ceiling = debt_ceiling;
+         }),
++        AdminAction::SetLiquidationEngine {
++            liquidation_engine_account_id,
++            liquidation_engine_program_id,
++        } => bind_liquidation_engine(
++            engine,
++            signer,
++            LiquidationEngine {
++                account_id: liquidation_engine_account_id,
++                program_id: liquidation_engine_program_id,
++            },
++        ),
+     }
+ }
+ 
++/// The admin binds `liquidation_engine`, replacing any earlier one. The program id must name a
++/// program: an all-zero id could never send the messages the binding allows.
++fn bind_liquidation_engine(
++    mut engine: Engine,
++    signer: AccountId,
++    liquidation_engine: LiquidationEngine,
++) -> Response {
++    assert_admin(&engine, signer);
++    assert_ne!(
++        liquidation_engine.program_id,
++        AccountId::new([0; 32]),
++        "Liquidation engine program must not be the default owner"
++    );
++    engine.liquidation_engine = Some(liquidation_engine);
++    save_engine(engine)
++}
++
+ fn assert_admin(engine: &Engine, signer: AccountId) {
+     assert!(
+         signer == engine.parameters.admin_account_id,
+@@ -312,13 +341,23 @@ mod tests {
+                     debt_ceiling: 2,
+                 },
+             ),
++            (
++                Message::SetLiquidationEngine {
++                    liquidation_engine_account_id: OWNER,
++                    liquidation_engine_program_id: OTHER_PROGRAM,
++                },
++                AdminAction::SetLiquidationEngine {
++                    liquidation_engine_account_id: OWNER,
++                    liquidation_engine_program_id: OTHER_PROGRAM,
++                },
++            ),
+         ]
+     }
+ 
+     #[test]
+     fn the_seat_forwards_every_admin_message_to_the_engine() {
+         let pairs = forwarded_pairs();
+-        assert_eq!(pairs.len(), 11);
++        assert_eq!(pairs.len(), 12);
+         for (message, action) in pairs {
+             assert_eq!(
+                 run(seat(ADMIN), None, true, None, &message),
+@@ -688,6 +727,79 @@ mod tests {
+         assert!(!saved_engine(&unfreeze_again).parameters.is_frozen);
+     }
+ 
++    // --- the liquidation engine ---
++
++    fn bind(account_id: AccountId, program_id: AccountId) -> AdminAction {
++        AdminAction::SetLiquidationEngine {
++            liquidation_engine_account_id: account_id,
++            liquidation_engine_program_id: program_id,
++        }
++    }
++
++    #[test]
++    fn the_admin_binds_the_liquidation_engine_and_nothing_else_changes() {
++        let before = engine_at(1_000);
++        assert_eq!(before.liquidation_engine, None);
++        let response = apply_from(ADMIN, bind(RECIPIENT, OTHER_PROGRAM));
++        let after = saved_engine(&response);
++        assert_eq!(
++            after.liquidation_engine,
++            Some(LiquidationEngine {
++                account_id: RECIPIENT,
++                program_id: OTHER_PROGRAM,
++            })
++        );
++        assert_eq!(
++            Engine {
++                liquidation_engine: None,
++                ..after
++            },
++            before
++        );
++        assert!(response.sync_messages.is_empty());
++    }
++
++    #[test]
++    fn a_second_binding_replaces_the_first() {
++        let mut bound = engine_at(1_000);
++        bound.liquidation_engine = Some(LiquidationEngine {
++            account_id: RECIPIENT,
++            program_id: OTHER_PROGRAM,
++        });
++        let response = run(
++            engine(),
++            Some(seat(ADMIN)),
++            false,
++            Some(&StablecoinState::Engine(bound)),
++            &Internal::Admin(bind(HOLDING, ORACLE_PROGRAM)),
++        );
++        assert_eq!(
++            saved_engine(&response).liquidation_engine,
++            Some(LiquidationEngine {
++                account_id: HOLDING,
++                program_id: ORACLE_PROGRAM,
++            })
++        );
++    }
++
++    #[test]
++    #[should_panic(expected = "Signer is not the protocol's admin")]
++    fn a_binding_from_the_freeze_authority_panics() {
++        let _ = apply_from(FREEZE_AUTHORITY, bind(RECIPIENT, OTHER_PROGRAM));
++    }
++
++    #[test]
++    #[should_panic(expected = "Signer is not the protocol's admin")]
++    fn a_binding_from_a_stranger_panics() {
++        let _ = apply_from(OWNER, bind(RECIPIENT, OTHER_PROGRAM));
++    }
++
++    #[test]
++    #[should_panic(expected = "Liquidation engine program must not be the default owner")]
++    fn a_binding_to_the_zero_program_panics() {
++        let _ = apply_from(ADMIN, bind(RECIPIENT, AccountId::new([0; 32])));
++    }
++
+     // --- the fee setter ---
+ 
+     #[test]
+diff --git a/programs/stablecoin/src/initialize.rs b/programs/stablecoin/src/initialize.rs
+index 4e74bd6..be03c01 100644
+--- a/programs/stablecoin/src/initialize.rs
++++ b/programs/stablecoin/src/initialize.rs
+@@ -128,6 +128,7 @@ pub(crate) fn initialize_engine(
+             last_updated_at: 0,
+         },
+         pending: None,
++        liquidation_engine: None,
+     };
+     clock::read_clock(engine, Pending::Initialize)
+ }
+@@ -319,6 +320,7 @@ mod tests {
+                 last_updated_at: 0,
+             },
+             pending: Some(Pending::Initialize),
++            liquidation_engine: None,
+         };
+         assert_eq!(
+             engine_with(args()),
+diff --git a/programs/stablecoin/src/lib.rs b/programs/stablecoin/src/lib.rs
+index 4c91bcd..7aade27 100644
+--- a/programs/stablecoin/src/lib.rs
++++ b/programs/stablecoin/src/lib.rs
+@@ -268,6 +268,16 @@ fn handle_public(input: &ReceiveInput) -> Response {
+                 debt_ceiling,
+             },
+         ),
++        Message::SetLiquidationEngine {
++            liquidation_engine_account_id,
++            liquidation_engine_program_id,
++        } => admin::forward(
++            input,
++            AdminAction::SetLiquidationEngine {
++                liquidation_engine_account_id,
++                liquidation_engine_program_id,
++            },
++        ),
+     }
+ }
+ 
+diff --git a/programs/stablecoin/src/test_utils.rs b/programs/stablecoin/src/test_utils.rs
+index 14506b1..6914d70 100644
+--- a/programs/stablecoin/src/test_utils.rs
++++ b/programs/stablecoin/src/test_utils.rs
+@@ -143,6 +143,7 @@ pub(crate) fn engine_at(now: u64) -> Engine {
+             last_updated_at: now,
+         },
+         pending: None,
++        liquidation_engine: None,
+     }
+ }
+ 

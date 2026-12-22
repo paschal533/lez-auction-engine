@@ -25,6 +25,7 @@ use sha2::{Digest as _, Sha256};
 pub mod bidding;
 pub mod cycles;
 pub mod grant_fixtures;
+pub mod holdings;
 pub mod image_ids;
 pub mod impostor;
 pub mod init;
@@ -32,6 +33,7 @@ pub mod invariants;
 pub mod levels;
 pub mod levels_fixtures;
 pub mod pending;
+pub mod positions;
 pub mod private;
 pub mod private_tokens;
 pub mod system;
@@ -124,12 +126,29 @@ impl Chain {
     /// name-derived address with its clock account, as LEZ's testnet genesis does. The chain's
     /// zone is `V03State`'s default, `[0; 32]`.
     pub fn new(programs: &[(&'static str, &'static [u8])]) -> Self {
+        Self::new_at(programs, &[])
+    }
+
+    /// [`Chain::new`], and each `(name, account, elf)` of `placed` installed at `account`, as a
+    /// loader deploy to that account would: for a program whose own account must sign (the
+    /// account of [`Chain::label_key`]).
+    pub fn new_at(
+        programs: &[(&'static str, &'static [u8])],
+        placed: &[(&'static str, AccountId, &'static [u8])],
+    ) -> Self {
+        let load =
+            |elf: &'static [u8]| Program::new(Cow::Borrowed(elf)).expect("a valid guest ELF");
         let installed: Vec<(&'static str, AccountId, Program)> = programs
             .iter()
             .map(|&(name, elf)| {
-                let program = Program::new(Cow::Borrowed(elf)).expect("a valid guest ELF");
+                let program = load(elf);
                 (name, AccountId::from_builtin_program(program.id()), program)
             })
+            .chain(
+                placed
+                    .iter()
+                    .map(|&(name, account, elf)| (name, account, load(elf))),
+            )
             .chain([(
                 CLOCK,
                 lez_programs::clock_account_id(),
@@ -139,11 +158,17 @@ impl Chain {
         let names: BTreeMap<&'static str, AccountId> =
             installed.iter().map(|(name, id, _)| (*name, *id)).collect();
         assert_eq!(names.len(), installed.len(), "program names must be unique");
-        let (user, system) = installed.split_at(programs.len());
+        let ids: BTreeSet<AccountId> = installed.iter().map(|(_, id, _)| *id).collect();
+        assert_eq!(
+            ids.len(),
+            installed.len(),
+            "program accounts must be unique"
+        );
+        let (user, at_accounts) = installed.split_at(programs.len());
         let state = V03State::new()
             .with_programs(user.iter().map(|(_, _, program)| program.clone()))
             .with_programs_at(
-                system
+                at_accounts
                     .iter()
                     .map(|(_, id, program)| (*id, program.clone(), true)),
             );
@@ -196,10 +221,17 @@ impl Chain {
         let key = self
             .keys
             .entry(label.to_owned())
-            .or_insert_with(|| Key(PublicAccountSecret::new(Sha256::digest(label).into())))
+            .or_insert_with(|| Self::label_key(label))
             .clone();
         let account = key.account();
         (key, account)
+    }
+
+    /// The key [`Chain::key`] hands out for `label`, without a chain: for an account that must
+    /// be known before the chain exists ([`Chain::new_at`]).
+    #[must_use]
+    pub fn label_key(label: &str) -> Key {
+        Key(PublicAccountSecret::new(Sha256::digest(label).into()))
     }
 
     /// The public account of every key [`Chain::key`] has handed out, in label order.

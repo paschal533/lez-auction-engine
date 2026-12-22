@@ -46,7 +46,7 @@ fn world_at(now_ms: u64) -> World {
     w
 }
 
-/// `CheckSolvency` at the world's config claiming `now_ms`, unsigned, with the buffer's evidence.
+/// `CheckSolvency` at the world's config claiming `now_ms`, unsigned.
 fn check_solvency_at(
     w: &mut World,
     now_ms: u64,
@@ -55,8 +55,7 @@ fn check_solvency_at(
         config: w.config.account_id,
         now_ms,
     };
-    let evidence = w.buffer_evidence();
-    w.send_system(&msg, "", &evidence)
+    w.send_system(&msg, "")
 }
 
 #[test]
@@ -162,20 +161,15 @@ fn a_silent_clock_fails_a_system_root() {
     let msg = w.check_solvency_msg();
     let actors = with_clock(&w, w.system_actors(&msg), silent);
     assert!(actors.contains(&silent));
-    let evidence = w.buffer_evidence();
     let root = w.config;
-    expect_revert(
-        w.chain
-            .send_with_evidence(root, &actors, &[], &evidence, &msg),
-        &clock_claim(),
-    );
+    expect_revert(w.chain.send(root, &actors, &[], &msg), &clock_claim());
     assert_eq!(config_state(&w), before);
 
     let settle = w.settle_debt_msg(0);
     let actors = w.system_actors(&settle);
     assert!(!actors.contains(&silent), "SettleDebt reads no clock");
     w.chain
-        .send_with_evidence(root, &actors, &[], &evidence, &settle)
+        .send(root, &actors, &[], &settle)
         .expect("SettleDebt claims no time");
     assert_eq!(config_state(&w), before);
 }
@@ -221,8 +215,11 @@ fn a_take_surplus_claim_outside_the_window_is_refused() {
     w.donate_stable(buffer, 1_500);
     w.start_surplus(0).expect("starts");
     let taker = w.chain.key(TAKER).1;
+    // The taker's account is its protocol holding; the stablecoin goes to its derived holding.
+    let coin_to = w.holding_account(taker, w.stable_def);
     let take = |now_ms| EngineMsg::TakeSurplus {
         taker,
+        coin_to,
         config: w.config.account_id,
         nonce: 0,
         amount_coin: 500,
@@ -231,10 +228,10 @@ fn a_take_surplus_claim_outside_the_window_is_refused() {
     };
     let (late, on_time) = (take(T + 1), take(T));
     let (auction, config) = (w.surplus_state(0), config_state(&w));
-    expect_revert(w.send_system(&late, TAKER, &[]), &clock_claim());
+    expect_revert(w.send_system(&late, TAKER), &clock_claim());
     assert_eq!(w.surplus_state(0), auction);
     assert_eq!(config_state(&w), config);
-    w.send_system(&on_time, TAKER, &[])
+    w.send_system(&on_time, TAKER)
         .expect("a claim at the clock is admitted");
     assert_eq!(config_state(&w).pending_clock, None);
     invariants::check(&w);
@@ -257,10 +254,10 @@ fn a_close_debt_claim_outside_the_window_is_refused() {
     };
     let (late, on_time) = (close(at + 1), close(at));
     let (auction, config) = (w.debt_state(0), config_state(&w));
-    expect_revert(w.send_system(&late, "", &[]), &clock_claim());
+    expect_revert(w.send_system(&late, ""), &clock_claim());
     assert_eq!(w.debt_state(0), auction);
     assert_eq!(config_state(&w), config);
-    w.send_system(&on_time, "", &[])
+    w.send_system(&on_time, "")
         .expect("a claim at the clock is admitted");
     assert_eq!(config_state(&w).pending_clock, None);
     invariants::check(&w);

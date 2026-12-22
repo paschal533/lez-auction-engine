@@ -1,17 +1,33 @@
 //! The mock CDP host (design note §5, option B): the engine-facing interface of the stablecoin,
 //! built only from the design's blocks (§4.1).
 //!
+//! The token is upstream's (ADR-089): one account holds one definition, a holding exists only
+//! once initialised, and a transfer credits only a holding of the same definition.
+//!
 //! - Owner actions use the **Proxy** block: root at `(owner, H)`, forwarded to the params actor
 //!   `P` only if the owner signed; `P` takes the owner from the proxy's account. `OpenPosition`'s
 //!   forward and its deposit are the only sends that lend a grant, and the deposit carries only
 //!   the owner's token actor `(owner, T)` (ADR-084; LEZ v0.4.1 hands no grant down unless its
 //!   sender attaches it).
+//! - `OpenPosition` at `P`, in order: `CreatePosition` (POSITION seed), `InitializeHolding
+//!   { collateral }` at the position's vault `(pda(H, VAULT), T)` (VAULT seed; it creates the
+//!   vault as a collateral holding and makes the transaction declare it), then `Transfer` of
+//!   the deposit from the owner's own token actor `(owner, T)`, which must hold the collateral
+//!   token: the token refuses the credit of any other.
+//! - `GenerateDebt { normalized_debt, to }` at `P`: `AddDebt` to the owner's position, then the
+//!   token's `Mint` of the stablecoin to `to` at this params actor's mint authority
+//!   `(pda(H, ["MINT", params]), T)` (its own MINT seed), the account the stablecoin definition
+//!   names as its mint authority. The seed names the params account, so a params actor somebody
+//!   else initialised under `H` cannot mint this one's stablecoin. One account holds one
+//!   definition, so the stablecoin goes to the holding the owner names.
 //! - `P` **Relays** to positions (POSITION seed granted on creation); a position obeys only the
-//!   `P` that created it. The position sweeps its vault holding with the VAULT seed.
+//!   `P` that created it. The position debits its vault with the VAULT seed.
 //! - `LiquidatePosition` is accepted only from exactly the bound engine actor. `P` **Reads** the
 //!   oracle (pending request in its own state), relays `Seize` on the reply, and ends with a
 //!   **Sentinel** `Finish` that fails the transaction if the read never completed.
-//! - `Seize`: the vault is swept to custody first, then `Seized` goes to `reply_to`.
+//! - `Seize`: exactly the seized part of the vault is transferred to custody first (a donation
+//!   to the vault stays there, ADR-090), then `Seized` goes to `reply_to`. Custody must already
+//!   be a collateral holding; the engine initialises its auction vault before it asks.
 //! - `EngineFreezeNewDebt`, only from exactly the bound engine actor, freezes new debt:
 //!   `GenerateDebt` then fails `host: Frozen`. There is no unfreeze message.
 //!
@@ -25,10 +41,11 @@ use lee_core::{
 };
 use mock_host_core::{
     HostMsg, Params, PendingLiquidation, Position, SeizeOrder, Seized, TAG_PARAMS, TAG_POSITION,
-    is_unsafe, position_id, position_seed, seize_parts, vault_id, vault_seed,
+    is_unsafe, mint_authority_id, mint_authority_seed, position_id, position_seed, seize_parts,
+    vault_id, vault_seed,
 };
 use oracle_core::{OracleMsg, OracleState};
-use token_core::TokenMsg;
+use upstream_token_core::Message as TokenMsg;
 
 lee_core::actor_entrypoint!(raw handle_message);
 
@@ -94,7 +111,10 @@ fn handle_message(input: &ReceiveInput) -> Response {
             Response::set_state(encode(&params))
         }
         HostMsg::OpenPosition { owner, collateral } => open_position(input, owner, collateral),
-        HostMsg::GenerateDebt { normalized_debt } => generate_debt(input, normalized_debt),
+        HostMsg::GenerateDebt {
+            normalized_debt,
+            to,
+        } => generate_debt(input, normalized_debt, to),
         HostMsg::LiquidatePosition {
             position,
             custody,
@@ -183,6 +203,8 @@ fn proxied_owner(input: &ReceiveInput) -> AccountId {
     from.account_id
 }
 
+/// The position, then its vault as a collateral holding (VAULT seed), then the deposit from the
+/// owner's own holding.
 fn open_position(input: &ReceiveInput, owner: AccountId, collateral: u128) -> Response {
     let params = load_params(input);
     assert_eq!(proxied_owner(input), owner, "host: OwnerMismatch");
@@ -193,8 +215,10 @@ fn open_position(input: &ReceiveInput, owner: AccountId, collateral: u128) -> Re
         vault,
         collateral,
     };
-    let deposit = TokenMsg::Transfer {
+    let custody = TokenMsg::InitializeHolding {
         definition: params.collateral_def,
+    };
+    let deposit = TokenMsg::Transfer {
         to: vault,
         amount: collateral,
     };
@@ -206,26 +230,36 @@ fn open_position(input: &ReceiveInput, owner: AccountId, collateral: u128) -> Re
             SyncMessage::new(host_actor(input, position_id(host, owner)), &create)
                 .with_pda_seeds([position_seed(owner)]),
         )
+        .send(
+            SyncMessage::new(Actor::new(vault, params.token), &custody)
+                .with_pda_seeds([vault_seed(owner)]),
+        )
         .send(SyncMessage::new(payer, &deposit).with_grants(lent))
 }
 
-fn generate_debt(input: &ReceiveInput, normalized_debt: u128) -> Response {
+/// The debt is added to the position of the proxied owner; the stablecoin is minted to `to`
+/// through this params actor's own mint authority `(pda(H, ["MINT", params]), T)`, under its
+/// seed: another params actor of the program cannot reach it.
+fn generate_debt(input: &ReceiveInput, normalized_debt: u128, to: AccountId) -> Response {
     let params = load_params(input);
     assert!(!params.is_frozen, "host: Frozen");
     let owner = proxied_owner(input);
     let host = input.receiver.program_account_id;
     let add = HostMsg::AddDebt { normalized_debt };
     // Accumulator = 1: the minted (nominal) debt equals the normalized debt.
-    let mint = TokenMsg::MintTo {
-        to: owner,
+    let mint = TokenMsg::Mint {
+        definition: params.stable_def,
+        to,
         amount: normalized_debt,
     };
+    let admin = input.receiver.account_id;
+    let authority = Actor::new(mint_authority_id(host, admin), params.token);
     Response::keep_state()
         .send(
             SyncMessage::new(host_actor(input, position_id(host, owner)), &add)
                 .with_pda_seeds([position_seed(owner)]),
         )
-        .send_sync(Actor::new(params.stable_def, params.token), &mint)
+        .send(SyncMessage::new(authority, &mint).with_pda_seeds([mint_authority_seed(admin)]))
 }
 
 fn create_position(
@@ -307,9 +341,9 @@ fn on_oracle_reply(input: &ReceiveInput, mut params: Params) -> Response {
     Response::set_state(encode(&params)).send_sync(position, &seize)
 }
 
-/// At the position: refuse a safe position; move the seized part of the vault to custody first
-/// (a whole seizure sweeps it), take the part's debt, then report `Seized` to `reply_to`
-/// (Transfer first, then Seized).
+/// At the position: refuse a safe position; move exactly the seized part of the vault to
+/// custody first (also for a whole seizure, ADR-090: a donation stays in the vault), take the
+/// part's debt, then report `Seized` to `reply_to` (Transfer first, then Seized).
 fn seize(input: &ReceiveInput, order: &SeizeOrder) -> Response {
     let position = load_position(input);
     assert_eq!(input.from, Some(position.params), "host: NotItsParams");
@@ -328,7 +362,6 @@ fn seize(input: &ReceiveInput, order: &SeizeOrder) -> Response {
         order.max_debt,
         order.min_remainder,
     );
-    let is_whole = parts.debt == position.normalized_debt;
     let seized = Seized {
         position: input.receiver.account_id,
         owner: position.owner,
@@ -348,23 +381,12 @@ fn seize(input: &ReceiveInput, order: &SeizeOrder) -> Response {
         ..position
     };
     let vault = Actor::new(position.vault, order.token);
-    let to_custody = if is_whole {
-        let sweep = TokenMsg::Sweep {
-            definition: order.collateral_def,
-            to: order.custody,
-            at_least: position.collateral,
-        };
-        SyncMessage::new(vault, &sweep)
-    } else {
-        let part = TokenMsg::Transfer {
-            definition: order.collateral_def,
-            to: order.custody,
-            amount: parts.collateral,
-        };
-        SyncMessage::new(vault, &part)
+    let to_custody = TokenMsg::Transfer {
+        to: order.custody,
+        amount: parts.collateral,
     };
     Response::set_state(encode(&remaining))
-        .send(to_custody.with_pda_seeds([vault_seed(position.owner)]))
+        .send(SyncMessage::new(vault, &to_custody).with_pda_seeds([vault_seed(position.owner)]))
         .send(SyncMessage {
             to: order.reply_to,
             message: seized.encode(),

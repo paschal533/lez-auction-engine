@@ -50,7 +50,7 @@ pub struct FlowState {
     /// `F`, and its key.
     pub one_time: OneTime,
     pub step: Step,
-    /// The bid, with `bidder` = `F`.
+    /// The bid, with `bidder` = `collateral_to` = `F`.
     pub bid: BidArgs,
     /// What the bid did, once known.
     pub outcome: Option<BidOutcome>,
@@ -124,6 +124,7 @@ impl FlowState {
         let state = Self {
             bid: BidArgs {
                 bidder: f,
+                collateral_to: f,
                 ..start.bid
             },
             one_time: start.one_time.clone(),
@@ -531,7 +532,7 @@ struct Wire {
     receipts: Vec<Receipt>,
 }
 
-/// [`BidArgs`] without its bidder, which is `F`.
+/// [`BidArgs`] without its bidder and its collateral recipient, which are both `F`.
 #[derive(BorshSerialize, BorshDeserialize)]
 struct BidWire {
     collateral_def: AccountId,
@@ -578,6 +579,7 @@ impl From<Wire> for FlowState {
         let one_time = OneTime::from_secret(PublicAccountSecret::new(wire.key));
         let bid = BidArgs {
             bidder: one_time.account,
+            collateral_to: one_time.account,
             collateral_def: wire.bid.collateral_def,
             position: wire.bid.position,
             nonce: wire.bid.nonce,

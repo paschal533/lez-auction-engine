@@ -1,0 +1,199 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: paschal533 <okwuosahpaschal@gmail.com>
+Date: Sun, 20 Dec 2026 00:27:50 +0100
+Subject: [PATCH 4/4] feat(stablecoin): ReadState, any stablecoin actor replies
+ with its state
+
+---
+ artifacts/stablecoin-idl.json                 |   5 +
+ .../tests/stablecoin/liquidation.rs           |  15 +++
+ programs/stablecoin/core/src/lib.rs           |   4 +
+ programs/stablecoin/src/lib.rs                |   2 +
+ programs/stablecoin/src/read_state.rs         | 104 ++++++++++++++++++
+ 5 files changed, 130 insertions(+)
+ create mode 100644 programs/stablecoin/src/read_state.rs
+
+diff --git a/artifacts/stablecoin-idl.json b/artifacts/stablecoin-idl.json
+index 2a60b55..fe85467 100644
+--- a/artifacts/stablecoin-idl.json
++++ b/artifacts/stablecoin-idl.json
+@@ -318,6 +318,11 @@
+       "name": "LiquidationEngineFreeze",
+       "tag": 23,
+       "docs": "Freeze new debt. Idempotent. Only the freeze authority unfreezes."
++    },
++    {
++      "name": "ReadState",
++      "tag": 24,
++      "docs": "Reply to the sender with this actor's state, as a `lee_core::program::StateReply`."
+     }
+   ],
+   "state_types": [
+diff --git a/programs/integration_tests/tests/stablecoin/liquidation.rs b/programs/integration_tests/tests/stablecoin/liquidation.rs
+index 1c616e7..7929823 100755
+--- a/programs/integration_tests/tests/stablecoin/liquidation.rs
++++ b/programs/integration_tests/tests/stablecoin/liquidation.rs
+@@ -195,3 +195,18 @@ fn the_bound_liquidation_engine_freezes_new_debt_and_cannot_be_impersonated() {
+     unfreeze(&mut scene.world);
+     assert!(!engine(&scene.world).parameters.is_frozen);
+ }
++
++#[test]
++fn another_program_reads_the_engine_state() {
++    let mut scene = scene();
++    liquidator_to_engine(&mut scene.world, &Message::ReadState).expect("the engine replies");
++    let mut reply = Vec::new();
++    borsh::to_writer(
++        &mut reply,
++        &lee_core::program::StateReply {
++            state: engine_bytes(&scene.world).into(),
++        },
++    )
++    .expect("the reply encodes");
++    assert_eq!(liquidator_inbox(&scene.world), reply);
++}
+diff --git a/programs/stablecoin/core/src/lib.rs b/programs/stablecoin/core/src/lib.rs
+index de70890..5afeada 100644
+--- a/programs/stablecoin/core/src/lib.rs
++++ b/programs/stablecoin/core/src/lib.rs
+@@ -218,6 +218,10 @@ pub enum Message {
+     // At the engine, from the bound liquidation engine, never a root message.
+     /// Freeze new debt. Idempotent. Only the freeze authority unfreezes.
+     LiquidationEngineFreeze,
++
++    // At any stablecoin actor, from another actor.
++    /// Reply to the sender with this actor's state, as a `lee_core::program::StateReply`.
++    ReadState,
+ }
+ 
+ /// Everything `Initialize` sets up: the fields of `Message::Initialize`.
+diff --git a/programs/stablecoin/src/lib.rs b/programs/stablecoin/src/lib.rs
+index 4c9b768..711dfa8 100644
+--- a/programs/stablecoin/src/lib.rs
++++ b/programs/stablecoin/src/lib.rs
+@@ -34,6 +34,7 @@ mod initialize;
+ mod liquidate;
+ mod open_position;
+ mod oracle;
++mod read_state;
+ mod refresh_globals;
+ mod repay_debt;
+ #[cfg(test)]
+@@ -295,6 +296,7 @@ fn handle_public(input: &ReceiveInput) -> Response {
+             min_remainder,
+         ),
+         Message::LiquidationEngineFreeze => liquidate::freeze(input),
++        Message::ReadState => read_state::read_state(input),
+     }
+ }
+ 
+diff --git a/programs/stablecoin/src/read_state.rs b/programs/stablecoin/src/read_state.rs
+new file mode 100644
+index 0000000..11c47ba
+--- /dev/null
++++ b/programs/stablecoin/src/read_state.rs
+@@ -0,0 +1,104 @@
++//! `ReadState`: any stablecoin actor replies with its state to the sender.
++//!
++//! Another program reads the engine's parameters or a position through this: the engine or
++//! position bytes as stored, or nothing for an account without stablecoin state. The engine's
++//! `pending` is `None` between transactions; a reader in the middle of one sees it parked.
++
++use lee_core::program::{ReceiveInput, Response, StateReply};
++
++/// At any stablecoin actor: reply with its state to the sender.
++///
++/// # Panics
++/// - `"ReadState needs a sender to reply to"` for a root message.
++pub(crate) fn read_state(input: &ReceiveInput) -> Response {
++    let reader = input.from.expect("ReadState needs a sender to reply to");
++    Response::keep_state().send_sync(reader, &StateReply::from(input))
++}
++
++#[cfg(test)]
++mod tests {
++    use lee_core::program::{Response, StateReply};
++    use stablecoin_core::{Message, Position, StablecoinState};
++
++    use crate::test_utils::*;
++
++    #[test]
++    fn the_engine_replies_with_its_state_to_the_sender() {
++        let state = StablecoinState::Engine(engine_at(1_000));
++        let response = run(
++            engine(),
++            Some(outsider(RECIPIENT)),
++            false,
++            Some(&state),
++            &Message::ReadState,
++        );
++        assert_eq!(
++            response,
++            Response::keep_state().send_sync(
++                outsider(RECIPIENT),
++                &StateReply {
++                    state: state.encode().into(),
++                },
++            )
++        );
++    }
++
++    #[test]
++    fn a_position_replies_with_its_state() {
++        let state = StablecoinState::Position(Position {
++            token_program_id: TOKEN,
++            collateral_definition_id: COLLATERAL_DEFINITION,
++            collateral_amount: 7,
++            normalized_debt_amount: 3,
++            pending_burn: None,
++        });
++        let response = run(
++            stablecoin(OWNER),
++            Some(outsider(RECIPIENT)),
++            false,
++            Some(&state),
++            &Message::ReadState,
++        );
++        assert_eq!(
++            response,
++            Response::keep_state().send_sync(
++                outsider(RECIPIENT),
++                &StateReply {
++                    state: state.encode().into(),
++                },
++            )
++        );
++    }
++
++    #[test]
++    fn an_account_without_state_replies_with_nothing() {
++        let response = run(
++            stablecoin(OWNER),
++            Some(outsider(RECIPIENT)),
++            false,
++            None,
++            &Message::ReadState,
++        );
++        assert_eq!(
++            response,
++            Response::keep_state().send_sync(
++                outsider(RECIPIENT),
++                &StateReply {
++                    state: Vec::new().into(),
++                },
++            )
++        );
++    }
++
++    #[test]
++    #[should_panic(expected = "ReadState needs a sender to reply to")]
++    fn a_root_read_panics() {
++        let _ = run(
++            engine(),
++            None,
++            false,
++            Some(&StablecoinState::Engine(engine_at(1_000))),
++            &Message::ReadState,
++        );
++    }
++}

@@ -3,8 +3,9 @@
 //! positions have had (found through their liquidation records, so nothing has to be tracked):
 //!
 //! - **R6 (as a floor, ruling R-5e):** each auction vault's collateral holding holds at least
-//!   `collateral_seized − keeper_reward − collateral_sold − leftover_claimed`. Donations into a
-//!   host vault before a seizure land in the auction vault unbooked, so equality cannot hold.
+//!   `collateral_seized − keeper_reward − collateral_sold − leftover_claimed`. A donation to a
+//!   live auction vault is held unbooked, so equality cannot hold (one to the host vault stays
+//!   there: the host moves exactly the seized part, ADR-090).
 //! - **Reservations:** the collateral actor's `type_reserved` and the config's `global_reserved`
 //!   both equal the sum of `reserved_amount` over live (`Auctioning`) auctions (inv. 2/7).
 //! - **F6:** every auction is `Auctioning` or `Settled`, never `AwaitingSeize`, and no engine
@@ -35,7 +36,6 @@ use engine_core::{
 };
 use lee::Actor;
 use risk_core::TWAP_CAPACITY;
-use token_core::Definition;
 
 use crate::World;
 
@@ -242,8 +242,7 @@ fn check_booked_identity(acc: &AccountingState) {
 /// The protocol definition's supply is the genesis plus what the accounting booked as minted,
 /// less what it booked as burned (no-op before `Init` creates the definition).
 fn check_protocol_supply(w: &World, acc: &AccountingState) {
-    let definition = Actor::new(w.protocol_def(), w.token);
-    let Some(def) = decoded(w, definition, Definition::decode) else {
+    let Some(supply) = w.try_supply(w.protocol_def()) else {
         return;
     };
     let booked = w
@@ -252,7 +251,7 @@ fn check_protocol_supply(w: &World, acc: &AccountingState) {
         .and_then(|sum| sum.checked_sub(acc.total_protocol_burned))
         .expect("protocol supply: booked burns never exceed genesis + mints");
     assert_eq!(
-        def.supply, booked,
+        supply, booked,
         "protocol supply == genesis {} + minted {} − burned {}",
         w.protocol_genesis, acc.total_protocol_minted, acc.total_protocol_burned
     );

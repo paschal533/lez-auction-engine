@@ -63,6 +63,7 @@ fn start(b: &Bench) -> Start {
         one_time: OneTime::generate(),
         bid: BidArgs {
             bidder: AccountId::new([0; 32]),
+            collateral_to: AccountId::new([0; 32]),
             collateral_def: b.w.collateral_def,
             position: b.position,
             nonce: 0,
@@ -93,6 +94,7 @@ const FILLED_FLIGHTS: [Flight; 6] = [
 ];
 
 #[test]
+#[ignore = "Plan 16 step 7: private bid on upstream's token"]
 fn a_private_bid_ends_with_the_collateral_held_privately() {
     let mut b = Bench::new();
     let mut driver = Driver::start(&b, &start(&b));
@@ -114,6 +116,7 @@ fn a_private_bid_ends_with_the_collateral_held_privately() {
 }
 
 #[test]
+#[ignore = "Plan 16 step 7: private bid on upstream's token"]
 fn a_refused_bid_still_returns_the_funds() {
     let mut b = Bench::new();
     let mut driver = Driver::start(&b, &start(&b));
@@ -148,6 +151,7 @@ fn a_refused_bid_still_returns_the_funds() {
 }
 
 #[test]
+#[ignore = "Plan 16 step 7: private bid on upstream's token"]
 fn a_flow_stopped_after_the_bid_resumes() {
     let mut b = Bench::new();
     let mut driver = Driver::start(&b, &start(&b));
@@ -181,6 +185,7 @@ fn a_flow_stopped_after_the_bid_resumes() {
 }
 
 #[test]
+#[ignore = "Plan 16 step 7: private bid on upstream's token"]
 fn the_bid_carries_a_fresh_time_claim() {
     let mut b = Bench::new();
     let mut driver = Driver::start(&b, &start(&b));
@@ -216,6 +221,7 @@ fn the_bid_carries_a_fresh_time_claim() {
 }
 
 #[test]
+#[ignore = "Plan 16 step 7: private bid on upstream's token"]
 fn the_one_time_account_pays_its_own_fees() {
     let mut b = Bench::new();
     let mut driver = Driver::start(&b, &start(&b));

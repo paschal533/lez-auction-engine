@@ -1,10 +1,11 @@
 //! `Init` checks the host's parameters (R-7c, ADR-065): the config asks the host it names for its
 //! state and refuses, with the whole transaction, a host whose stablecoin or token differs
 //! (`HostMismatch`, 11) or whose oracle differs (`OracleMismatch`, 13), or a host that never
-//! answers (`HostMismatch` from the `Proceed` sentinel).
+//! answers (`HostMismatch` from the `Proceed` sentinel). `Init` also names the host's kind
+//! (Plan 16 step 5): a kind the named host does not answer as is refused the same way.
 
 use auction_engine_params::EngineError;
-use engine_core::{check::fail_text, msg::EngineMsg, state::ConfigState};
+use engine_core::{check::fail_text, host::HostKind, msg::EngineMsg, state::ConfigState};
 use harness::{
     World, expect_revert,
     impostor::{encode, script},
@@ -50,6 +51,32 @@ fn init_succeeds_with_matching_host() {
     assert!(!config.pending_host_read, "the host read completed");
     assert_eq!(config.pending_read, None);
     invariants::check(&w);
+}
+
+/// `Init` naming upstream's stablecoin as the kind of a host that is the mock host is refused,
+/// and nothing is created: the config cannot hold a kind its host does not answer as. The
+/// engine speaks upstream's bytes on that kind, and the first actor it reads, our own oracle,
+/// does not decode the standard price read.
+#[test]
+fn init_naming_the_upstream_kind_against_the_mock_host_is_refused() {
+    let mut w = World::bare();
+    expect_revert(
+        init_with(&mut w, |init| {
+            if let EngineMsg::Init { host_kind, .. } = init {
+                *host_kind = HostKind::UpstreamStablecoin;
+            }
+        }),
+        "message must decode from borsh",
+    );
+    assert_nothing_created(&w);
+    // The same `Init` naming the mock kind is accepted and records it.
+    init_with(&mut w, |_| {}).expect("the mock kind against the mock host");
+    let config = w
+        .chain
+        .raw_state(w.config)
+        .and_then(|bytes| ConfigState::decode(&bytes))
+        .expect("the config exists");
+    assert_eq!(config.host_kind, HostKind::Mock);
 }
 
 #[test]
@@ -133,4 +160,40 @@ fn init_refuses_a_matching_params_reply_from_an_actor_that_is_not_the_host() {
     // left to the message dispatch, which refuses it, and the whole transaction reverts.
     expect_revert(w.chain.send(root, &actors, &[&key], &init), "BadMessage");
     assert_nothing_created(&w);
+}
+
+/// The config's `Init` with the token program replaced by `token`, against a host that names the
+/// same program (so the host check cannot be what refuses).
+fn init_naming_token(
+    token: impl FnOnce(&World) -> AccountId,
+) -> (World, Result<Vec<TransactionEvent>, lee::error::LeeError>) {
+    let probe = World::bare();
+    let token = token(&probe);
+    let mut w = World::bare_with_host(|host| host.token = token);
+    let result = init_with(&mut w, |init| {
+        if let EngineMsg::Init { token: named, .. } = init {
+            *named = token;
+        }
+    });
+    (w, result)
+}
+
+/// Security review of Plan 16 step 3 (LOW): `Init` lends a grant down to the messages it sends
+/// the token program, and sends token-message bytes to `(protocol_def, token)`. A config that
+/// names the engine itself as its token would deliver those bytes to engine actors.
+#[test]
+fn init_refuses_the_engine_itself_as_the_token_program() {
+    let (w, result) = init_naming_token(|w| w.engine);
+    expect_revert(result, &fail_text(EngineError::WrongAccount("token")));
+    assert_eq!(w.chain.raw_state(w.config), None, "no config");
+    assert_eq!(w.chain.raw_state(w.accounting), None, "no accounting");
+}
+
+/// The same for the host's program: the token must be a program of its own.
+#[test]
+fn init_refuses_the_host_program_as_the_token_program() {
+    let (w, result) = init_naming_token(|w| w.host_prog);
+    expect_revert(result, &fail_text(EngineError::WrongAccount("token")));
+    assert_eq!(w.chain.raw_state(w.config), None, "no config");
+    assert_eq!(w.chain.raw_state(w.accounting), None, "no accounting");
 }

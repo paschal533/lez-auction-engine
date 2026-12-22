@@ -33,7 +33,7 @@ fn per_type_deficit_sums_to_booked() {
     let buffer = w.buffer().account_id;
     w.donate_stable(buffer, DONATION);
     let msg = w.settle_debt_msg(SETTLED);
-    w.send_system(&msg, "settler", &[]).expect("settles");
+    w.send_system(&msg, "settler").expect("settles");
     invariants::check(&w);
     let acc = w.accounting_state();
     assert_eq!(acc.total_debt_settled, SETTLED);

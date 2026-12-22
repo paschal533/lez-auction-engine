@@ -116,7 +116,7 @@ Expect more resets.
 - Pins: LEZ `tag = "v0.2.4"` ("pinned to the tag the public testnet runs"), SPEL `rev = 1ef0500f…` ("the revision lez-programs builds against"), `risc0-zkvm`/`risc0-build = "=3.0.5"`, toolchain `1.94.0`. **[V]**
 - **No testnet deployment.** README: "Nothing here is deployed and nothing custodies value… The harness never touches the public testnet." **[V]**
 
-**edenbd1/antumbra-auction** (collateral auction maths; the closest prior art to RFP-014)
+**edenbd1/antumbra-auction** (collateral auction maths; prior art)
 - HEAD `8ab3bdca` (2026-09-27).
 - Vendors SPEL with `lee_core`/`lee` at `rev = "47eba256…"` (= v0.2.4); `risc0-zkvm 3.0.5`. **[V]**
 - `DEPLOYMENTS.md` claims a v0.2.4 deploy: ImageID `38ab5886…`, deploy tx `ac43ac1a…` at block 20377. The commits suggest it ran around 2026-08-24. **[I]**
@@ -164,7 +164,7 @@ The repo has no tags or releases. Versions come from `metadata.json` "version", 
 
 **Basecamp itself does not pin `lez_core`.** I searched logos-co/logos-basecamp code and the 0.3.0 and 0.3.1 `flake.lock` files for `execution-zone`/`lez`: no hits. The module is installed separately as an LGX (it is listed in logos-co/logos-modules). Which build a Basecamp user gets therefore depends on the module package they install. **[V for the absence; I for the install path]**
 
-The local checkout `C:\Users\user\Documents\basecamp\logos-basecamp` is at `01d3f59` (2026-07-20), which is older than 0.3.x.
+The local `logos-basecamp` checkout is at `01d3f59` (2026-07-20), which is older than 0.3.x.
 
 ---
 

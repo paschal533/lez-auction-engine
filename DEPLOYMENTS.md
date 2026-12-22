@@ -44,7 +44,11 @@ is a mock (`dev token-new`, mint authority the engine PDA) and the market oracle
 (ADR-050); after the freeze path the protocol token is disabled (`protocol token none`). The legacy testnet may
 be reset or retired.
 
-Testnet 0.4, the target of rfp #214: milestone M6, after the port (`docs/v03-port-plan.md`).
+## Testnet 0.4 (public, LEZ v0.4.1, 2026-12-19)
+
+Node `https://testnet.lez.logos.co`. One collateral auction of the 0.4 engine settled here on 2026-12-19
+(blocks 22813, 22831 and 22848). The run used our own token and oracle programs and a mock host. The record is in
+`docs/architecture/testnet-v04.md`; the program addresses are not in this repository yet.
 
 ## Reference price changes (ADR-017)
 

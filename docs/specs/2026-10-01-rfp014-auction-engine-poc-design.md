@@ -7,13 +7,15 @@
 | **Author** | paschal533 |
 | **Scope of this spec** | Sub-project **A**: a 3-week, engine-first PoC. Sub-project **B** (follow-ups) is listed in §2.3 and gets its own spec. |
 | **Target RFP** | [logos-co/rfp RFP-014](https://github.com/logos-co/rfp/blob/master/RFPs/RFP-014-liquidation-auction-engine.md). Status `closed`, "Reopening soon", no date given. |
-| **Evidence base** | `docs/research/research-0..6-*.md`, `docs/design/ui/*`; code at lez-programs `64c0120`, LEZ v0.2.4, SPEL `1ef0500f` |
+| **Evidence base** | `docs/research/`, `docs/design/ui/*`; code at lez-programs `64c0120`, LEZ v0.2.4, SPEL `1ef0500f` |
 
 ---
 
-## 1. Goal, strategy and success criteria
+> Bid strategy, pricing and notes on other applicants were removed from this document on 2026-12-22. The design is unchanged.
 
-**Goal.** Build the parts of RFP-014 that no competitor has built and that are least likely to change when the RFP reopens:
+## 1. Goal and success criteria
+
+**Goal.** Build the parts of RFP-014 that are least likely to change when the RFP reopens:
 - the engine;
 - real hooks into the Logos stablecoin;
 - the **F4 debt auction and F5 surplus auction**, using a mock protocol token;
@@ -23,12 +25,7 @@
 A **thin** Basecamp demo is added on top. The full approved UI design is kept in `docs/design/ui/` for the separate RFP-014 UI RFP that ecosystem#210 announces.
 
 **Why engine-first (ADR-013).**
-- **Precedent.** Proposals that filed early and followed spec changes won: bleu took RFP-015 (L) and RFP-016 (XL) for $55k combined after negotiation (#118/#119). Other bidders on those RFPs, including at least one with working programs, were not selected. Our research reads that from the public issues; it is not confirmed with Logos, so treat it as one data point.
 - **The UI is likely to move.** ecosystem#210 says the liquidation and auction UI is "a separate RFP".
-- **The gap competitors left open:**
-  - Antumbra "does not move tokens yet", has no host hook and no real-proof sequencer CI.
-  - Web3spell has only a README.
-  - Neither has F4/F5.
 
 **Success criteria.**
 1. **One-command reproduction.** On a clean machine with Nix, one script does the whole flow:
@@ -49,7 +46,6 @@ A **thin** Basecamp demo is added on top. The full approved UI design is kept in
    - the `REQUIREMENTS.md` coverage check.
 4. Every RFP-014 hard requirement is mapped to a test (PoC), a milestone (promise), or an honest descope with a reason.
 5. The stablecoin's own test suite passes unchanged with our hooks appended. The hooks are offered upstream as a PR. Two upstream issues are filed: the SPEL CLI's IDL-order encoding, and the oracle scale question.
-6. **Early engagement:** a short note on ecosystem#205 or Discord `#builder-hub`, drafted in `docs/outreach/`. The user posts it.
 
 ## 2. Scope
 
@@ -152,7 +148,7 @@ lez-auction-engine/
   apps/auctions/{qml/, src/, tests/, metadata.json, flake.nix}   apps/shared/wallet/ (vendored)
   cli/   scripts/{localnet.sh, demo.sh, verify.sh, run-basecamp-e2e.sh}
   idl/  artifacts/  DEPLOYMENTS.md  CYCLES.md  REQUIREMENTS.md  SUBMISSION.md  THREAT_MODEL.md
-  docs/{design-log.md, architecture/, spikes/, outreach/, v03-port-plan.md, PRIVACY.md, research/, design/ui/, superpowers/}
+  docs/{design-log.md, architecture/, spikes/, v03-port-plan.md, PRIVACY.md, research/, design/ui/, superpowers/}
   flake.nix  rust-toolchain.toml  .github/workflows/
 ```
 
@@ -518,7 +514,6 @@ TDD throughout; ≥ 80% coverage on the Rust crates.
 - `docs/design-log.md` holds ADR-001…017 and every spike outcome.
 - `docs/architecture/*.md` explain how each layer works.
 - Also maintained: `README.md` (S5), `REQUIREMENTS.md`, `SUBMISSION.md`, `DEMO.md`, `CYCLES.md`, `THREAT_MODEL.md`, `docs/v03-port-plan.md`, `docs/PRIVACY.md` (stub) and `cli/README.md`.
-- `docs/outreach/` holds drafts of public messages, which the user posts.
 
 ## 13. Spikes (week 1)
 
@@ -533,9 +528,9 @@ TDD throughout; ≥ 80% coverage on the Rust crates.
 | S7 | Mock protocol token mint authority as an engine PDA; cost of mint and burn in chained calls | A prototype + cycles |
 
 ## 14. Schedule (≈ 3 weeks, solo)
-- **Week 1:** spikes S1–S7; `auction_core` (collateral, surplus and debt logic plus property tests); stablecoin hooks with the upstream suite green; design log; outreach note drafted.
+- **Week 1:** spikes S1–S7; `auction_core` (collateral, surplus and debt logic plus property tests); stablecoin hooks with the upstream suite green; design log.
 - **Week 2:** `auction_engine` with all instructions and integration tests (including F4/F5 and two-instance R4); SDK encoders and CLI; CI including the per-push real-proof job and drift checks.
-- **Week 3:** benchmarks; security and red-team pass; thin module and app (about 2 days) with the Basecamp end-to-end test; `SUBMISSION.md`, demo, draft proposal; upstream PR and the two upstream issues.
+- **Week 3:** benchmarks; security and red-team pass; thin module and app (about 2 days) with the Basecamp end-to-end test; `SUBMISSION.md`, demo; upstream PR and the two upstream issues.
 
 **Cut order if the schedule slips (decided now, ADR-015).** Cut from the top; never cut the engine, hooks, F4/F5, CLI or real-proof CI.
 1. **The GUI.** The CLI demo carries U2–U5, and the GUI becomes milestone M5.
@@ -544,21 +539,9 @@ TDD throughout; ≥ 80% coverage on the Rust crates.
 
 Execution goes through `writing-plans`, then `subagent-driven-development`: implementer (TDD) → spec reviewer → code-quality reviewer (+ security reviewer for on-chain code) → verification.
 
-## 15. Proposal mapping
+## 15. Requirement mapping
 
-**Pricing (ADR-014).** About **$40k** for the build, plus a **separate audit line of about $10–12k** naming a tier-1 firm, which Logos may contract directly. This is below both open bids ($48k, $55k) without matching bleu's discount for two RFPs combined. A variant without M5 comes to about **$35k**.
-
-| Milestone | Duration | Payout |
-|---|---|---|
-| M0 Spec, spikes, upstream hook PR + issues | 1 wk | $3,000 |
-| M1 Collateral auctions hardened, **partial liquidation (Maker-style, extra hook arguments)** | 2 wk | $8,000 |
-| M2 Prices: live TWAP once scales are reconciled, multi-oracle (SOFT1), pause hardening | 1.5 wk | $5,000 |
-| M3 F4/F5 hardening, solvency/freeze thresholds, protocol-token oracle option (PoC hardened) | 1 wk | $4,000 |
-| M4 Private-path SDK (PRIV1–3, PA1–4), bot SDK (SOFT3) | 2 wk | $7,000 |
-| M5 Full Basecamp GUI per approved designs, catalog (**separable**) | 1.5 wk | $5,000 |
-| M6 v0.3 port + testnet (S1), full real-proof suite, `CYCLES.md`, `PRIVACY.md`, Kani (SOFT2) | 2 wk | $5,500 |
-| M7 Audit remediation | 1 wk | $2,500 |
-| **Build total** | **12 wk** | **$40,000** |
+The M numbers name later work: M0 spec and spikes; M1 collateral auctions hardened, with partial liquidation; M2 prices; M3 F4/F5 hardening; M4 private-path SDK and bot SDK; M5 the full Basecamp GUI; M6 the LEZ port, testnet, the full real-proof suite and Kani; M7 audit remediation.
 
 **Traceability** (PoC = shown in the PoC; M# = promised; D = descoped):
 
@@ -589,15 +572,14 @@ Execution goes through `writing-plans`, then `subagent-driven-development`: impl
 | S3/S4/S5 | PoC | CI, checker, README |
 | PRIV1–3, PA1–4 | M4 | designs exist |
 | SOFT1 / SOFT2 / SOFT3 | M2 / PoC partial + M6 / M4 | — |
-| PEND1–12 | §12 / M5 / M6 | research-5 §1 |
+| PEND1–12 | §12 / M5 / M6 | — |
 
 ## 16. Risks
 
 | Risk | Mitigation |
 |---|---|
-| RFP reopens with a changed scope (UI split, new items) | Engine-first; GUI separable; engage early; follow spec PRs quickly |
+| RFP reopens with a changed scope (UI split, new items) | Engine-first; GUI separable; follow spec PRs quickly |
 | Upstream stablecoin churn | Pin `64c0120`; clean patch series; rebase weekly |
-| A finished PoC doesn't win alone | Engage early (§1.6); price below the open bids; scope discipline |
 | v0.3 port | `auction_core` isolation, SDK encoder seam, port plan |
 | Oracle scale, weak freshness, zero confidence | Validity checks + band + `[R/2, 2R]`; honest R2 note; TWAP live in M2 |
 | F4/F5 add week-2 load | Instant-Dutch design reuses the schedule and dust code; GUI shrunk to about 2 days; cut order fixed (ADR-015) |
@@ -620,7 +602,7 @@ Execution goes through `writing-plans`, then `subagent-driven-development`: impl
 - **ADR-011** UI on Basecamp's colour grid and the AppManagerView layout.
 - **ADR-012** Full seizure with the oversized-alone cap rule (limitation documented; partial liquidation in M1); vault sweep (≥, not =); no restarts and **no expiry** (GEB: hold at max discount until settled); shortfall booked only when the lot is exhausted.
 - **ADR-013** Engine-first PoC with a thin GUI; F4/F5 in the PoC.
-- **ADR-014** Pricing at about $40k plus a separate audit line; a variant without the GUI.
+- **ADR-014** Not an engineering decision (removed 2026-12-22).
 - **ADR-015** Schedule cut order: GUI, then the two-instance R4/R5 test, then Kani. The engine, hooks, F4/F5, CLI and real-proof CI are never cut.
 - **ADR-016** `liquidate_position(collateral_to_seize, normalized_debt_to_cover)` gets its final, partial-capable shape now. The PoC passes full amounts, so M1 is engine-only. The vault sweep applies only on full seizure.
 - **ADR-017** F4/F5 safety: an absolute mint cap (never price-derived), the oracle override clamped to ±20% of the admin price, logged price changes. `check_solvency` never freezes during a live debt auction; the freeze threshold is absolute and admin-set (an interpretation of F4).
@@ -629,7 +611,6 @@ Execution goes through `writing-plans`, then `subagent-driven-development`: impl
 - RFP-014 and its appendix.
 - ecosystem #185, #200, #205, #210, #224.
 - Template PRs #208, #209, #45.
-- Proposals: #187 (Antumbra), #159 (Web3spell), #118/#119 (bleu), #141 (Argo), #117 (Kanon), #112 (Gateway).
 - Code: LEZ v0.2.4, lez-programs `64c0120`, spel `1ef0500f`, logos-execution-zone-module `acf0cd50`, logos-module-builder, logos-design-system, reflexer-labs/geb, makerdao/dss.
 - `docs/research/`, `docs/design/ui/`.
 
@@ -664,7 +645,6 @@ Execution goes through `writing-plans`, then `subagent-driven-development`: impl
   - the oversized-rule limitation documented in both directions, with partial liquidation moved to M1;
   - the protocol-token start price is an admin parameter, with the oracle optional;
   - the cut order is fixed (ADR-015);
-  - the bleu precedent is corrected (one L + one XL, $55k combined) and the competitor claim softened;
   - the cap redundancy is noted.
 - **Third external review (2026-10-01).** Claim re-checked: `ProtocolParameters` has no debt ceiling. Changes made in v4:
   - an absolute freeze threshold, recorded as an interpretation of F4;

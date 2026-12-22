@@ -1,10 +1,9 @@
 name: v04-e2e
 # The LEZ v0.4.1 port (Plan 13) end to end on a hosted runner: v04/scripts/e2e.sh starts a standalone
-# sequencer, deploys the five guests, and runs the `slice`, `system`, `tier2` and `private` examples
-# against it. The private bid proves in risc0 dev mode (e2e.sh's default E2E_PROOFS=dev): no real
-# proof is made, and the sequencer is started with RISC0_DEV_MODE=1 so that it accepts dev-mode
-# receipts. The job's RISC0_DEV_MODE=0 below is the default for everything else; e2e.sh sets the
-# sequencer's and the example's explicitly.
+# sequencer with RISC0_DEV_MODE=0 (E2E_PROOFS=real), deploys the five guests, and runs the `slice`,
+# `system` and `tier2` examples against it. They send public transactions only. The private bid then
+# runs against a second, fresh sequencer in risc0 dev mode (E2E_PROOFS=dev): no real proof of it is
+# made, and only that sequencer accepts dev-mode receipts.
 # It takes one stage per call, so each stage is its own step (the sequencer keeps running between
 # them). A cold run builds LEZ (sequencer and wallet, cached below) and the guests, then waits on
 # 15 s blocks; plan for well over an hour cold.
@@ -28,10 +27,10 @@ concurrency:
 jobs:
   v04-e2e:
     runs-on: ubuntu-22.04
-    # First hosted run (cold LEZ cache) took 59m30s; step budgets sum to 220, about twice each measured step
+    # First hosted run (cold LEZ cache) took 59m30s; step budgets sum to 270, about twice each measured step
     # (tier2: about 29 min of 15 s blocks by estimate, budget 45; private: about 20 min by estimate,
     # not yet timed, budget 40).
-    timeout-minutes: 235
+    timeout-minutes: 285
     env:
       RISC0_DEV_MODE: "0"
     steps:
@@ -74,6 +73,7 @@ jobs:
       - name: up (LEZ, guests, examples, sequencer, wallet)
         id: lez
         timeout-minutes: 75
+        env: { E2E_PROOFS: real }
         run: v04/scripts/e2e.sh up
       # Saved as soon as the LEZ build is done, so a failing e2e does not throw the cold build away.
       - name: save the LEZ binaries
@@ -98,8 +98,22 @@ jobs:
       - name: tier2
         timeout-minutes: 45
         run: v04/scripts/e2e.sh tier2
+      # The private bid gets its own sequencer, in dev mode. Its files go to a second directory, because
+      # `up` empties $E2E_HOME and the logs above are still needed.
+      - name: restart the sequencer in dev mode for the private bid
+        timeout-minutes: 20
+        env: { E2E_PROOFS: dev, E2E_HOME: "${{ runner.temp }}/e2e-private" }
+        run: |
+          v04/scripts/e2e.sh down
+          for _ in $(seq 1 60); do pgrep -x sequencer_servi >/dev/null || break; sleep 1; done
+          v04/scripts/e2e.sh up
+      - name: deploy the guests again
+        timeout-minutes: 30
+        env: { E2E_HOME: "${{ runner.temp }}/e2e-private" }
+        run: v04/scripts/e2e.sh deploy
       - name: private
         timeout-minutes: 40
+        env: { E2E_HOME: "${{ runner.temp }}/e2e-private" }
         run: v04/scripts/e2e.sh private
       - name: stop the sequencer
         if: always()
@@ -107,8 +121,8 @@ jobs:
       - name: e2e summary
         if: always()
         run: |
-          for f in sequencer slice system tier2 private; do
-            { echo "### $f.log (last 50 lines)"; echo '```'; tail -n 50 "$E2E_HOME/$f.log" 2>/dev/null || echo "missing $E2E_HOME/$f.log"; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
+          for f in e2e/sequencer e2e/slice e2e/system e2e/tier2 e2e-private/sequencer e2e-private/private; do
+            { echo "### $f.log (last 50 lines)"; echo '```'; tail -n 50 "$RUNNER_TEMP/$f.log" 2>/dev/null || echo "missing $f.log"; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
           done
       # Explicit files only: never $E2E_HOME itself (the wallet directory holds the throwaway keys).
       - uses: actions/upload-artifact@v4
@@ -120,6 +134,7 @@ jobs:
             ${{ env.E2E_HOME }}/slice.log
             ${{ env.E2E_HOME }}/system.log
             ${{ env.E2E_HOME }}/tier2.log
-            ${{ env.E2E_HOME }}/private.log
             ${{ env.E2E_HOME }}/programs.env
+            ${{ runner.temp }}/e2e-private/sequencer.log
+            ${{ runner.temp }}/e2e-private/private.log
           if-no-files-found: warn

@@ -20,13 +20,26 @@ runs:
       shell: bash
       env:
         R0VM_VERSION: ${{ inputs.r0vm }}
+        # rzup looks releases up through api.github.com. Without a token the call counts against the
+        # runner's shared address (60 an hour) and fails with 403 on a cache miss (main, 2026-12-19).
+        GITHUB_TOKEN: ${{ github.token }}
       run: |
         set -euo pipefail
-        if [[ ! -x "$HOME/.risc0/bin/rzup" ]]; then curl -L https://risczero.com/install | bash; fi
-        "$HOME/.risc0/bin/rzup" install rust 1.94.1
-        "$HOME/.risc0/bin/rzup" install cpp 2024.1.5
-        "$HOME/.risc0/bin/rzup" install r0vm "$R0VM_VERSION"
-        "$HOME/.risc0/bin/rzup" install cargo-risczero 3.0.5
+        if [[ ! -x "$HOME/.risc0/bin/rzup" ]]; then curl -fL https://risczero.com/install | bash; fi
+        # A lookup can still fail for a moment: try each component three times before giving up.
+        rzup_install() {
+          local attempt
+          for attempt in 1 2 3; do
+            if "$HOME/.risc0/bin/rzup" install "$@"; then return 0; fi
+            echo "rzup install $* failed (attempt $attempt of 3)" >&2
+            if [[ "$attempt" != 3 ]]; then sleep $((attempt * 20)); fi
+          done
+          return 1
+        }
+        rzup_install rust 1.94.1
+        rzup_install cpp 2024.1.5
+        rzup_install r0vm "$R0VM_VERSION"
+        rzup_install cargo-risczero 3.0.5
         if [[ "$R0VM_VERSION" != "3.0.5" ]]; then
           # Installing r0vm 3.1.0 also installs cargo-risczero 3.1.0 (S10): pin the defaults explicitly.
           "$HOME/.risc0/bin/rzup" default r0vm "$R0VM_VERSION"

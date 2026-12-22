@@ -62,7 +62,7 @@ Anti-goals (failure even if it works)
   Plan 9 final review): the TWAP's cost does not move onto the frozen division with the price,
   because `risk_core::math` divides every TWAP term natively (§3.1.9). One call, `conf_bps`, can
   still take one frozen division at a very large confidence; that residue is recorded there.
-- A claim in the bid not backed by a test, run ID or record. No rival named.
+- A claim not backed by a test, run ID or record.
 
 ### The frozen-guest rule (ADR-069)
 

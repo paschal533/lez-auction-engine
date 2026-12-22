@@ -7,10 +7,8 @@ Date: 2026-10-17. Status: approved by the author 2026-10-18.
 A Logos reviewer should watch one recorded session in Basecamp in which every feature of the engine works end
 to end, with no terminal on screen. The author asked for "everything, all the features from beginning to end".
 This replaces the thin-GUI scope of the PoC spec (§7: Live view, bid and liquidate-by-id only; ADR-013 "the GUI
-is not a showcase") for Plan 4: the GUI is now a showcase. The reason is evidence from the RFP process: a
-reviewer criticised an earlier bid because "the demo video doesn't cover Basecamp app but only CLI"
-(docs/research/research-5-traceability.md:49), and the RFP asks for a narrated demo showing the Basecamp app
-(:350, :374) and a mini-app loadable in Basecamp (U2).
+is not a showcase") for Plan 4: the GUI is now a showcase, because the RFP asks for a narrated demo showing the
+Basecamp app and a mini-app loadable in Basecamp (U2).
 
 ## Success
 

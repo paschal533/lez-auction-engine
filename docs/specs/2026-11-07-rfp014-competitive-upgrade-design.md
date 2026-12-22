@@ -1,29 +1,23 @@
-# RFP-014 competitive upgrade: design
+# RFP-014 engine upgrade: design
 
-Date: 2026-11-07. Status: approved by the author 2026-11-07 (durations option C).
+Date: 2026-11-07. Status: approved by the author 2026-11-07.
+
+> Bid strategy, pricing, milestone payouts and notes on other applicants were removed from this document on
+> 2026-12-22, with the working rule against naming AI tools. The engineering design (sections 5 to 7) is unchanged.
 
 ## 1. Intent
 
-A Logos reviewer should read our RFP-014 bid and conclude it is the best one for LEZ: every hard
-requirement cleared with nothing a strict reviewer can mark "partial", and a clear lead on
-feasibility and ecosystem impact (safer, more private, more reusable for the next CDP host).
+Every hard requirement of RFP-014 should be cleared with nothing a strict reviewer can mark "partial", and
+the engine should be safer, more private and more reusable for the next CDP host. The evidence should be the
+easiest part to check.
 
-Logos does not award first-come: it filters on mandatory requirements, then judges on merit
-(RFP-020 went to the 11th proposal, RFP-003 to the 6th, RFP-004 to the 2nd). So the work is about
-closing every scoreable gap and making our evidence the easiest to trust.
-
-Research behind this design (to be committed under `docs/research/` as part of Tier 1):
-`2026-11-07-rivals.md`, `2026-11-07-evm-engines.md`, `2026-11-07-non-evm-engines.md`,
-`2026-11-07-synthesis.md`.
+Research behind this design: `docs/research/2026-11-07-evm-engines.md` and
+`docs/research/2026-11-07-non-evm-engines.md`.
 
 ## 2. Decisions the author made
 
-- D1. All four tiers are in scope (bid documents, engine, evidence, tooling).
-- D2. The bid is posted as soon as RFP-014 reopens. Tier 1 must therefore be complete and
-  stand on its own; Tiers 2–4 are listed as funded milestones and keep being built while we wait.
-  A milestone item finished before posting is marked "delivered early" with its evidence link.
-- D3. Price stays **$40,000 all-in, audit included**, 12 weeks. Extra scope is absorbed into the
-  existing milestone structure, not priced on top.
+- D1. All four tiers are in scope (documents, engine, evidence, tooling).
+- D2, D3. Removed (bid timing and price).
 - D4. R5: while a collateral type's feed is stale or invalid, **bids on its live auctions continue at
   the last good TWAP**, only while that TWAP is younger than a configurable maximum age and never
   below the auction's floor. Risk-reducing operations (settle, claim leftover, settle debt, owner
@@ -34,10 +28,8 @@ Research behind this design (to be committed under `docs/research/` as part of T
 
 ### Settled after the builder check (marked as the designer's call unless stated)
 
-- S1 (follows D2). The posted bid may still carry "PoC (partial)" rows (today R1, R2, R5, S1,
-  U6, F5). Each is worded honestly as "partial now, closed in M_n" with the milestone named; the
-  §1 "no partials" aim applies to the delivered result. E1 and E2 are built first so that, if
-  RFP-014 stays closed long enough, R2 and R5 flip to "delivered early" before posting.
+- S1. "PoC (partial)" rows (today R1, R2, R5, S1, U6, F5) are worded as "partial now, closed in M_n" with the
+  milestone named. E1 and E2 are built first, because they decide R2 and R5.
 - S2 (designer's call). Shared `crates/auction_core` may grow, but every new item goes behind a
   cargo feature (e.g. `v04-ext`) that the v0.2.4 program never enables, so v0.2.4 guest bytes
   cannot change; `guests.yml` byte-compare stays the proof. Existing functions keep their
@@ -45,10 +37,7 @@ Research behind this design (to be committed under `docs/research/` as part of T
 - S3 (designer's call). The 0.4 engine (`v04/`) becomes the primary engine in README and
   REQUIREMENTS. REQUIREMENTS gets separate evidence columns for v04 and v0.2.4. The v0.2.4
   engine is kept as the public-chain evidence (legacy testnet run) and as history.
-- S4 (designer's call, follows the anti-goal "no rival named"). The rival analysis and the
-  synthesis stay **out of the public repo** (kept in the author's private notes). Only the
-  ecosystem research (`evm-engines`, `non-evm-engines`) is committed. The pricing note
-  cites protocols, never rivals.
+- S4 (designer's call). The ecosystem research (`evm-engines`, `non-evm-engines`) is committed.
 - S5 (designer's call). Commits are GPG-signed by the author. The plan batches commits so the
   author can sign them in a few sittings (a `make-commits.sh`-style script, as in Plan 6/7).
 
@@ -57,9 +46,9 @@ Research behind this design (to be committed under `docs/research/` as part of T
 Goals
 - Pass the hard-requirement filter of the current RFP text **and** the pending PR #229 text
   (new F8, tightened F3, dependency-naming clause).
-- Close the three places a competing bid leads on substance: R2 (TWAP / confidence-adjusted price),
+- Close the three weakest requirements: R2 (TWAP / confidence-adjusted price),
   R5 (operations continue under a pause), R4 (two types isolated inside one instance, on chain).
-- Match or beat their evidence presentation: one-command verifier, refusal-code catalogue,
+- Make the evidence easy to check: one-command verifier, refusal-code catalogue,
   honest-docs CI gates, reproducible guest build.
 - Add the best-in-class safety mechanisms the ecosystem research found, where in RFP scope.
 
@@ -71,22 +60,16 @@ Non-goals
   pools, on-chain standing-bid queues, backstop vaults, LLAMMA soft liquidation, kicker bonds.
 
 Anti-goals (failure even if it "works")
-- Any claim in the bid that the repo cannot prove with a test, run ID or on-chain record.
-- Attacking the rival by name in the proposal. Contrast is made by stating our design choices
-  and their reasons; the reviewer draws the comparison.
-- Any Claude / AI attribution in commits, PRs or docs (standing rule for this user).
-- A price adjustment or new milestone that breaks the $40k / 12-week envelope.
+- Any claim that the repo cannot prove with a test, run ID or on-chain record.
 
-## 4. Tier 1 — bid documents (do first; no engine code)
+## 4. Tier 1 — documents (do first; no engine code)
 
-Lands in the repo on one branch (`docs/rfp014-bid-refresh`), plus edits to the untracked proposal
-draft `../lez-auction-engine/docs/outreach/rfp014-proposal-draft.md`.
+Lands in the repo on one branch (`docs/rfp014-bid-refresh`).
 
 T1.1 Ecosystem research committed: `evm-engines` and `non-evm-engines` under `docs/research/`,
-with a header saying which claims are secondary-sourced (both reports flag these). The rival
-analysis and the synthesis are not committed (S4).
+with a header saying which claims are secondary-sourced (both reports flag these).
 
-T1.2 Dependency / capability table (PR #229 clause), in the proposal and in `README.md`:
+T1.2 Dependency / capability table (PR #229 clause), in `README.md`:
 one row per capability — price feed, host CDP, collateral/stable token authorities,
 admin authority (RFP-001), freeze authority (RFP-002), runtime (LEZ version), framework (SPEL) —
 with: implementation we build against today, version/commit, what we do if it is late,
@@ -118,12 +101,7 @@ T1.6 Design note `docs/architecture/pricing-model.md`:
 - the cycle-cost note: our ~840k-cycle liquidation on 0.4 includes real token transfers,
   custody and buffer accounting; what a counters-only implementation would cost by comparison.
 
-T1.7 Proposal draft rewrite:
-- correct numbers (tests, cycles, run IDs), the dependency table, the "what we do that others
-  don't" section stated as design choices (no rival named);
-- milestones re-mapped per §8 with "delivered early" markers;
-- an explicit item list for the author: audit quotes and named firm, video upload, every
-  `[FILL]`.
+T1.7 Removed (proposal wording).
 
 ## 5. Tier 2 — engine (v04 only). Outline; gets its own design doc.
 
@@ -186,53 +164,36 @@ Left to that design: data layouts, exact parameters and defaults, error codes, A
 - K4 (stretch) leftover claim by proof of a secret bound at liquidation — needs a host-hook
   change, so it is written as an upstream proposal, not built unilaterally.
 
-## 8. Milestone mapping (inside $40k / 12 weeks; payouts unchanged)
+## 8. Milestone mapping
 
-| Milestone | Payout | Adds from this design |
-|---|---|---|
-| M0 alignment | $2,000 | T1.2–T1.5 already delivered (marked early); F8 audit result; the remaining V3 gates (doc link/path-existence check, cycle-table diff against measurement) |
-| M1 collateral auctions | $6,000 | E2, E4, E5, E6, V4, V5 |
-| M2 price feeds | $4,000 | E1, E3, E9 |
-| M3 debt & surplus | $3,000 | E7, E8 |
-| M4 private path + bot SDK | $6,000 | K1, K2, K3 |
-| M5 Basecamp mini-app | $4,000 | K2/K3 surfaces in the GUI |
-| M6 testnet 0.4 | $5,000 | V1 on public 0.4, V2, V6; Kani in CI (SOFT2), full PRIVACY.md (PEND4), tests for milestone-only rows (S4) |
-| M7 audit | $10,000 | unchanged |
-
-V1 (on legacy testnet + local 0.4) is done before posting where possible, marked early. Of V3, the test-count and refusal-catalogue gates are done before posting (marked early); the remaining V3 gates (doc link/path-existence check, cycle-table diff) are M0 deliverables.
-
-**Durations (author's decision C, 2026-11-07): rebalance weeks inside 12 and name pre-built work.**
-Weeks move from milestones whose work is largely already built to the ones this design loads up.
-Payouts stay as in the table. Proposed split (the designer's call; T1.7 may adjust by ±0.5 wk while
-the total stays 12):
-
-| M0 | M1 | M2 | M3 | M4 | M5 | M6 | M7 | Total |
-|---|---|---|---|---|---|---|---|---|
-| 0.5 | 2.5 | 1.5 | 1 | 2.5 | 0.5 | 1.5 | 2 | 12 |
-
-Rationale: M5's Basecamp app (162 QML tests, 172-step story) and M6's actor-model port are already
-built, so they shrink. M1 and M4 carry most of the new scope, so they grow. Every milestone in the
-bid has a "**Built before the grant**" line listing the items already delivered, each with its
-evidence link, so the remaining weeks visibly cover only what's left.
+| Milestone | Adds from this design |
+|---|---|
+| M0 alignment | T1.2–T1.5; F8 audit result; the remaining V3 gates (doc link/path-existence check, cycle-table diff against measurement) |
+| M1 collateral auctions | E2, E4, E5, E6, V4, V5 |
+| M2 price feeds | E1, E3, E9 |
+| M3 debt & surplus | E7, E8 |
+| M4 private path + bot SDK | K1, K2, K3 |
+| M5 Basecamp mini-app | K2/K3 surfaces in the GUI |
+| M6 testnet 0.4 | V1 on public 0.4, V2, V6; Kani in CI (SOFT2), full PRIVACY.md (PEND4), tests for milestone-only rows (S4) |
+| M7 audit | unchanged |
 
 ## 9. Order of work
 
-1. Tier 1 (this design → plan → build). Target: postable bid.
+1. Tier 1 (this design → plan → build).
 2. Tier 2 design → plan → build, E1 and E2 first (they decide R2/R5 scoring).
 3. Tier 3 (V1 and V3 can start in parallel with Tier 2; V4/V5 follow the engine changes).
 4. Tier 4.
-After each tier: update REQUIREMENTS, proposal draft and "delivered early" markers.
+After each tier: update REQUIREMENTS.
 
 ## 10. Constraints and working rules
 
-- Signed commits (GPG, user passphrase); never bypass signing. Fast-forward or merge commits,
+- Signed commits (GPG); never bypass signing. Fast-forward or merge commits,
   never squash/rebase merges. No push or post without the author's go-ahead.
-- No Claude / AI attribution anywhere.
 - Subagent-driven development with tests, review and security review per task (as Plans 1–7).
 - Heavy builds run in WSL (memory limits; see the project's host notes).
 
 ## 11. Left to the builder
 
 File layout of new docs, script language for generators/checkers (prefer what `scripts/`
-already uses), exact wording of the proposal sections, how test counts are split, the order of
+already uses), how test counts are split, the order of
 tasks inside Tier 1.

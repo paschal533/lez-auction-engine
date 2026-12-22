@@ -279,7 +279,7 @@ Accepted (spec v5)
 ## ADR-013: Engine-First PoC with Thin GUI; F4/F5 in the PoC
 
 **Context**
-The RFP and the timeline push for early engagement. The UI is "a separate RFP" (ecosystem#210). The engine and F4/F5 are the differentiators competitors have not built.
+The RFP and the timeline push for early engagement. The UI is "a separate RFP" (ecosystem#210). The engine and F4/F5 are the core of the RFP.
 
 **Options**
 - (A) Full GUI in the PoC; 2–3 weeks for UI polish.
@@ -297,24 +297,10 @@ Accepted (spec v5)
 
 ---
 
-## ADR-014: Pricing at ~$40k; Separate Audit Line
+## ADR-014: Withdrawn
 
-**Context**
-Open bids are #159 Web3spell $48k and #187 Antumbra $55k. bleu won RFP-015 (L) and RFP-016 (XL) for $55k combined after negotiation.
-
-**Options**
-- (A) ~$38–42k build + separate audit line (~$10–12k, tier-1 firm that Logos contracts) — below both open bids without matching bleu's combined-RFP discount. **Chosen.**
-- (B) bleu-level ~$28–32k — matches the bleu precedent; most competitive but thin margin for a solo developer over 12 weeks.
-- (C) Keep the earlier $48k draft — priced at the open bids.
-
-**Decision**
-(A): Build price ~$38–42k (planned ~$40k) over 12 weeks, separate audit line ~$10–12k named to a tier-1 firm that Logos may contract directly. A variant without M5 (the GUI) comes to ~$35k.
-
-**Trade-offs**
-Lower than open bids improves competitiveness but leaves less margin for a solo developer over 12 weeks. The audit is separate so its cost does not distort the build price.
-
-**Status**
-Superseded by ADR-068
+Recorded a bid price, which is not an engineering decision. Removed on 2026-12-22: the RFP process asks for pricing
+in private. The number is kept so that later references do not shift.
 
 ---
 
@@ -1747,28 +1733,9 @@ Pricing accepted (as built since spec v5). Stale-feed rule decided (spec D4) and
 
 ---
 
-## ADR-068: Pricing $40,000 All-in Including Audit (Supersedes ADR-014)
+## ADR-068: Withdrawn
 
-**Context**
-ADR-014 priced the build at ~$38–42k (planned ~$40k) with a separate audit line of ~$10–12k. The bid refresh (spec 2026-11-07, D3) adds engine, evidence and tooling scope and keeps the price at $40,000, but makes it all-in: the external audit is paid from inside the budget, and the new scope is absorbed into the existing milestones rather than priced on top.
-
-**Options**
-- (A) $40,000 all-in, audit included, 12 weeks; M7 ($10,000) pays the auditor. **Chosen.**
-- (B) Keep ADR-014: a ~$40k build price plus a separate audit line.
-
-**Decision**
-(A): $40,000 all-in over 12 weeks. Payouts are unchanged: M0 $2,000, M1 $6,000, M2 $4,000, M3 $3,000, M4 $6,000, M5 $4,000, M6 $5,000, M7 $10,000. M7's payout pays the auditor's fee. Durations as in spec §8: M0 0.5, M1 2.5, M2 1.5, M3 1, M4 2.5, M5 0.5, M6 1.5, M7 2 weeks.
-
-**Trade-offs**
-- One price with no separate procurement for the audit, at the cost of a smaller build share of the budget.
-- The auditor's fee must fit M7's payout; the firm is named in the bid only after it has quoted.
-- The new scope is paid from the existing milestones; weeks move from milestones whose work is already built (M5, M6) to the ones the refresh loads up (M1, M4).
-
-**Evidence**
-- Spec: `docs/specs/2026-11-07-rfp014-competitive-upgrade-design.md`, D3 and §8 (milestone mapping and durations).
-
-**Status**
-Accepted (spec 2026-11-07, D3). Supersedes ADR-014.
+Recorded a bid price (superseding ADR-014). Removed on 2026-12-22 for the same reason.
 
 ---
 

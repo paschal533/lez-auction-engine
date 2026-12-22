@@ -2,7 +2,7 @@
 
 - **Commit:** `5227ba2` (branch `feat/plan-3b`)
 - **Date:** 2026-10-17
-- **Reviewer:** independent red-team pass (the `security-redteam` pass that spec §10 calls for). The reviewer did not implement any of the reviewed code.
+- **Reviewer:** a red-team pass from inside the project (the `security-redteam` pass that spec §10 calls for), kept separate from the implementation work. It is not an outside audit.
 - **Result:** no Critical, High or Medium finding. There are 6 Low and 6 Info findings, RT-01 to RT-12.
 
 ## Scope and method

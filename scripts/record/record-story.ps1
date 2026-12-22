@@ -3,7 +3,7 @@
   Records the whole demo story in Basecamp to an mp4 (Plan 4 Task 18).
 
 .DESCRIPTION
-  record-story.ps1 -Out C:\Users\user\Videos\rfp014-demo\basecamp.mp4
+  record-story.ps1 -Out C:\path\to\basecamp.mp4
 
   1. Runs scripts/basecamp/run-app.sh --setup --test apps/auctions/tests/story.mjs in WSL, with
      STORY_PACE_MS=1500 (story.mjs waits that long after each step so viewers can read).

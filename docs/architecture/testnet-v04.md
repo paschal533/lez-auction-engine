@@ -5,13 +5,16 @@ and runs the `slice`, `system` and `tier2` examples against them, as one run tha
 is the public-network counterpart of [`v04/scripts/e2e.sh`](../../v04/scripts/e2e.sh), which does the same on a local
 sequencer ([localnet.md](localnet.md), [ci.md](ci.md)).
 
-**The public run has not happened.** Nothing was sent to `https://testnet.lez.logos.co`: no transaction, no wallet
-command, no account. The only contact with that network is the read-only probe of
-[S12](../spikes/S12.md) (three samples on 2026-12-10). Everything below that was run was run against a local
-standalone sequencer (LEZ v0.4.1, 15 s blocks, `RISC0_DEV_MODE=1`) on 2026-12-10 and 2026-12-12, in the rehearsal described under
-[The rehearsal](#the-rehearsal). Statements that come from reading source and were not run say so. The owner runs the
-public run, in the owner's terminal, with the decision recorded under
-[Block gaps and the clock slack](#block-gaps-and-the-clock-slack-an-open-decision).
+**Where the public run stands (2026-12-19).** One collateral auction of the `slice` stage has settled on the public
+testnet. The run began on 2026-12-14. On 2026-12-15 the network replaced a block that held our final bid, which left the
+auction open, and on 2026-12-19 a price update, a final bid and the leftover claim settled it (blocks 22813, 22831 and
+22848; the figures are under [Rulings](#rulings), "Finishing an open auction"). It ran against our own token and oracle
+programs and a mock host, not the Logos stablecoin. The `system` and `tier2` stages have not run on the public testnet.
+
+Before that, the whole procedure was rehearsed on a local standalone sequencer (LEZ v0.4.1, 15 s blocks,
+`RISC0_DEV_MODE=1`) on 2026-12-10 and 2026-12-12, described under [The rehearsal](#the-rehearsal). Statements that come
+from reading source and were not run say so. The owner runs the public run, in the owner's terminal, with the decision
+recorded under [Block gaps and the clock slack](#block-gaps-and-the-clock-slack-the-decision).
 
 ## What the script does
 
@@ -149,8 +152,8 @@ takes no lock, needs no wallet or `PAYER`, and sends nothing. It prints one line
 `MISSING`, `UNREADABLE` or `NOT RECORDED`) and exits 0 only if all five match, 11 when a guest does not match, and 2, 4, 7 or 8 as in the table of exit codes.
 
 What was run: S12 read the image ids back from a local chain and the five hex values equal the `methods` crate's. The
-rehearsal's `--verify` of the final run's directory (2026-12-12) reported `match` for all five and exit 0. Not run: `--verify` on the public
-testnet, since nothing of ours is there.
+rehearsal's `--verify` of the final run's directory (2026-12-12) reported `match` for all five and exit 0. Not
+recorded: `--verify` on the public testnet.
 
 ## Block gaps and the clock slack: the decision
 
@@ -366,9 +369,8 @@ wait for each transaction's inclusion should grow about four times.
 
 ## What was not run
 
-- (As of the rehearsal, 2026-12-12.) Anything on `https://testnet.lez.logos.co` beyond S12's read-only probe: no
-  wallet command, no transaction, no deploy, no `--preflight-only` of this script, no `--verify`. The public run
-  began on 2026-12-14 and is not finished; its record is not in this document yet.
+- On the public testnet: the `system` and `tier2` stages, and a recorded `--verify`. The addresses of the public deploy
+  are not in this repository yet.
 - The private-bid stage (R15-1).
 - The script with a password-protected wallet, and with a wallet created by hand on the public network.
 - Blocks 60 s apart: the rehearsal's chain had 15 s blocks. The slow-chain settings were exercised for their waiting

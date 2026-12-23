@@ -74,6 +74,10 @@ run, ADR-085), runs
 so it creates its own token definitions, oracle, mock-host params and engine config on the same deployed
 programs.
 
+The `private` stage does not pass since PR #28: the private bid still uses the private holdings of our
+earlier token and has not been moved to the Logos token (Plan 16, step 7). The hosted job skips it, and
+`e2e.sh` with no stage (or `all`) stops there. What follows describes it as it ran before that change.
+
 The `private` stage (`cargo run -p sdk --features session --example private`, ADR-087) runs the private
 bid through the SDK: a holder shields stablecoin and native money into a private key set, a position is
 liquidated, and the flow deshields to a one-time account F, bids from F (F signs and pays its own fee),

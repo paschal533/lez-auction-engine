@@ -473,6 +473,47 @@ mod session_plans {
         assert_eq!(w.balance(owner, w.collateral_def), 0, "all deposited");
     }
 
+    /// A definition marks its own token actor and that of its first holding: upstream's token
+    /// writes each only where its account authorises it. Neither account exists beforehand, as
+    /// in a live session, where they are fresh signers.
+    #[test]
+    fn a_definition_marks_itself_and_its_first_holding() {
+        let mut w = World::bare();
+        let s = setup(&mut w);
+        let (definition_key, definition) = w.chain.key("session-definition");
+        let (first_key, first) = w.chain.key("session-definition/first");
+
+        let new = s
+            .definition_plan(definition, ("session", 7), None, first)
+            .expect("definition plan");
+        let both = set([Actor::new(definition, w.token), Actor::new(first, w.token)]);
+        let keys = [&definition_key, &first_key];
+        least_of::<TokenMsg>(&mut w, "new definition", &new, &keys, &both);
+        assert_eq!(w.supply(definition), 7);
+        assert_eq!(w.balance(first, definition), 7);
+    }
+
+    /// Initialising a holding marks the holder's own token actor, and the account can then be
+    /// paid: the whale funds it.
+    #[test]
+    fn initialising_a_holding_marks_the_holders_token_actor() {
+        let mut w = World::new();
+        let s = setup(&mut w);
+        let (holder_key, holder) = w.chain.key("session-holder");
+        let whale_key = w.whale_key.clone();
+
+        let init = s
+            .holding_plan(holder, w.collateral_def)
+            .expect("holding plan");
+        let at = set([Actor::new(holder, w.token)]);
+        least_of::<TokenMsg>(&mut w, "init holding", &init, &[&holder_key], &at);
+
+        let fund = s.fund_plan(holder, COLLATERAL, vec![]).expect("fund plan");
+        let whale = set([Actor::new(s.whale.account, w.token)]);
+        least_of::<TokenMsg>(&mut w, "fund holder", &fund, &[&whale_key], &whale);
+        assert_eq!(w.balance(holder, w.collateral_def), COLLATERAL);
+    }
+
     /// Binding the host to the engine's config marks the host params actor.
     #[test]
     fn binding_the_host_marks_its_params_actor() {

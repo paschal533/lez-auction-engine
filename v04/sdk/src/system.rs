@@ -595,7 +595,10 @@ pub(crate) fn config_state(
 }
 
 /// The balance of `holding`, a holding of `definition`; 0 while it has no token state.
-fn balance(
+///
+/// # Errors
+/// [`SdkError::MissingState`] if the state is a definition or a holding of another definition.
+pub fn balance(
     source: &impl StateSource,
     holding: Actor,
     definition: AccountId,

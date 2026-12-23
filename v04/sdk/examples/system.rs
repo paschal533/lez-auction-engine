@@ -1,7 +1,7 @@
 //! The system instructions end to end on a live LEZ v0.4.1 sequencer, through the SDK (Plan 6
 //! Task 9): `Init` with the protocol token enabled (genesis to the taker) → `SetCollateral` → a
 //! lot-3 position liquidated and settled empty (a shortfall `U`) → `StartDebt` (the buffer
-//! holding still absent: the SDK attaches its `Pda` evidence) → `TakeDebt` of the whole lot →
+//! still empty: on upstream's token `Init` initialised it) → `TakeDebt` of the whole lot →
 //! `U − 500` stablecoin donated to the buffer → `SettleDebt u128::MAX` → 1_500 donated →
 //! `StartSurplus` → `TakeSurplus` of the whole lot → `CheckSolvency` (predicted `Healthy` by the
 //! engine's own computation before the send).
@@ -9,6 +9,11 @@
 //! Prints each transaction's hash, simulated cycles, declared `gas_limit` and the fee charged,
 //! and asserts the end state: `unbacked_debt` 0, both auctions `Ended`, the host not frozen, and
 //! the protocol supply equal to genesis + minted − burned (all of it in the taker's holding).
+//!
+//! The token is upstream's (ADR-089), where an account is the holding of one definition: the
+//! taker's own account is its protocol holding (the genesis recipient, which signs `Init`) and
+//! it pays and is paid stablecoin at a second account, `taker/stable`; the donor's own account
+//! is a stablecoin holding.
 //!
 //! Driven by `v04/scripts/e2e.sh` (stage `system`, after `slice`), with the environment of
 //! `examples/slice.rs`: `SEQUENCER_URL`, the five program accounts, `PAYER`, optional `RUN_TAG`,
@@ -25,7 +30,7 @@ use engine_core::{
     system::{check_solvency_op, ref_price},
     system_state::{DebtAuctionState, SurplusAuctionState, SystemPhase},
 };
-use lee::{AccountId, Actor};
+use lee::AccountId;
 use mock_host_core::Params;
 use sdk::scan::{Cursor, ScanSettings, ScanTargets, live_auctions, scan};
 use sdk::{
@@ -33,7 +38,7 @@ use sdk::{
     session::{Live, Programs, Res, Setup, Signer, clock, plan, print_summary},
 };
 use sequencer_service_rpc::RpcClient as _;
-use token_core::{Definition, Holding, TokenMsg, holding_actor};
+use upstream_token_core::{Message as TokenMsg, TokenDefinition, TokenState};
 
 /// The oracle price, the mock host's redemption price: the lot-3 position is unsafe at it and
 /// the feed is in band.
@@ -50,16 +55,23 @@ const SURPLUS_DONATION: u128 = 1_500;
 /// The stablecoin the donor mints: `U − debt_lot` for the settle, then [`SURPLUS_DONATION`].
 const DONOR_FUNDS: u128 = 20_000;
 
-/// What the system plans read: the config, the accounting and the buffer's stablecoin holding
-/// (absent until the first credit).
+/// What the system plans read: the config, the accounting and the buffer, the engine's
+/// stablecoin holding (initialised at `Init`).
 async fn system_source(live: &Live, d: &Deployment) -> Res<Snapshot> {
-    let buffer = d.holding_of(d.buffer().account_id, d.stable_def);
     live.snapshot(&[
         d.config.account_id,
         d.accounting.account_id,
-        buffer.account_id,
+        d.buffer().account_id,
     ])
     .await
+}
+
+/// The token state in `bytes` as a definition; `None` for a holding or anything else.
+fn token_definition(bytes: &[u8]) -> Option<TokenDefinition> {
+    match borsh::from_slice(bytes).ok()? {
+        TokenState::Definition(definition) => Some(definition),
+        TokenState::Holding(_) => None,
+    }
 }
 
 /// The decision `CheckSolvency` takes on `source` at `now_ms`, by the engine's own pure
@@ -74,10 +86,7 @@ fn predicted_solvency(source: &Snapshot, d: &Deployment, now_ms: u64) -> Res<Sol
         .actor_state(d.accounting)
         .and_then(|bytes| AccountingState::decode(&bytes))
         .ok_or("no accounting state")?;
-    let buffer = match source.actor_state(d.holding_of(d.buffer().account_id, d.stable_def)) {
-        None => 0,
-        Some(bytes) => Holding::decode(&bytes).ok_or("not a holding")?.balance,
-    };
+    let buffer = sdk::system::balance(source, d.buffer(), d.stable_def)?;
     let ctx = SystemCtx::from_config(d.config.account_id, &config);
     if ctx.ref_oracle.is_some() {
         return Err("the scenario's config has no reference oracle".into());
@@ -88,29 +97,16 @@ fn predicted_solvency(source: &Snapshot, d: &Deployment, now_ms: u64) -> Res<Sol
     Ok(decision)
 }
 
-/// `donor` transfers `amount` of stablecoin to the buffer's holding (credits are permissionless;
-/// a fresh holding self-admits through the token's `HOLDING` seed).
-async fn donate(
-    live: &mut Live,
-    s: &Setup,
-    d: &Deployment,
-    donor: &Signer,
-    amount: u128,
-) -> Res<()> {
-    let t = s.p.token;
-    let buffer = d.buffer().account_id;
-    let from = Actor::new(donor.account, t);
-    let actors = vec![
-        from,
-        holding_actor(t, donor.account, s.stable_def),
-        d.holding_of(buffer, s.stable_def),
-    ];
+/// `donor`, a stablecoin holding, transfers `amount` to the buffer (credits are permissionless;
+/// the buffer is a stablecoin holding since `Init`), signed by `donor`, marking its token actor.
+async fn donate(live: &mut Live, d: &Deployment, donor: &Signer, amount: u128) -> Res<()> {
+    let buffer = d.buffer();
+    let from = d.holding(donor.account);
     let transfer = TokenMsg::Transfer {
-        definition: s.stable_def,
-        to: buffer,
+        to: buffer.account_id,
         amount,
     };
-    let pl = plan(from, actors, vec![from], vec![], &transfer)?;
+    let pl = plan(from, vec![from, buffer], vec![from], vec![], &transfer)?;
     live.run(&format!("token: donate {amount}"), &pl).await
 }
 
@@ -166,7 +162,9 @@ async fn book_shortfall(live: &mut Live, s: &Setup, d: &Deployment, slack_ms: u6
     let position = s
         .open_position(live, &owner, SHORTFALL_COLLATERAL, SHORTFALL_DEBT)
         .await?;
+    // The keeper's own account is the collateral holding its reward is paid to.
     let keeper = live.signer("keeper");
+    s.ensure_holding(live, &keeper, s.collateral_def).await?;
     let host_actors = s.seized_actors(owner.account);
     let liquidate_at = |now_ms| {
         let args = LiquidateArgs {
@@ -187,13 +185,23 @@ async fn book_shortfall(live: &mut Live, s: &Setup, d: &Deployment, slack_ms: u6
     Ok(unbacked)
 }
 
-/// `StartDebt 0` on the absent buffer holding, then `taker` takes the whole lot.
-async fn debt_auction(live: &mut Live, d: &Deployment, taker: AccountId, slack_ms: u64) -> Res<()> {
+/// The taker's two accounts: one account holds one definition.
+struct Taker {
+    /// The taker's own account, its protocol holding (the genesis recipient).
+    protocol: AccountId,
+    /// Its stablecoin holding, the account `taker/stable`.
+    stable: AccountId,
+}
+
+/// `StartDebt 0` on the empty buffer, then the taker takes the whole lot: its stablecoin holding
+/// pays (and signs), its protocol holding is paid the mint.
+async fn debt_auction(live: &mut Live, d: &Deployment, taker: &Taker, slack_ms: u64) -> Res<()> {
     let source = system_source(live, d).await?;
-    if sdk::buffer_evidence(&source, d).len() != 1 {
-        return Err("the buffer holding exists before any credit".into());
+    let buffer = sdk::system::balance(&source, d.buffer(), d.stable_def)?;
+    if buffer != 0 {
+        return Err(format!("the buffer holds {buffer} before any credit").into());
     }
-    println!("buffer holding absent: StartDebt carries its Pda evidence");
+    println!("buffer empty: StartDebt reads the holding Init initialised");
     let start_at = |now_ms| sdk::plan_start_debt(&source, d, 0, now_ms);
     live.run_timed("engine: StartDebt", slack_ms, start_at)
         .await?;
@@ -202,8 +210,8 @@ async fn debt_auction(live: &mut Live, d: &Deployment, taker: AccountId, slack_m
         .await?;
     let take_at = |now_ms| {
         let take = TakeArgs {
-            taker,
-            pay_to: taker,
+            taker: taker.stable,
+            pay_to: taker.protocol,
             nonce: 0,
             amount_coin: auction.lot_left,
             limit: auction.start_amount,
@@ -216,13 +224,9 @@ async fn debt_auction(live: &mut Live, d: &Deployment, taker: AccountId, slack_m
     Ok(())
 }
 
-/// `StartSurplus 0`, then `taker` takes the whole lot, paying at most its protocol balance.
-async fn surplus_auction(
-    live: &mut Live,
-    d: &Deployment,
-    taker: AccountId,
-    slack_ms: u64,
-) -> Res<()> {
+/// `StartSurplus 0`, then the taker takes the whole lot, paying at most its protocol balance:
+/// its protocol holding pays (and signs), its stablecoin holding is paid the lot.
+async fn surplus_auction(live: &mut Live, d: &Deployment, taker: &Taker, slack_ms: u64) -> Res<()> {
     let source = system_source(live, d).await?;
     let start_at = |now_ms| sdk::plan_start_surplus(&source, d, 0, now_ms);
     live.run_timed("engine: StartSurplus", slack_ms, start_at)
@@ -230,11 +234,13 @@ async fn surplus_auction(
     let auction = live
         .state(d.surplus(0), "surplus auction", SurplusAuctionState::decode)
         .await?;
-    let limit = live.balance(d.holding_of(taker, d.protocol_def)).await?;
+    let limit = live
+        .balance(d.holding(taker.protocol), d.protocol_def)
+        .await?;
     let take_at = |now_ms| {
         let take = TakeArgs {
-            taker,
-            pay_to: taker,
+            taker: taker.protocol,
+            pay_to: taker.stable,
             nonce: 0,
             amount_coin: auction.lot_left,
             limit,
@@ -284,13 +290,19 @@ async fn system(
         .checked_sub(lot)
         .filter(|amount| *amount > 0 && amount.saturating_add(SURPLUS_DONATION) <= DONOR_FUNDS)
         .ok_or_else(|| format!("unexpected shortfall {shortfall}"))?;
-    s.open_position(live, taker, lot, lot).await?;
-    debt_auction(live, d, taker.account, slack_ms).await?;
+    // The taker's own account holds the protocol token, so its stablecoin is another account's.
+    let stable = live.signer("taker/stable");
+    s.fund_stable(live, &stable, "taker/position", lot).await?;
+    let taker = Taker {
+        protocol: taker.account,
+        stable: stable.account,
+    };
+    debt_auction(live, d, &taker, slack_ms).await?;
 
     let donor = live.signer("donor");
-    s.open_position(live, &donor, DONOR_FUNDS, DONOR_FUNDS)
+    s.fund_stable(live, &donor, "donor/position", DONOR_FUNDS)
         .await?;
-    donate(live, s, d, &donor, settle_donation).await?;
+    donate(live, d, &donor, settle_donation).await?;
     let source = system_source(live, d).await?;
     let settle = sdk::plan_settle_debt(&source, d, u128::MAX)?;
     live.run("engine: SettleDebt (max)", &settle).await?;
@@ -298,10 +310,10 @@ async fn system(
     if settled.unbacked_debt != 0 {
         return Err(format!("unbacked {} after the settle", settled.unbacked_debt).into());
     }
-    donate(live, s, d, &donor, SURPLUS_DONATION).await?;
-    surplus_auction(live, d, taker.account, slack_ms).await?;
+    donate(live, d, &donor, SURPLUS_DONATION).await?;
+    surplus_auction(live, d, &taker, slack_ms).await?;
     check_solvency(live, d, slack_ms).await?;
-    check_end_state(live, s, d, taker.account).await
+    check_end_state(live, s, d, taker.protocol).await
 }
 
 /// `unbacked_debt` 0 (so `CheckSolvency` could only have been `Healthy`: unbacked at most the
@@ -316,12 +328,15 @@ async fn check_end_state(live: &Live, s: &Setup, d: &Deployment, taker: AccountI
         .state(d.surplus(0), "surplus auction", SurplusAuctionState::decode)
         .await?;
     let host = live.state(s.params, "host params", Params::decode).await?;
-    let definition = Actor::new(d.protocol_def, d.token);
     let supply = live
-        .state(definition, "protocol definition", Definition::decode)
+        .state(
+            d.holding(d.protocol_def),
+            "protocol definition",
+            token_definition,
+        )
         .await?
-        .supply;
-    let held = live.balance(d.holding_of(taker, d.protocol_def)).await?;
+        .total_supply;
+    let held = live.balance(d.holding(taker), d.protocol_def).await?;
     let expected = GENESIS
         .checked_add(acc.total_protocol_minted)
         .and_then(|sum| sum.checked_sub(acc.total_protocol_burned))

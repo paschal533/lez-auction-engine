@@ -61,7 +61,8 @@ use sdk::{
     BidArgs, Deployment, InitArgs, LiquidateArgs, Plan, RiskArgs, SdkError,
     live::Wallet,
     session::{
-        Live, MIN_CR_RAY, Programs, REDEMPTION_PRICE_RAY, Res, Setup, Signer, clock, print_summary,
+        Bidder, Live, MIN_CR_RAY, Programs, REDEMPTION_PRICE_RAY, Res, Setup, Signer, clock,
+        print_summary,
     },
 };
 use sequencer_service_rpc::RpcClient as _;
@@ -246,18 +247,19 @@ struct Positions {
     p1: Pos,
     p2: Pos,
     p3: Pos,
-    bidder: Signer,
+    bidder: Bidder,
 }
 
-/// Step 2: P1 (large), P2 (lot 3), P3 (P2's size), and the funded bidder.
+/// Step 2: P1 (large), P2 (lot 3), P3 (P2's size), and the funded bidder. The keeper's own
+/// account becomes the collateral holding its rewards are paid to, here, before any timed step.
 async fn open_positions(run: &mut Run) -> Res<Positions> {
     let p1 = open_unsafe(run, "owner-large", COLLATERAL, DEBT).await?;
     let p2 = open_unsafe(run, "owner-small", SMALL_COLLATERAL, SMALL_DEBT).await?;
     let p3 = open_unsafe(run, "owner-grace", SMALL_COLLATERAL, SMALL_DEBT).await?;
-    let bidder = run.live.signer("bidder");
-    run.s
-        .open_position(&mut run.live, &bidder, FUNDS, FUNDS)
-        .await?;
+    let bidder = run.s.fund_bidder(&mut run.live, "bidder", FUNDS).await?;
+    let keeper = run.live.signer("keeper");
+    let cdef = run.s.collateral_def;
+    run.s.ensure_holding(&mut run.live, &keeper, cdef).await?;
     Ok(Positions { p1, p2, p3, bidder })
 }
 
@@ -436,10 +438,10 @@ async fn set_level(run: &mut Run, level: u8) -> Res<()> {
 }
 
 /// `bidder` bids up to `max_debt_in` on P1's auction 0 at the head clock.
-async fn bid(run: &mut Run, bidder: &Signer, p1: &Pos, max_debt_in: u128, label: &str) -> Res<()> {
+async fn bid(run: &mut Run, bidder: &Bidder, p1: &Pos, max_debt_in: u128, label: &str) -> Res<()> {
     let args = BidArgs {
-        bidder: bidder.account,
-        collateral_to: bidder.account,
+        bidder: bidder.payer.account,
+        collateral_to: bidder.collateral_to,
         collateral_def: run.s.collateral_def,
         position: p1.position,
         nonce: 0,
@@ -455,7 +457,7 @@ async fn bid(run: &mut Run, bidder: &Signer, p1: &Pos, max_debt_in: u128, label:
 /// the send that applied.
 async fn bid_timed(
     run: &mut Run,
-    bidder: &Signer,
+    bidder: &Bidder,
     p1: &Pos,
     max_debt_in: u128,
     label: &str,
@@ -463,8 +465,8 @@ async fn bid_timed(
     let (d, collateral_def) = (&run.d, run.s.collateral_def);
     let bid_at = |now_ms| {
         let args = BidArgs {
-            bidder: bidder.account,
-            collateral_to: bidder.account,
+            bidder: bidder.payer.account,
+            collateral_to: bidder.collateral_to,
             collateral_def,
             position: p1.position,
             nonce: 0,
@@ -478,7 +480,7 @@ async fn bid_timed(
 }
 
 /// Step 6: at level 1, a partial bid on P1 fills on the live feed.
-async fn level_1_partial(run: &mut Run, p1: &Pos, bidder: &Signer, newest: u64) -> Res<()> {
+async fn level_1_partial(run: &mut Run, p1: &Pos, bidder: &Bidder, newest: u64) -> Res<()> {
     set_level(run, 1).await?;
     let now = run.live.claim_ms().await?;
     let stale_at = newest
@@ -502,7 +504,7 @@ async fn level_1_partial(run: &mut Run, p1: &Pos, bidder: &Signer, newest: u64) 
 
 /// Step 7: waits until the feed is stale at the head (`now + slack > newest + max_age`), then a
 /// final bid on P1 fills at the D4 fallback price and settles the auction.
-async fn fallback_final(run: &mut Run, p1: &Pos, bidder: &Signer, newest: u64) -> Res<()> {
+async fn fallback_final(run: &mut Run, p1: &Pos, bidder: &Bidder, newest: u64) -> Res<()> {
     let stale_from = newest
         .checked_add(run.timing.max_age_ms)
         .and_then(|t| t.checked_add(1))
@@ -673,10 +675,11 @@ async fn level_3_settles(run: &mut Run, p1: &Pos, p2: &Pos) -> Res<()> {
     let settle = sdk::plan_settle_empty(&run.d, cdef, p2.position, 0)?;
     run.live.run("engine: SettleEmpty P2", &settle).await?;
 
-    let vault = run.d.vault(p1.position, 0).account_id;
-    let vault = run.live.balance(run.d.holding_of(vault, cdef)).await?;
-    let owner = run.d.holding_of(p1.owner.account, cdef);
-    let owner_got = run.live.balance(owner).await?;
+    let vault = run.d.vault(p1.position, 0);
+    let vault = run.live.balance(vault, cdef).await?;
+    // The owner deposited all it was funded with, so its own account holds the leftover alone.
+    let owner = run.d.holding(p1.owner.account);
+    let owner_got = run.live.balance(owner, cdef).await?;
     let claimed = auction(run, p1).await?.leftover_claimed;
     let p2_phase = auction(run, p2).await?.phase;
     println!(

@@ -1,13 +1,15 @@
 #!/usr/bin/env bash
 # The liquidation slice end to end on a standalone LEZ v0.4.1 sequencer (spikes S8, S9, S10; Plan 13):
 #   1. build (or reuse) LEZ's sequencer_service (standalone) and wallet at v0.4.1,
-#   2. build the v04 guests and the SDK examples, and check the deployed guests' ELFs against
-#      the loader's deploy limits (scripts/check-elf-limits.sh),
+#   2. build the v04 guests and the SDK examples (whose build also builds upstream's token guest,
+#      see UPSTREAM_TOKEN_GUESTS below), and check the deployed guests' ELFs against the loader's
+#      deploy limits (scripts/check-elf-limits.sh),
 #   3. set up a fresh sequencer home from v0.4.1's lez/sequencer/service/networks/local.json and
 #      start it,
 #   4. import the public dev secret A (genesis-funded) into a fresh wallet; the account it adds to
 #      `wallet account list` is the fee payer,
-#   5. deploy token, oracle, mock_host, relay and engine with `wallet program-loader deploy`,
+#   5. deploy token (upstream's token program, which the engine and the mock host run on:
+#      ADR-089, Plan 16), oracle, mock_host, relay and engine with `wallet program-loader deploy`,
 #   6. run `cargo run -p sdk --example slice` against it (expects "slice complete"),
 #   7. run `cargo run -p sdk --example system` (Plan 6: settle_debt, one debt auction, one surplus
 #      auction, check_solvency; expects "system complete" and "scan ok:", the SDK block scanner
@@ -81,6 +83,10 @@ export CARGO_BUILD_JOBS="${CARGO_BUILD_JOBS:-2}"
 E2E_HOME="${E2E_HOME:-$HOME/lez-e2e/v041}"
 BIN="$LEZ_TARGET/release"
 GUESTS="$CARGO_TARGET_DIR/riscv-guest/methods/v04-guests/riscv32im-risc0-zkvm-elf/release"
+# Upstream's token guest (lez-programs at the rev pinned in v04/Cargo.toml, package `token-methods`).
+# risc0_build writes it here when that package is built: the harness embeds it, and the harness is
+# a dev-dependency of the SDK, so building the SDK examples builds it.
+UPSTREAM_TOKEN_GUESTS="$CARGO_TARGET_DIR/riscv-guest/token-methods/token-guest/riscv32im-risc0-zkvm-elf/release"
 RPC_PORT=3040
 export SEQUENCER_URL="http://127.0.0.1:$RPC_PORT"
 # Funding key used by S8's setup; standalone mode never posts to Bedrock, any valid key works.
@@ -88,7 +94,7 @@ FUNDING_KEY="2e03b2eff5a45478e7e79668d2a146cf2c5c7925bce927f2b1c67f2ab4fc0d26"
 # lez/testnet_initial_state PRIVATE_KEY_PUB_ACC_A, a PublicAccountSecret funded by local.json's
 # genesis (S8, S10). Its account id is the wallet's to derive; setup_wallet reads it back.
 DEV_SECRET_A="10a26a9aec7d34b82364eeae45c5294dbb0a764b000b94eeb9b58511dc487c4d"
-# The guests e2e deploys.
+# The guests e2e deploys. `token` is upstream's (guest_elf); our own `token` guest is not deployed.
 DEPLOYED_GUESTS=(token oracle mock_host relay engine)
 # lee/program_loader MAX_SEGMENT_DATA_LEN: the loader stores a user ELF in chunks of this size.
 SEGMENT_DATA_LEN=$((96 * 1024))
@@ -102,6 +108,11 @@ die() { echo "e2e: $*" >&2; exit 1; }
 wallet() { "$BIN/wallet" "$@"; }
 # RISC0_DEV_MODE for the sequencer and the private example under the proving mode $1.
 dev_mode() { if [[ "$1" == dev ]]; then echo 1; else echo 0; fi; }
+# guest_elf <guest>: the raw user ELF risc0_build wrote for a deployed guest; its program binary,
+# which the wallet deploys, is beside it as `<elf>.bin`.
+guest_elf() {
+  if [[ "$1" == token ]]; then echo "$UPSTREAM_TOKEN_GUESTS/token"; else echo "$GUESTS/$1"; fi
+}
 
 # The checkout is always needed (sequencer and wallet configs), even when the binaries are reused
 # (a CI cache restores the binaries only).
@@ -125,10 +136,11 @@ build_lez() {
 
 build_v04() {
   ( cd "$V04" && cargo build -p methods && cargo build -p sdk --features session --example slice --example system --example tier2 --example private )
-  local g elfs=()
+  local g elf elfs=()
   for g in "${DEPLOYED_GUESTS[@]}"; do
-    [[ -f "$GUESTS/$g.bin" && -f "$GUESTS/$g" ]] || die "missing guest $GUESTS/$g or $GUESTS/$g.bin"
-    elfs+=("$GUESTS/$g")
+    elf="$(guest_elf "$g")"
+    [[ -f "$elf.bin" && -f "$elf" ]] || die "missing guest $elf or $elf.bin"
+    elfs+=("$elf")
   done
   bash "$HERE/check-elf-limits.sh" "${elfs[@]}" || die "a guest is over LEZ's deploy limits"
 }
@@ -176,11 +188,12 @@ setup_wallet() {
 
 # deploy <guest>: prints the program account (the loader's header account).
 deploy() {
-  local elf="$GUESTS/$1.bin" n header segs=()
+  local raw elf n header segs=()
+  raw="$(guest_elf "$1")"; elf="$raw.bin"
   # The wallet uploads the user ELF inside the .bin (the raw ELF risc0_build writes beside it) in
   # SEGMENT_DATA_LEN chunks, one segment account each. v0.4.1 has no --dry-run to ask; a wrong
   # count is refused before any upload ("splits into N segment(s) but M were supplied").
-  n=$(( ($(stat -c %s "$GUESTS/$1") + SEGMENT_DATA_LEN - 1) / SEGMENT_DATA_LEN ))
+  n=$(( ($(stat -c %s "$raw") + SEGMENT_DATA_LEN - 1) / SEGMENT_DATA_LEN ))
   header=$(new_public)
   for _ in $(seq 1 "$n"); do segs+=("$(new_public)"); done
   echo "deploy $1: $(stat -c %s "$elf") bytes, $n segment(s), program $header" >&2

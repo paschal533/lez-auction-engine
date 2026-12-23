@@ -16,6 +16,9 @@ Before that, the whole procedure was rehearsed on a local standalone sequencer (
 from reading source and were not run say so. The owner runs the public run, in the owner's terminal, with the decision
 recorded under [Block gaps and the clock slack](#block-gaps-and-the-clock-slack-the-decision).
 
+**Not updated for the Logos token.** Since PR #28 the engine uses the Logos token program, and `testnet.sh` still deploys
+our earlier one. Do not use `--send` until it is ported. This page describes the December run.
+
 ## What the script does
 
 ```bash

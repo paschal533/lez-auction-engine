@@ -156,7 +156,9 @@ else
   basecamp_args=(--user-dir "$(mktemp -d)"
     --modules-dir "$LEZ_CORE_ROOT" --modules-dir "$AUCTION_ENGINE_ROOT" --module "$AUCTIONS_ROOT")
 fi
-XDG_RUNTIME_DIR=/mnt/wslg/runtime-dir setsid nohup "$BASECAMP_BIN" "${basecamp_args[@]}" \
+# Under WSL the window needs WSLg's directory; on native Linux keep the session's own.
+if [[ -d /mnt/wslg/runtime-dir ]]; then runtime_dir=/mnt/wslg/runtime-dir; else runtime_dir="${XDG_RUNTIME_DIR:-/run/user/$(id -u)}"; fi
+XDG_RUNTIME_DIR="$runtime_dir" setsid nohup "$BASECAMP_BIN" "${basecamp_args[@]}" \
   > "$log_dir/basecamp.log" 2>&1 < /dev/null &
 basecamp_pid=$!
 echo "run-app: Basecamp pid $basecamp_pid, log $log_dir/basecamp.log"

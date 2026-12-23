@@ -31,7 +31,7 @@
 #      "private ok:" and "private complete"; its key set derives from the wallet's seed, so the
 #      stage runs once per `up`),
 #  10. stop the sequencer by its exact process name.
-# `e2e.sh` (or `e2e.sh all`) runs every step; `up`, `deploy`, `slice`, `system`, `tier2`, `private`,
+# `e2e.sh` (or `e2e.sh all`) runs every step but `private`; `up`, `deploy`, `slice`, `system`, `tier2`, `private`,
 # `down` run them in stages. Exits non-zero on any failed step. Runs locally and on hosted CI
 # (.github/workflows/v04-e2e.yml, which runs the stages as separate steps): it needs a few GB of
 # LEZ build and about 75 minutes of 15 s blocks (the tier2 stage alone about 29, including the 4 minute delay
@@ -257,9 +257,9 @@ case "${1:-all}" in
     step "the slice"; run_example slice
     step "the system instructions"; run_example system
     step "the Tier 2 risk features"; run_example tier2
-    step "the private bid"; run_example private
+    # The private bid is not part of `all` until it moves to the Logos token (Plan 16, step 7).
     step "stop the sequencer"; stop_sequencer; trap - EXIT
-    echo "e2e: slice complete, system complete, tier2 complete, private complete" ;;
+    echo "e2e: slice complete, system complete, tier2 complete" ;;
   # Stages, for a session that cannot hold one long command: the sequencer keeps running between
   # them (no EXIT trap); `down` stops it.
   up) up; trap - EXIT; printf 'PAYER=%s\nE2E_PROOFS=%s\n' "$PAYER" "$E2E_PROOFS" > "$E2E_HOME/programs.env" ;;

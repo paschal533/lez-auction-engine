@@ -1029,7 +1029,8 @@ a fresh recipient is 16,051, 2 segments, 2,097,152 total cycles, 1,612,615 user 
 
 - Real proving time, and any real proof (`RISC0_DEV_MODE=0`).
 - A real sequencer: every figure is in-process (`lee::simulate_public_transaction` and the in-process chain). The
-  e2e (`scripts/e2e.sh all`) was not run: the SDK examples still assume our token (ADR-091). The live figures of
+  e2e (`scripts/e2e.sh all`) was not run at the time (ADR-091); its public stages have passed on this token since (`v04-e2e` run
+  51304387624). The live figures of
   the earlier sections are for the engine on our token.
 - Upstream's token on its own: no row measures a bare `Transfer`, `Burn`, `Mint` or `InitializeHolding` of it here
   (spike S14 has one figure for two transfers).
@@ -1144,7 +1145,8 @@ gas cap of 10,000,000.
 
 - **Source.** `v04/upstream_host_tests/tests/cycles_upstream.rs`, three tests, run on 2026-12-21 with
   `v04/scripts/upstream-host-tests.sh <clone> -- --nocapture` (the clone verified as pin `1bcbaa2` plus the four
-  patches of `patches/stablecoin-v04`). The crate is outside the `v04` workspace and **CI does not run it**. Each
+  patches of `patches/stablecoin-v04`). The crate is outside the `v04` workspace; since PR #28 the
+  `upstream-host` job of `v04.yml` runs it. Each
   transaction is built by the SDK's plan and simulated on the in-process chain (`Chain::cycles`).
 - **Collateral type.** The legacy preset with the test defaults: no ring, no breaker, no grace, no chunking, no
   health cap (the first two cannot be configured on this kind).

@@ -30,9 +30,19 @@ guests; `risc0_build`
 compiles them with the local toolchain, no Docker. librocksdb-sys (via LEZ) needs libclang; the
 wallet crate links libpcsclite.
 
+On a clean Ubuntu 22.04 or 24.04 machine:
+
+```bash
+sudo apt-get install -y build-essential clang libclang-dev pkg-config libssl-dev libpcsclite-dev python3 git curl
+curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh     # Rust; rust-toolchain.toml picks the version
+curl -L https://risczero.com/install | bash        # then open a new shell
+rzup install rust 1.94.1 && rzup install cpp 2024.1.5 && rzup install cargo-risczero 3.0.5 && rzup install r0vm 3.1.0
+rzup default r0vm 3.1.0 && rzup default cargo-risczero 3.0.5
+```
+
 ```bash
 cd v04
-cargo test --workspace                                         # builds the guests, then runs everything in-process
+RISC0_DEV_MODE=1 cargo test --workspace                        # builds the guests, then runs everything in-process
 RISC0_SKIP_BUILD=1 cargo clippy --workspace --all-targets -- -D warnings   # ruling R-2b
 cargo test -p harness --test cycles -- --nocapture             # the CYCLES.md table
 ```
@@ -49,16 +59,15 @@ the guest build (`cargo build -p methods`) with every guest ELF checked against 
 session-plan tests the workspace run leaves out) on changes under `v04/`,
 `crates/auction_core/` or `crates/auction_engine_params/`. The e2e below also runs on hosted runners
 (`.github/workflows/v04-e2e.yml`: pushes to `main` that touch those paths, weekly, and on dispatch). The job
-runs the public stages against a sequencer at `RISC0_DEV_MODE=0` (`E2E_PROOFS=real`), then starts a second
-sequencer in dev mode for the private stage only. It needs
+runs the public stages against a sequencer at `RISC0_DEV_MODE=0` (`E2E_PROOFS=real`). Its steps for the private stage,
+on a second sequencer in dev mode, are switched off until the private bid moves to the Logos token. It needs
 a LEZ build and about 75 minutes of 15 s blocks (an estimate; not re-timed since the delay stage was added,
 and the private stage, about 20 of those minutes, has not been timed at all).
 
 ## End to end on a standalone sequencer
 
 ```bash
-source ~/lez-spikes/s1/env.sh   # wherever libclang / libpcsclite come from (spike S1)
-v04/scripts/e2e.sh              # or in stages: up, deploy, slice, system, tier2, private, down
+v04/scripts/e2e.sh              # from the repository root; or in stages: up, deploy, slice, system, tier2, down
 ```
 
 `e2e.sh` builds (or reuses) LEZ v0.4.1's `sequencer_service` (standalone) and `wallet`, builds the
@@ -75,8 +84,8 @@ so it creates its own token definitions, oracle, mock-host params and engine con
 programs.
 
 The `private` stage does not pass since PR #28: the private bid still uses the private holdings of our
-earlier token and has not been moved to the Logos token (Plan 16, step 7). The hosted job skips it, and
-`e2e.sh` with no stage (or `all`) stops there. What follows describes it as it ran before that change.
+earlier token and has not been moved to the Logos token (Plan 16, step 7). The hosted job and
+`e2e.sh` with no stage (or `all`) skip it; run it by name. What follows describes it as it ran before that change.
 
 The `private` stage (`cargo run -p sdk --features session --example private`, ADR-087) runs the private
 bid through the SDK: a holder shields stablecoin and native money into a private key set, a position is
@@ -170,7 +179,7 @@ stays under 3 % of the cap.
 
 - The design note's conversation model carries the engine's liquidation path on LEZ 0.4: `Init`,
   `SetCollateral`, `Liquidate`, partial and final `Bid`, `SettleEmpty` and `ClaimLeftover` run as actor
-  conversations against our token, a minimal oracle and a mock CDP host, in-process and on a sequencer.
+  conversations against our token (the Logos token since PR #28), a minimal oracle and a mock CDP host, in-process and on a sequencer.
 - Authorization holds by whole-actor `from` checks, with no authority PDAs (ADR-056, ADR-057); the ported
   security tests cover impostor programs, attacker-account engine actors, a rogue config, replies outside a
   pending phase and a host that never replies.
@@ -242,8 +251,8 @@ stays under 3 % of the cap.
 - **Migration.** Local 0.4 state from rc1 does not decode: `ConfigState`, `ObserveCtx`, `SystemCtx` and
   `PendingObserve` gained appended fields. Recreate local state.
 - **Evidence scope.** The e2e (`slice`, `system`, `tier2`) passed on a standalone v0.4.1 sequencer run locally
-  on 2026-12-01 (no 6078 refusal at a 1 s granularity, 100 transactions, none reverted). There is no hosted
-  CI run on v0.4.1 yet. Cycles are re-measured in `CYCLES.md` ("Plan 13 re-measure"): `SetPauseLevel`'s
+  on 2026-12-01 (no 6078 refusal at a 1 s granularity, 100 transactions, none reverted). The first hosted run
+  on v0.4.1 came later (run 46934293721). Cycles are re-measured in `CYCLES.md` ("Plan 13 re-measure"): `SetPauseLevel`'s
   budget rose from 400,000 to 470,000, and the other budgets hold.
 
 ## What Plan 14 adds (the private bid)

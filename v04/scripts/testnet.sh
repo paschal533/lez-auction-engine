@@ -6,6 +6,8 @@
 #   v04/scripts/testnet.sh --resume RUN_DIR     continue an interrupted --send run
 #   v04/scripts/testnet.sh --verify RUN_DIR     read-only: each program the run recorded holds, on the
 #                                               node, the image id of the local guest of that name
+# NOT UPDATED FOR THE LOGOS TOKEN: since PR #28 the engine runs on upstream's token, and this script still
+# deploys our earlier one. Do not use --send until it is ported. Runs recorded before PR #28 are unaffected.
 # Options:
 #   --stages LIST        comma-separated subset of deploy,slice,system,tier2 (default all, always run
 #                        in that order). With --resume, naming a stage that has a log but no done

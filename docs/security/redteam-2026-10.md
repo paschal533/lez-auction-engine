@@ -280,7 +280,7 @@ Neither edge is a code defect. Both follow from ADR-005 together with ADR-012, b
 **Suggested fix:**
 
 - State both edges in `THREAT_MODEL.md` under research attack 1 or 4.
-- Keep `lo` close to 10000 in deployments.
+- Set `lo` no higher than the redemption price needs: a higher `lo` raises the least amount a bid is paid. (Corrected on 2026-12-23; this line said the opposite.)
 - Have the CLI/GUI show "auction unbiddable at the market price" when `M·(1−d_max) > P`.
 
 ## RT-08 (Info): `dev oracle-publish` is three non-atomic transactions; `dev keeper` stops on its first error

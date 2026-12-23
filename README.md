@@ -172,9 +172,9 @@ The design note for the 0.4 engine, with the full instruction-by-instruction map
 - **A port that has kept up.** The 0.4 engine started on v0.4.0-rc1 and moved to v0.4.1, where time, authority and signatures work differently (ADR-083 to ADR-085).
 - **More than 2,400 tests.** About a third of them are for the 0.4 engine ([counts](#tests)). CI also runs both engines end to end on a standalone sequencer, rebuilds the v0.2.4 guests byte for byte, proves `settle_debt` with the real prover on every push to `main`, and gates coverage and cycle costs ([ci.md](docs/architecture/ci.md)).
 - **Real proofs of the v0.2.4 engine.** One local run proved and verified all 42 executions of its instruction suite ([record](docs/evidence/real-proofs-2026-10.md)).
-- **Room under the gas cap.** The costliest measured liquidation uses 1,048,426 cycles, 10.48 % of the 10,000,000 cap ([v04/CYCLES.md](v04/CYCLES.md)).
+- **Room under the gas cap.** Against the mock host, the costliest measured liquidation uses 1,048,426 cycles, 10.48 % of the 10,000,000 cap. Against the patched Logos 0.4 stablecoin, the costliest case built uses 2,425,378 cycles, 24.3 % ([v04/CYCLES.md](v04/CYCLES.md)).
 
-**In progress.** The upstream stablecoin moved to LEZ 0.4 on 2026-12-04 and has no liquidation instruction yet. Our hooks are being ported to it, and the engine already liquidates positions in it on the author's own machine. That work is not published, and its full test run is not finished ([spike S13](docs/spikes/S13.md) is the public groundwork).
+**In progress.** The upstream stablecoin moved to LEZ 0.4 on 2026-12-04 and has no liquidation instruction yet. Our hooks for it are four patches ([`patches/stablecoin-v04`](patches/stablecoin-v04)), and since PR #28 the 0.4 engine liquidates positions in it in the in-process tests in `v04/upstream_host_tests` (dev mode, [ADR-092](docs/design-log.md)). That version has not run on a sequencer or a public testnet, and the private bid has not been moved to it yet.
 
 ## What is still missing
 
@@ -191,7 +191,7 @@ The design note for the 0.4 engine, with the full instruction-by-instruction map
 
 These follow the [RFP-014](https://github.com/logos-co/rfp/blob/master/RFPs/RFP-014-liquidation-auction-engine.md) text, roughly in order.
 
-1. Finish and publish the port to the Logos 0.4 stablecoin, and offer the liquidation hooks upstream.
+1. Run the port to the Logos 0.4 stablecoin on a sequencer, move the private bid to it, and offer the liquidation hooks upstream.
 2. Read prices through the LEZ oracle data standard, starting with the oracle in `lez-programs`.
 3. Run the surplus auction, the debt auction and the risk features on the public testnet, and record the program addresses.
 4. Generate the SPEL IDL, then move the core module, the CLI and the Basecamp app to 0.4. The CLI should sit on the core module.

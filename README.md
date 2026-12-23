@@ -26,7 +26,7 @@ Every decision (pricing, fills, rounding, the auction state machine) lives in `a
 
 **A Basecamp app that runs the whole story.** [`apps/auctions`](apps/auctions) is a `ui_qml` app over its own [core module](modules/auction_engine), with screens for live auctions, positions at risk, settled auctions, system auctions and developer tools. A scripted run drives it through [172 steps](apps/auctions/tests/story.mjs) in Basecamp, from a liquidation to a debt auction and the host freeze, and compares its figures with the CLI ([record](docs/architecture/basecamp-app.md)). It installs as `.lgx` packages in a Basecamp profile. The app and the CLI run on the v0.2.4 engine and have not moved to 0.4 yet.
 
-**Private bids.** The 0.4 SDK moves funds from a private account to a one-time public account, bids from it, and returns everything to the private account ([`sdk::private`](v04/sdk/src/private), ADR-087). An observer can't see which private owner funded the bid or who holds the collateral afterwards. Amounts and timing stay public ([privacy](docs/PRIVACY.md)). It has only run with development-mode proofs.
+**Private bids.** The 0.4 SDK moves funds from a private account to a one-time public account, bids from it, and returns everything to the private account ([`sdk::private`](v04/sdk/src/private), ADR-087). An observer can't see which private owner funded the bid or who holds the collateral afterwards. Amounts and timing stay public ([privacy](docs/PRIVACY.md)). It has only run with development-mode proofs. It was built on our earlier token: the engine moved to the Logos token in PR #28 and the private bid has not been moved yet, so its recorded runs are on the engine before that change and CI skips its live stage for now.
 
 **Fairer, safer liquidations on the 0.4 engine:**
 
@@ -207,7 +207,7 @@ These follow the [RFP-014](https://github.com/logos-co/rfp/blob/master/RFPs/RFP-
 |---|---|
 | **0.4 engine** (`v04/`, LEZ v0.4.1) | Liquidation, bids, leftover claims, surplus and debt auctions, `settle_debt`, `check_solvency` with the host freeze, and the admin setters. Runs against our own token and oracle actors and a mock host that implements the F7 host interface. |
 | **0.4 SDK** (`v04/sdk`) | A plan per instruction, simulate then send with a fitted gas limit, block-level confirmation and a scanner. |
-| **Private bid** (`v04`, merged to `main` in PR #18) | Private token holdings (ADR-086) and an SDK flow: deshield from the bidder's private holdings to a one-time public account, an ordinary public bid from that account, then reshield everything it holds (ADR-087). Its live `private` stage has run locally and on hosted CI, with dev-mode proofs. Amounts and timing stay public ([PRIVACY.md](docs/PRIVACY.md)). |
+| **Private bid** (`v04`, merged to `main` in PR #18) | Private token holdings (ADR-086) and an SDK flow: deshield from the bidder's private holdings to a one-time public account, an ordinary public bid from that account, then reshield everything it holds (ADR-087). Its live `private` stage has run locally and on hosted CI, with dev-mode proofs, on the engine before PR #28. It is not yet moved to the Logos token, so that stage does not pass on `main` today and CI skips it. Amounts and timing stay public ([PRIVACY.md](docs/PRIVACY.md)). |
 | **v0.2.4 engine** (root workspace) | The `auction_engine` program (17 instructions) and three hooks for the upstream stablecoin, exported as a patch series. Ran on the public v0.2.4 legacy testnet on 2026-10-17. |
 | **CLI** (`cli/`) | `auction-cli`, on the v0.2.4 engine. |
 | **Basecamp app** (`apps/auctions`, `modules/auction_engine`) | A `ui_qml` app and its core module, on the v0.2.4 engine. A scripted run drives the whole demo as 172 UI steps. |
@@ -230,6 +230,7 @@ cargo test --workspace
 ```bash
 v04/scripts/e2e.sh        # stages: up, deploy, slice, system, tier2, private, down
                           # the private stage proves in risc0 dev mode unless E2E_PROOFS=real
+                          # it does not pass since PR #28: the private bid is not yet on the Logos token
 ```
 
 **v0.2.4 engine: one-command demo**
@@ -255,7 +256,7 @@ Counted from the source by `scripts/count-tests.py`, one row per area. CI fails 
 <!-- test-counts:begin -->
 | Area | Tests |
 |---|---:|
-| 0.4 engine (v04/) | 974 |
+| 0.4 engine (v04/) | 976 |
 | v0.2.4 programs | 851 |
 | Shared crates | 344 |
 | CLI | 85 |
@@ -263,7 +264,7 @@ Counted from the source by `scripts/count-tests.py`, one row per area. CI fails 
 | Basecamp QML | 162 |
 | Core module C++ | 51 |
 | Python tooling | 118 |
-| **Total** | 2593 |
+| **Total** | 2595 |
 <!-- test-counts:end -->
 
 Counts include `#[ignore]`d tests, which named CI jobs run. The eight Kani harnesses (two in `crates/auction_core`, six in `v04/risk_core`) are written but have never been run: no Kani toolchain is installed and no CI job runs them (ADR-015).
@@ -273,7 +274,7 @@ Counts include `#[ignore]`d tests, which named CI jobs run. The eight Kani harne
 | What | Where |
 |---|---|
 | Every RFP-014 requirement mapped to a test, document or CI job | [REQUIREMENTS.md](REQUIREMENTS.md), checked in CI by `scripts/check-requirements.py` |
-| 0.4 engine on hosted CI, LEZ v0.4.1 | `v04` run 46934293572 and `v04-e2e` run 46934293721 (82 minutes, `RISC0_DEV_MODE=0`), both on `main` at `e2923e3`. The private bid (PR #18) failed its first hosted runs; PR #19 fixed them, and on `main` at `0696bad` the hosted runs are green: `v04` run 48506480167 and `v04-e2e` run 48506480214. From then until 2026-12-22 the hosted job ran every stage on a dev-mode sequencer. It now runs the public stages at `RISC0_DEV_MODE=0` and only the private bid in dev mode |
+| 0.4 engine on hosted CI, LEZ v0.4.1 | `v04` run 46934293572 and `v04-e2e` run 46934293721 (82 minutes, `RISC0_DEV_MODE=0`), both on `main` at `e2923e3`. The private bid (PR #18) failed its first hosted runs; PR #19 fixed them, and on `main` at `0696bad` the hosted runs are green: `v04` run 48506480167 and `v04-e2e` run 48506480214. From then until 2026-12-22 the hosted job ran every stage on a dev-mode sequencer. It now runs the public stages at `RISC0_DEV_MODE=0`. The private bid's steps (dev mode) are switched off until it is moved to the Logos token |
 | Public testnet run (v0.4, 2026-12-19) | One collateral auction settled ([testnet-v04.md](docs/architecture/testnet-v04.md)) |
 | v0.2.4 engine on hosted CI | Program tests, IDL drift, hook patches, cycle gate, coverage gate, reproducible guests, the end-to-end demo and a real proof of `settle_debt` ([ci.md](docs/architecture/ci.md), [real-proofs.md](docs/architecture/real-proofs.md)) |
 | Public testnet run (v0.2.4 legacy, 2026-10-17) | [testnet-legacy.md](docs/architecture/testnet-legacy.md) |

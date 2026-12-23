@@ -16,7 +16,7 @@
 use std::{collections::HashMap, error::Error, fs, io::Write as _, path::PathBuf, slice};
 
 use common::{HashType, transaction::LeeTransaction};
-use lee::signature::PublicAccountSecret;
+use lee::{Actor, signature::PublicAccountSecret};
 use sdk::{
     BidArgs, Deployment, SdkError, confirm, plan_bid,
     private::{
@@ -40,6 +40,20 @@ pub const DESHIELD_ATTEMPTS: u32 = 3;
 pub const RESHIELD_ROUNDS: u32 = 4;
 
 type Failure = Box<dyn Error + Send + Sync>;
+
+/// The balance of `holding`, a per-definition holding of our own token, which the private path
+/// still speaks (Plan 16 step 7; `Live::balance` reads upstream's token): zero while it has no
+/// state.
+async fn our_balance(live: &Live, holding: Actor) -> Res<u128> {
+    Ok(match live.raw_state(holding).await? {
+        None => 0,
+        Some(bytes) => {
+            token_core::Holding::decode(&bytes)
+                .ok_or("not a token holding")?
+                .balance
+        }
+    })
+}
 
 /// 32 bytes from the operating system's randomness.
 pub fn fresh() -> [u8; 32] {
@@ -281,10 +295,8 @@ impl<'a> Driver<'a> {
         let f = self.state.one_time.account;
         let (d, live) = (self.d, self.live);
         Ok(Held {
-            stable: live.balance(d.holding_of(f, d.stable_def)).await?,
-            collateral: live
-                .balance(d.holding_of(f, self.state.bid.collateral_def))
-                .await?,
+            stable: our_balance(live, d.holding_of(f, d.stable_def)).await?,
+            collateral: our_balance(live, d.holding_of(f, self.state.bid.collateral_def)).await?,
             native: live.client.get_account_balance(f).await?,
         })
     }

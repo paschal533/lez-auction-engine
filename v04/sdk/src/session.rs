@@ -16,17 +16,21 @@
 //! only the payer pays fees, except in the private bid ([`private`], `examples/private.rs`), where
 //! the accounts that sign pay for themselves.
 //!
-//! Plan 16: the engine and the mock host run on upstream's token. Of this module only
-//! [`Setup::fund_plan`], [`Setup::open_plan`] and [`Setup::generate_plan`] speak it; the rest
-//! (the definitions [`Setup`] creates, [`Setup::seized_actors`], [`Live::balance`],
-//! [`Setup::open_position`]) still speaks our token and is not correct against this engine until
-//! Plan 16 step 6. Do not run `v04/scripts/e2e.sh` before then.
+//! Plan 16: the engine and the mock host run on upstream's token (ADR-089), and so do these
+//! fixtures. There an account is itself the holding of one definition, a holding must be
+//! initialised ([`Setup::ensure_holding`]) before it can be paid, and the account that holds signs
+//! for it. So a position owner's own account holds the collateral and its debt is minted to
+//! another account ([`Setup::open_position`]), and a bidder pays from one account and is paid
+//! collateral at another ([`Bidder`]). The private bid ([`private`]) is not ported: it still
+//! speaks our own token's private holdings, which the engine no longer runs on (Plan 16 step 7).
 
+mod holdings;
 pub mod private;
 mod sending;
 mod settings;
 mod timed;
 
+pub use holdings::Bidder;
 pub use settings::{
     confirm_depth, derive_key_with, env_ms, inclusion_timeout, payer_floor, session_secret,
     timed_resends,
@@ -45,7 +49,6 @@ use lee_core::signing_key::SigningKeyState;
 use mock_host_core::{HostMsg, mint_authority_id, position_id, vault_id};
 use oracle_core::OracleMsg;
 use sequencer_service_rpc::{SequencerClient, SequencerClientBuilder};
-use token_core::{Holding, TokenMsg, holding_actor};
 use upstream_token_core::Message as UpstreamTokenMsg;
 
 use crate::{Plan, Sent, Snapshot, StateSource, landing::reverted, live::Wallet, rounded_claim_ms};
@@ -325,19 +328,14 @@ impl Live {
         decode(&bytes).ok_or_else(|| format!("the {what} does not decode").into())
     }
 
-    /// The balance of a per-definition holding (ADR-062); zero while it has no state.
+    /// The balance of `holding`, a holding of `definition` on upstream's token (the account is
+    /// the holding); zero while it has no token state.
     ///
     /// # Errors
-    /// If the sequencer fails or the state is not a holding.
-    pub async fn balance(&self, holding: Actor) -> Res<u128> {
-        Ok(match self.raw_state(holding).await? {
-            None => 0,
-            Some(bytes) => {
-                Holding::decode(&bytes)
-                    .ok_or("not a token holding")?
-                    .balance
-            }
-        })
+    /// If the sequencer fails, or the state is a definition or a holding of another definition.
+    pub async fn balance(&self, holding: Actor, definition: AccountId) -> Res<u128> {
+        let snapshot = self.snapshot(&[holding.account_id]).await?;
+        Ok(crate::system::balance(&snapshot, holding, definition)?)
     }
 
     /// `Key` evidence for `signer`'s account while it does not exist (a fresh non-signer
@@ -489,37 +487,24 @@ impl Setup {
         (s, cdef, sdef)
     }
 
-    /// The collateral definition (whole supply to the whale) and the stablecoin definition
-    /// (minter: the host params actor).
+    /// The collateral definition (fixed supply, all of it in the whale's own account) and the
+    /// stablecoin definition (mint authority: the host's `mint_authority_id(H, params)`; its
+    /// first, empty holding is an account nobody uses).
     async fn define_tokens(&self, live: &mut Live, cdef: &Signer, sdef: &Signer) -> Res<()> {
-        let t = self.p.token;
-        let cdef_actor = Actor::new(cdef.account, t);
-        let new_collateral = TokenMsg::NewDefinition {
-            minter: None,
-            initial_to: Some(self.whale.account),
-            initial_supply: WHALE_COLLATERAL,
-        };
-        let evidence = live.key_evidence_if_fresh(&self.whale).await?;
-        let actors = vec![
-            cdef_actor,
-            holding_actor(t, self.whale.account, cdef.account),
-        ];
-        // Each definition marks its own token actor, at its signing account.
-        let marks = vec![cdef_actor];
-        let pl = plan(cdef_actor, actors, marks, evidence, &new_collateral)?;
+        let pl = self.definition_plan(
+            cdef.account,
+            ("collateral", WHALE_COLLATERAL),
+            None,
+            self.whale.account,
+        )?;
         live.run("token: collateral def", &pl).await?;
-        let sdef_actor = Actor::new(sdef.account, t);
-        let new_stable = TokenMsg::NewDefinition {
-            minter: Some(self.params),
-            initial_to: None,
-            initial_supply: 0,
-        };
-        let pl = plan(
-            sdef_actor,
-            vec![sdef_actor],
-            vec![sdef_actor],
-            vec![],
-            &new_stable,
+        let genesis = live.signer("stable-genesis");
+        let authority = mint_authority_id(self.p.host, self.params.account_id);
+        let pl = self.definition_plan(
+            sdef.account,
+            ("stablecoin", 0),
+            Some(authority),
+            genesis.account,
         )?;
         live.run("token: stablecoin def", &pl).await
     }
@@ -605,25 +590,22 @@ impl Setup {
         }
     }
 
-    /// What the mock host touches when it seizes `owner`'s position: the position PDA, the
-    /// owner's host vault token actor and that vault's collateral holding (ADR-062). The SDK
-    /// takes these from the caller, since they are host-specific (`plan_liquidate`).
+    /// What the mock host touches when it seizes `owner`'s position: the position PDA and the
+    /// owner's host vault `(vault_id(H, owner), T)`, the collateral holding itself, which the
+    /// host initialises at `OpenPosition`. The SDK takes these from the caller, since they are
+    /// host-specific (`plan_liquidate`).
     #[must_use]
-    pub fn seized_actors(&self, owner: AccountId) -> [Actor; 3] {
+    pub fn seized_actors(&self, owner: AccountId) -> [Actor; 2] {
         let (h, t) = (self.p.host, self.p.token);
-        let vault = vault_id(h, owner);
         [
             Actor::new(position_id(h, owner), h),
-            Actor::new(vault, t),
-            holding_actor(t, vault, self.collateral_def),
+            Actor::new(vault_id(h, owner), t),
         ]
     }
 
     /// `owner` gets `collateral` from the whale, opens a mock-host position with it and generates
-    /// `debt`. Returns the position account.
-    ///
-    /// Not correct on upstream's token until Plan 16 step 6: the debt is still minted to `owner`,
-    /// whose own account holds the collateral and so cannot hold the stablecoin.
+    /// `debt`, minted to `owner`'s stablecoin holding ([`Setup::stable_holding_of`], initialised
+    /// here): `owner`'s own account holds the collateral. Returns the position account.
     ///
     /// # Errors
     /// If a send fails.
@@ -634,14 +616,35 @@ impl Setup {
         collateral: u128,
         debt: u128,
     ) -> Res<AccountId> {
-        let evidence = live.key_evidence_if_fresh(owner).await?;
-        let pl = self.fund_plan(owner.account, collateral, evidence)?;
+        let stable = Self::stable_holding_of(live, owner.account);
+        self.ensure_holding(live, &stable, self.stable_def).await?;
+        self.open_position_paying(live, owner, collateral, debt, stable.account)
+            .await
+    }
+
+    /// [`Setup::open_position`] with the debt minted to `debt_to`, which must already be a
+    /// stablecoin holding. `owner`'s own account becomes its collateral holding (if it is not one
+    /// yet) before the whale funds it.
+    ///
+    /// # Errors
+    /// If a send fails.
+    pub async fn open_position_paying(
+        &self,
+        live: &mut Live,
+        owner: &Signer,
+        collateral: u128,
+        debt: u128,
+        debt_to: AccountId,
+    ) -> Res<AccountId> {
+        self.ensure_holding(live, owner, self.collateral_def)
+            .await?;
+        let pl = self.fund_plan(owner.account, collateral, vec![])?;
         live.run("token: fund owner", &pl).await?;
         let pl = self.open_plan(owner.account, collateral)?;
         live.run("host: open position", &pl).await?;
-        let pl = self.generate_plan(owner.account, debt, owner.account)?;
+        let pl = self.generate_plan(owner.account, debt, debt_to)?;
         live.run("host: generate debt", &pl).await?;
-        let [position, _, _] = self.seized_actors(owner.account);
+        let [position, _] = self.seized_actors(owner.account);
         Ok(position.account_id)
     }
 
@@ -679,7 +682,7 @@ impl Setup {
             Actor::new(owner, self.p.host),
             Actor::new(owner, self.p.token),
         );
-        let [position, vault, _] = self.seized_actors(owner);
+        let [position, vault] = self.seized_actors(owner);
         let open = self.proxied(HostMsg::OpenPosition { owner, collateral });
         let actors = vec![
             proxy,
@@ -701,7 +704,7 @@ impl Setup {
     pub fn generate_plan(&self, owner: AccountId, debt: u128, to: AccountId) -> Res<Plan> {
         let t = self.p.token;
         let proxy = Actor::new(owner, self.p.host);
-        let [position, _, _] = self.seized_actors(owner);
+        let [position, _] = self.seized_actors(owner);
         let generate = self.proxied(HostMsg::GenerateDebt {
             normalized_debt: debt,
             to,

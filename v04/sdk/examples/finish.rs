@@ -40,6 +40,7 @@ struct Open {
     nonce: u64,
     owner: AccountId,
     bidder: AccountId,
+    collateral_to: AccountId,
     send: bool,
     slack_ms: u64,
 }
@@ -77,7 +78,7 @@ async fn bid(live: &mut Live, s: &Setup, d: &Deployment, open: &Open) -> Res<boo
     let bid_at = |now_ms| {
         let args = BidArgs {
             bidder: open.bidder,
-            collateral_to: open.bidder,
+            collateral_to: open.collateral_to,
             collateral_def: s.collateral_def,
             position: open.position,
             nonce: open.nonce,
@@ -134,8 +135,8 @@ async fn finish(live: &mut Live, s: &Setup, d: &Deployment, open: &Open) -> Res<
             return Ok(false);
         }
     }
-    let vault = d.vault(open.position, open.nonce).account_id;
-    let vault = live.balance(d.holding_of(vault, s.collateral_def)).await?;
+    let vault = d.vault(open.position, open.nonce);
+    let vault = live.balance(vault, s.collateral_def).await?;
     let end = auction_state(live, d, open).await?;
     println!("auction: {}; vault {vault}", describe(&end));
     if vault != 0 || end.leftover_claimed != end.leftover_claimable {
@@ -169,8 +170,8 @@ async fn main() -> Res<()> {
     let snapshot = live.snapshot(&[config.account_id]).await?;
     let d = Deployment::load(&snapshot, setup.p.engine, config.account_id)?;
     let owner = live.signer("owner");
-    let bidder = live.signer("bidder");
-    let [position, _, _] = setup.seized_actors(owner.account);
+    let bidder = Setup::bidder(&mut live, "bidder");
+    let [position, _] = setup.seized_actors(owner.account);
     let record = record_actor(d.engine, d.config.account_id, position.account_id);
     let count = live
         .state(record, "liquidation record", LiquidationRecordState::decode)
@@ -182,7 +183,8 @@ async fn main() -> Res<()> {
             .checked_sub(1)
             .ok_or("this position was never liquidated")?,
         owner: owner.account,
-        bidder: bidder.account,
+        bidder: bidder.payer.account,
+        collateral_to: bidder.collateral_to,
         send,
         slack_ms,
     };

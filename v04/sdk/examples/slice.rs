@@ -15,7 +15,10 @@
 //!   again with a fresh claim, default 0).
 //!
 //! Every other actor (admin, host params, token definitions, owners, keeper, bidder) signs with a
-//! key derived from `RUN_TAG` and its label; only the payer pays fees.
+//! key derived from `RUN_TAG` and its label; only the payer pays fees. The token is upstream's
+//! (ADR-089): an account is the holding of one definition, so the owner and the keeper hold the
+//! collateral in their own accounts, and the bidder pays stablecoin from one account and is paid
+//! collateral at another (`sdk::session::Bidder`).
 
 //!
 //! The session, signers and token/oracle/host fixtures are `sdk::session`'s, shared with
@@ -150,7 +153,9 @@ async fn auction(live: &mut Live, s: &Setup, d: &Deployment, slack_ms: u64) -> R
         .await?;
     s.publish(live, "oracle: price 0.5", RAY / 2).await?;
 
+    // The keeper's own account is the collateral holding its reward is paid to.
     let keeper = live.signer("keeper");
+    s.ensure_holding(live, &keeper, s.collateral_def).await?;
     let nonce = next_nonce(live, d, position).await?;
     let host_actors = s.seized_actors(owner.account);
     let liquidate_at = |now_ms| {
@@ -166,16 +171,15 @@ async fn auction(live: &mut Live, s: &Setup, d: &Deployment, slack_ms: u64) -> R
     live.run_timed("engine: Liquidate", slack_ms, liquidate_at)
         .await?;
 
-    let bidder = live.signer("bidder");
-    s.open_position(live, &bidder, FUNDS, FUNDS).await?;
+    let bidder = s.fund_bidder(live, "bidder", FUNDS).await?;
     for (label, max_debt_in) in [
         ("engine: Bid (partial)", PARTIAL),
         ("engine: Bid (final)", TARGET),
     ] {
         let bid_at = |now_ms| {
             let args = BidArgs {
-                bidder: bidder.account,
-                collateral_to: bidder.account,
+                bidder: bidder.payer.account,
+                collateral_to: bidder.collateral_to,
                 collateral_def: s.collateral_def,
                 position,
                 nonce,
@@ -197,10 +201,12 @@ async fn auction(live: &mut Live, s: &Setup, d: &Deployment, slack_ms: u64) -> R
 
     let claim = sdk::plan_claim_leftover(d, (owner.account, owner.account), position, nonce)?;
     live.run("engine: ClaimLeftover", &claim).await?;
-    let vault = d.vault(position, nonce).account_id;
-    let vault = live.balance(d.holding_of(vault, s.collateral_def)).await?;
+    let vault = live
+        .balance(d.vault(position, nonce), s.collateral_def)
+        .await?;
+    // The owner deposited all it was funded with, so its own account holds the leftover alone.
     let owner_got = live
-        .balance(d.holding_of(owner.account, s.collateral_def))
+        .balance(d.holding(owner.account), s.collateral_def)
         .await?;
     let claimed = auction_state(live, d, position, nonce).await?;
     println!(

@@ -20,6 +20,11 @@ private `Liquidate`, private settlement, private system auctions and private lef
 
 Merged to `main` in PR #18. How far each part is shown:
 
+Everything below was shown on the engine before PR #28, with our earlier token. The engine has since moved
+to the Logos token (ADR-091), which has no private holdings, and the private bid has not been moved to it
+yet. Until it is, the live `private` stage does not pass on `main`, the hosted `v04-e2e` job skips it, and
+the five tests in `v04/sdk/tests/private_bid/` are marked ignored.
+
 - **Shown in-process with dev-mode proofs** (`RISC0_DEV_MODE=1`: the privacy circuit and the guests execute
   and settlement runs, but no real proof is made or verified): the token's private holdings and the guards on
   them (`v04/harness/tests/private_holdings.rs`, `private_holdings_guards.rs`, `private_probe.rs`) and the

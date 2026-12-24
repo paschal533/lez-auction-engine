@@ -9,28 +9,32 @@ asks the engine, which checks the caller against the binding, reads the
 clock, accrues, refuses a position that is still collateralized at the
 projected redemption price, and orders the part to give up; the position
 transfers the collateral to the custody holding and reports.
+
+The two limits, max_debt and min_remainder, count the fees, as the amounts of
+RepayDebt and GenerateDebt do. The engine converts them after it accrues, at
+the accumulator the seizure uses, each rounded to the side that keeps it.
 ---
  artifacts/stablecoin-idl.json                 |  89 ++++
  .../integration_tests/tests/stablecoin.rs     |   2 +
  .../tests/stablecoin/harness.rs               |  68 +++
- .../tests/stablecoin/liquidation.rs           | 181 +++++++
- .../tests/stablecoin_cycles.rs                |  58 +++
+ .../tests/stablecoin/liquidation.rs           | 189 +++++++
+ .../tests/stablecoin_cycles.rs                |  60 +++
  programs/stablecoin/core/src/engine.rs        |   9 +-
  programs/stablecoin/core/src/lib.rs           |  20 +-
- programs/stablecoin/core/src/liquidation.rs   | 225 +++++++++
+ programs/stablecoin/core/src/liquidation.rs   | 265 ++++++++++
  programs/stablecoin/src/admin.rs              |  13 +
  programs/stablecoin/src/clock.rs              |   7 +-
  programs/stablecoin/src/lib.rs                |  16 +
- programs/stablecoin/src/liquidate.rs          | 237 ++++++++++
- programs/stablecoin/src/liquidate/tests.rs    | 445 ++++++++++++++++++
- 13 files changed, 1363 insertions(+), 7 deletions(-)
+ programs/stablecoin/src/liquidate.rs          | 242 +++++++++
+ programs/stablecoin/src/liquidate/tests.rs    | 469 ++++++++++++++++++
+ 13 files changed, 1442 insertions(+), 7 deletions(-)
  create mode 100755 programs/integration_tests/tests/stablecoin/liquidation.rs
  create mode 100755 programs/stablecoin/core/src/liquidation.rs
  create mode 100755 programs/stablecoin/src/liquidate.rs
  create mode 100644 programs/stablecoin/src/liquidate/tests.rs
 
 diff --git a/artifacts/stablecoin-idl.json b/artifacts/stablecoin-idl.json
-index b9a16a6..c6e7665 100644
+index b9a16a6..2e23254 100644
 --- a/artifacts/stablecoin-idl.json
 +++ b/artifacts/stablecoin-idl.json
 @@ -286,6 +286,33 @@
@@ -41,7 +45,7 @@ index b9a16a6..c6e7665 100644
 +    {
 +      "name": "LiquidatePosition",
 +      "tag": 22,
-+      "docs": "Seize an undercollateralized position, or `max_debt` of its normalized debt with the\nproportional collateral, into `custody`; the report goes to the reply-to actor.",
++      "docs": "Seize an undercollateralized position, or `max_debt` of its debt, fees included, with the\nproportional collateral, into `custody`; the report goes to the reply-to actor.",
 +      "fields": [
 +        {
 +          "name": "custody",
@@ -123,12 +127,12 @@ index b9a16a6..c6e7665 100644
 +        {
 +          "name": "max_debt",
 +          "type": "u128",
-+          "docs": "The most normalized debt to seize; non-zero. `u128::MAX` seizes the whole position."
++          "docs": "The most debt to seize, fees included; non-zero. `u128::MAX` seizes the whole position."
 +        },
 +        {
 +          "name": "min_remainder",
 +          "type": "u128",
-+          "docs": "The smallest normalized debt the position may keep; a smaller remainder is seized too."
++          "docs": "The least debt, fees included, the position may keep; a smaller remainder is seized too."
 +        },
 +        {
 +          "name": "collateral_amount",
@@ -234,10 +238,10 @@ index 037783b..e4791a0 100644
 +}
 diff --git a/programs/integration_tests/tests/stablecoin/liquidation.rs b/programs/integration_tests/tests/stablecoin/liquidation.rs
 new file mode 100755
-index 0000000..da3796b
+index 0000000..b44ab5c
 --- /dev/null
 +++ b/programs/integration_tests/tests/stablecoin/liquidation.rs
-@@ -0,0 +1,181 @@
+@@ -0,0 +1,189 @@
 +//! Liquidation by a bound liquidation engine, as whole transactions: the price source's actor
 +//! stands in for the liquidation engine (it forwards a message and stores what it is sent).
 +
@@ -245,6 +249,7 @@ index 0000000..da3796b
 +use lee_core::account::AccountId;
 +use stablecoin_core::{
 +    liquidation::{nominal_debt_rounded_up, seized_report, SeizeOrder},
++    math::mul_div,
 +    Message, FIXED_POINT_ONE,
 +};
 +
@@ -396,17 +401,24 @@ index 0000000..da3796b
 +        holding_balance(&scene.world, surplus_id(&scene.world)) > surplus_before,
 +        "the accrued fees were minted to the surplus"
 +    );
-+    let nominal = nominal_debt_rounded_up(40_000_000, accumulator);
-+    assert!(nominal > 40_000_000);
++    // The limit is 40 million with the fees, so fewer units of normalized debt.
++    let seized = mul_div(40_000_000, FIXED_POINT_ONE, accumulator);
++    assert!(seized < 40_000_000);
++    let nominal = nominal_debt_rounded_up(seized, accumulator);
++    assert!(nominal == 40_000_000 || nominal == 39_999_999);
++    let collateral = mul_div(COLLATERAL, seized, DEBT);
 +    assert_eq!(
 +        liquidator_inbox(&scene.world),
 +        seized_report(
 +            scene.owner,
 +            scene.owner,
-+            &order(&scene, 120_000_000, 40_000_000, nominal)
++            &order(&scene, collateral, seized, nominal)
 +        )
 +    );
-+    assert_eq!(engine(&scene.world).fee.total_normalized_debt, 60_000_000);
++    assert_eq!(
++        engine(&scene.world).fee.total_normalized_debt,
++        DEBT - seized
++    );
 +}
 +
 +#[test]
@@ -420,10 +432,10 @@ index 0000000..da3796b
 +    assert_eq!(holding_balance(&scene.world, scene.custody), COLLATERAL);
 +}
 diff --git a/programs/integration_tests/tests/stablecoin_cycles.rs b/programs/integration_tests/tests/stablecoin_cycles.rs
-index e3a4b52..75a0b12 100644
+index e3a4b52..8e632af 100644
 --- a/programs/integration_tests/tests/stablecoin_cycles.rs
 +++ b/programs/integration_tests/tests/stablecoin_cycles.rs
-@@ -163,3 +163,61 @@ fn stablecoin_transactions_fit_the_cycle_budget() {
+@@ -163,3 +163,63 @@ fn stablecoin_transactions_fit_the_cycle_budget() {
          );
      }
  }
@@ -464,7 +476,9 @@ index e3a4b52..75a0b12 100644
 +        &mut rows,
 +        || liquidate(&mut world, user.id(), custody_id, 40_000_000, 1),
 +    );
-+    assert_eq!(holding_balance(&world, custody_id), 120_000_000);
++    // 40 million with six days of fees: a little less normalized debt, so less collateral.
++    let part = holding_balance(&world, custody_id);
++    assert!(part > 118_000_000 && part < 120_000_000, "{part}");
 +
 +    now += SIX_DAYS;
 +    tick(&mut world.state, now);
@@ -511,7 +525,7 @@ index 1e367ed..3de4e84 100644
 +    },
  }
 diff --git a/programs/stablecoin/core/src/lib.rs b/programs/stablecoin/core/src/lib.rs
-index d428b80..6af1f50 100644
+index d428b80..072912e 100644
 --- a/programs/stablecoin/core/src/lib.rs
 +++ b/programs/stablecoin/core/src/lib.rs
 @@ -28,6 +28,7 @@ pub mod controller;
@@ -528,7 +542,7 @@ index d428b80..6af1f50 100644
      },
 +
 +    // At the position's account, from the bound liquidation engine, never a root message.
-+    /// Seize an undercollateralized position, or `max_debt` of its normalized debt with the
++    /// Seize an undercollateralized position, or `max_debt` of its debt, fees included, with the
 +    /// proportional collateral, into `custody`; the report goes to the reply-to actor.
 +    LiquidatePosition {
 +        custody: AccountId,
@@ -564,10 +578,10 @@ index d428b80..6af1f50 100644
  // ──────────────────────────────────────────────────────────────────────────────
 diff --git a/programs/stablecoin/core/src/liquidation.rs b/programs/stablecoin/core/src/liquidation.rs
 new file mode 100755
-index 0000000..d41eeda
+index 0000000..39ee8cd
 --- /dev/null
 +++ b/programs/stablecoin/core/src/liquidation.rs
-@@ -0,0 +1,225 @@
+@@ -0,0 +1,265 @@
 +//! Liquidation by a bound liquidation engine: what one seizure takes from a position, and the
 +//! report the liquidation engine receives.
 +//!
@@ -598,9 +612,9 @@ index 0000000..d41eeda
 +    /// The actor that receives the report.
 +    pub reply_to_account_id: AccountId,
 +    pub reply_to_program_id: AccountId,
-+    /// The most normalized debt to seize; non-zero. `u128::MAX` seizes the whole position.
++    /// The most debt to seize, fees included; non-zero. `u128::MAX` seizes the whole position.
 +    pub max_debt: u128,
-+    /// The smallest normalized debt the position may keep; a smaller remainder is seized too.
++    /// The least debt, fees included, the position may keep; a smaller remainder is seized too.
 +    pub min_remainder: u128,
 +    pub collateral_amount: u128,
 +    pub normalized_debt_amount: u128,
@@ -630,6 +644,20 @@ index 0000000..d41eeda
 +pub struct SeizeParts {
 +    pub collateral: u128,
 +    pub normalized_debt: u128,
++}
++
++/// The two limits of a seizure in normalized debt at `accumulator`, each rounded to the side that
++/// keeps it: the nominal value of the first is at most `max_debt`, and that of the second at least
++/// `min_remainder`.
++///
++/// # Panics
++/// - `"a liquidation seizes some debt"` when `max_debt` is less than one unit of normalized debt.
++#[must_use]
++pub fn normalized_limits(max_debt: u128, min_remainder: u128, accumulator: u128) -> (u128, u128) {
++    let max_normalized = mul_div(max_debt, FIXED_POINT_ONE, accumulator);
++    assert!(max_normalized != 0, "a liquidation seizes some debt");
++    let min_normalized = mul_div_ceil(min_remainder, FIXED_POINT_ONE, accumulator);
++    (max_normalized, min_normalized)
 +}
 +
 +/// What a seizure of at most `max_debt` takes from a position of `collateral` and
@@ -747,6 +775,32 @@ index 0000000..d41eeda
 +            // left_collateral / left_debt >= collateral / debt, cross-multiplied.
 +            assert!(left_collateral * debt >= collateral * left_debt);
 +        }
++    }
++
++    #[test]
++    fn the_limits_hold_at_an_accumulator_above_one() {
++        let accumulator = FIXED_POINT_ONE * 3 / 2;
++        // 40 / 1.5 = 26.67 and 10 / 1.5 = 6.67.
++        let (max, min) = normalized_limits(40, 10, accumulator);
++        assert_eq!((max, min), (26, 7));
++        assert!(nominal_debt_rounded_up(max, accumulator) <= 40);
++        assert!(nominal_debt_rounded_up(max + 1, accumulator) > 40);
++        assert_eq!(normalized_limits(40, 10, FIXED_POINT_ONE), (40, 10));
++    }
++
++    #[test]
++    fn the_widest_limit_still_takes_every_debt_that_can_be_reported() {
++        let accumulator = FIXED_POINT_ONE * 7;
++        let (max, _) = normalized_limits(u128::MAX, 0, accumulator);
++        // `max` has a nominal value that fits; the next unit of normalized debt has none.
++        assert!(nominal_debt_rounded_up(max, accumulator) > u128::MAX - 7);
++        assert_eq!(seize_parts(300, max, max, 0), parts(300, max));
++    }
++
++    #[test]
++    #[should_panic(expected = "a liquidation seizes some debt")]
++    fn a_limit_under_one_unit_of_normalized_debt_is_refused() {
++        let _ = normalized_limits(1, 0, FIXED_POINT_ONE * 3 / 2);
 +    }
 +
 +    #[test]
@@ -902,10 +956,10 @@ index 7aade27..c56e04a 100644
  
 diff --git a/programs/stablecoin/src/liquidate.rs b/programs/stablecoin/src/liquidate.rs
 new file mode 100755
-index 0000000..c833703
+index 0000000..47f1b7c
 --- /dev/null
 +++ b/programs/stablecoin/src/liquidate.rs
-@@ -0,0 +1,237 @@
+@@ -0,0 +1,242 @@
 +//! `LiquidatePosition`: the bound liquidation engine seizes an undercollateralized position,
 +//! or part of it.
 +//!
@@ -928,7 +982,8 @@ index 0000000..c833703
 +    compute_position_vault_pda, compute_position_vault_pda_seed,
 +    debt_limits::meets_debt_floor,
 +    liquidation::{
-+        nominal_debt_rounded_up, seize_parts, seized_report, SeizeOrder, SeizeParts, SeizeRequest,
++        nominal_debt_rounded_up, normalized_limits, seize_parts, seized_report, SeizeOrder,
++        SeizeParts, SeizeRequest,
 +    },
 +    math::compute_current_redemption_price_wide,
 +    Engine, Internal, Pending,
@@ -1016,6 +1071,7 @@ index 0000000..c833703
 +/// # Panics
 +/// - `"Redemption price projected to zero"` when the projected price is zero.
 +/// - `"Position is collateralized"` when the position satisfies the invariant.
++/// - `"a liquidation seizes some debt"` when `max_debt` is under one unit of normalized debt.
 +/// - `"Total normalized debt underflow"` when the part exceeds the total debt.
 +pub(crate) fn finish(
 +    input: &ReceiveInput,
@@ -1065,14 +1121,17 @@ index 0000000..c833703
 +        .send_sync(stablecoin_actor(input, position), &Internal::Seize(order))
 +}
 +
-+/// The part to take: [`seize_parts`], widened to the whole position when what would be left is
-+/// under the protocol's own debt floor (the same floor a repayment must respect).
++/// The part to take: [`seize_parts`] with the request's limits at `accumulator`, widened to the
++/// whole position when what would be left is under the protocol's own debt floor (the same floor a
++/// repayment must respect).
 +fn parts_above_the_floor(engine: &Engine, request: &SeizeRequest, accumulator: u128) -> SeizeParts {
++    let (max_normalized, min_normalized) =
++        normalized_limits(request.max_debt, request.min_remainder, accumulator);
 +    let parts = seize_parts(
 +        request.collateral_amount,
 +        request.normalized_debt_amount,
-+        request.max_debt,
-+        request.min_remainder,
++        max_normalized,
++        min_normalized,
 +    );
 +    let left = request
 +        .normalized_debt_amount
@@ -1145,10 +1204,10 @@ index 0000000..c833703
 +mod tests;
 diff --git a/programs/stablecoin/src/liquidate/tests.rs b/programs/stablecoin/src/liquidate/tests.rs
 new file mode 100644
-index 0000000..111a50b
+index 0000000..feb1e38
 --- /dev/null
 +++ b/programs/stablecoin/src/liquidate/tests.rs
-@@ -0,0 +1,445 @@
+@@ -0,0 +1,469 @@
 +use stablecoin_core::{liquidation::SEIZED_REPORT_INDEX, LiquidationEngine};
 +
 +use super::*;
@@ -1430,12 +1489,36 @@ index 0000000..111a50b
 +fn engine_reports_the_nominal_debt_at_the_accumulator_rounded_up() {
 +    let mut engine = bound_engine();
 +    engine.fee.accumulated_rate_at_last_accrual = FIXED_POINT_ONE * 3 / 2;
-+    // 101 * 1.5 * 1.5 = 227.25 required against 100 held; 33 * 1.5 = 49.5; 100 * 33 / 101 = 32.
-+    let response = finish_with(engine, seize_request(100, 101, 33, 1));
++    // 101 * 1.5 * 1.5 = 227.25 required against 100 held. The limit of 50 is 33 units of
++    // normalized debt (33 * 1.5 = 49.5, 34 * 1.5 = 51); 100 * 33 / 101 = 32.
++    let response = finish_with(engine, seize_request(100, 101, 50, 1));
 +    assert_eq!(
 +        response.sync_messages,
 +        vec![seize_message(order(32, 33, 50))]
 +    );
++}
++
++#[test]
++fn engine_keeps_the_least_remainder_with_the_fees_included() {
++    let mut engine = bound_engine();
++    engine.fee.accumulated_rate_at_last_accrual = FIXED_POINT_ONE * 3 / 2;
++    // The limit of 120 is 80 units and leaves 20, worth 30: enough for a least remainder of 30,
++    // not for 31.
++    let kept = finish_with(engine.clone(), seize_request(100, 100, 120, 30));
++    assert_eq!(kept.sync_messages, vec![seize_message(order(80, 80, 120))]);
++    let whole = finish_with(engine, seize_request(100, 100, 120, 31));
++    assert_eq!(
++        whole.sync_messages,
++        vec![seize_message(order(100, 100, 150))]
++    );
++}
++
++#[test]
++#[should_panic(expected = "a liquidation seizes some debt")]
++fn engine_refuses_a_limit_under_one_unit_of_normalized_debt() {
++    let mut engine = bound_engine();
++    engine.fee.accumulated_rate_at_last_accrual = FIXED_POINT_ONE * 3 / 2;
++    let _ = finish_with(engine, seize_request(100, 101, 1, 1));
 +}
 +
 +#[test]

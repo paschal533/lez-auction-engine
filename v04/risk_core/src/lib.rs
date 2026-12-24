@@ -34,8 +34,8 @@ pub use bucket::MintBucketArgs;
 pub use chunk::{ChunkLimit, NoRoom, Room, chunk_limit};
 pub use engine_ext::{
     EngineExtArgs, LOOSEN_DELAY_MAX_MS, MINT_BUCKET_PERIOD_MAX_MS, MINT_BUCKET_PERIOD_MIN_MS,
-    REF_CLAMP_MAX_BPS, REF_CONF_MAX_BPS, RELIST_DELAY_MAX_MS, RELIST_DELAY_MIN_MS,
-    SANITY_HI_MAX_BPS, SANITY_LO_MIN_BPS,
+    REF_CLAMP_MAX_BPS, REF_CONF_MAX_BPS, REF_SCALE_STANDARD, RELIST_DELAY_MAX_MS,
+    RELIST_DELAY_MIN_MS, SANITY_HI_MAX_BPS, SANITY_LO_MIN_BPS,
 };
 pub use error::RiskError;
 pub use feed::{

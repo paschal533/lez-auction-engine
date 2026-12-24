@@ -1,9 +1,9 @@
 //! Plan 16 step 5, task 9: the cycles of the upstream kind's transactions, each built by the
 //! SDK and simulated on the chain against the real stablecoin. A figure is the whole
 //! transaction: the engine's guest, the stablecoin's, the token's, the clock's and the price
-//! source's (a probe guest here, not upstream's TWAP oracle). No budget is set for this kind
-//! (decision D4): the rows are printed and each is only required to simulate and to fit the
-//! gas cap. Run with `--nocapture` to see them; `v04/CYCLES.md` records them.
+//! source's (a probe guest here, not upstream's TWAP oracle). Each row is printed and must
+//! simulate and fit the gas cap; `Liquidate` and `ObserveFeed` must also fit the owner's budgets
+//! (decision D4). Run with `--nocapture` to see them; `v04/CYCLES.md` records them.
 
 use engine_core::{host::HostKind, msg::EngineMsg};
 use harness::{Chain, Key};
@@ -42,10 +42,11 @@ fn message(plan: &Plan) -> EngineMsg {
 }
 
 /// The owner's budget for a whole `Liquidate` on the upstream kind (ADR-092, decision D4, set on
-/// 2026-12-22): the costliest case built measures 2,425,378. A regression gate, not a limit.
+/// 2026-12-22, when the costliest case built measured 2,425,378; `v04/CYCLES.md` has the figure
+/// since decision D3). A regression gate, not a limit.
 const LIQUIDATE_BUDGET: u64 = 2_600_000;
-/// The owner's budget for a whole `ObserveFeed` on the upstream kind (same decision): the
-/// costliest case built measures 1,409,386.
+/// The owner's budget for a whole `ObserveFeed` on the upstream kind (same decision; the
+/// costliest case built then measured 1,409,386).
 const OBSERVE_FEED_BUDGET: u64 = 1_500_000;
 
 /// The budget of the row `name`: the two budgeted instructions by the row's first word, the gas
@@ -216,12 +217,12 @@ fn a_liquidation_after_a_day_of_fees_then_bids_and_the_claim() {
 
 /// Decision D4 as ruled (measure before a budget is set): `ObserveFeed` and `Liquidate` after
 /// longer gaps since the stablecoin's last accrual, each in a fresh world with the stability fee
-/// at the top of upstream's band. The engine and the stablecoin both compound by repeated
-/// squaring over the elapsed milliseconds, clamped to a seven-day window, so the cost follows
-/// the bits of the elapsed time and stands still past the window. The gap here is the time the
-/// world's clock moves; the elapsed times compounded differ from it by the setup's milliseconds
-/// and the clock slack, so the second gap (`2^29 - 1` ms, all one-bits) is not the costliest
-/// row here. The redemption rate is one in every row, which skips that compounding. The test
+/// at the top of upstream's band. The stablecoin compounds by repeated squaring over the
+/// elapsed milliseconds, clamped to a seven-day window, so its share of a `Liquidate` follows the
+/// bits of the elapsed time and stands still past the window. The gap here is the time the world's
+/// clock moves; the elapsed time compounded differs from it by the setup's milliseconds. The
+/// redemption rate is one in every row, which skips that compounding on both sides, so
+/// `ObserveFeed` costs the same in all of them. The test
 /// after this one builds the costliest elapsed times exactly, with the rate moving.
 #[test]
 fn observe_and_liquidate_after_longer_gaps_without_an_accrual() {
@@ -265,17 +266,15 @@ fn observe_and_liquidate_after_longer_gaps_without_an_accrual() {
 
 /// The costliest gaps by the rule above, built on purpose. Each compounding is a run of
 /// multiply-and-divide steps: one per bit of the elapsed time after the first, and one more per
-/// one-bit. Under the seven-day window the most is 57 steps, at `2^29 - 1` ms. A transaction
-/// compounds twice on each side when the redemption rate is not one: the fee accumulator from
-/// the stablecoin's last accrual and the redemption price from its last rate update. Here the
-/// rate update is `2^29 - 1` ms old (57 steps for the engine and for the stablecoin) and the
-/// last accrual 8,192 ms younger, which makes the stablecoin's accrual 56 steps and the
-/// engine's, one clock slack later, 54: the most the two can have together. The test checks
-/// those elapsed times against the stablecoin's state before it measures.
+/// one-bit. Under the seven-day window the most is 57 steps, at `2^29 - 1` ms. When the
+/// redemption rate is not one, a `Liquidate` compounds three times: the redemption price from the
+/// last rate update, in the engine and in the stablecoin, and the fee accumulator from the last
+/// accrual, in the stablecoin. Here the rate update and the last accrual are both `2^29 - 1` ms
+/// old, so each of the three takes 57 steps. The test checks those elapsed times against the
+/// stablecoin's state before it measures.
 #[test]
 fn observe_and_liquidate_at_the_costliest_gaps_with_a_moving_redemption_rate() {
     const WORST_BITS_MS: u64 = (1 << 29) - 1;
-    const ACCRUAL_AFTER_UPDATE_MS: u64 = 8_192;
     let gain = i128::try_from(RAY).expect("fits");
     let mut w = UpstreamWorld::new_with(Setup {
         fee_per_ms: FEE_PER_MS,
@@ -290,7 +289,6 @@ fn observe_and_liquidate_at_the_costliest_gaps_with_a_moving_redemption_rate() {
     w.publish_ray(RAY / 2);
     w.update_redemption_rate()
         .expect("the redemption rate is updated");
-    w.set_now_ms(updated_at + ACCRUAL_AFTER_UPDATE_MS);
     w.publish_ray(RAY);
     let owner = w.open_position("owner", COLLATERAL, DEBT);
     w.raise_ratio();
@@ -306,8 +304,8 @@ fn observe_and_liquidate_at_the_costliest_gaps_with_a_moving_redemption_rate() {
     );
     assert_eq!(
         w.now_ms - stable.fee.last_accrued_at,
-        WORST_BITS_MS - ACCRUAL_AFTER_UPDATE_MS,
-        "the last accrual is 8,192 ms younger"
+        WORST_BITS_MS,
+        "and so is the last accrual"
     );
 
     let keeper_key = w.keeper_key.clone();

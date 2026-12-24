@@ -108,7 +108,7 @@ fn set_engine_params_rejects_an_out_of_bound_engine_ext() {
     let mut w = World::new();
     let before = w.chain.raw_state(w.config);
     let bad = EngineExtArgs {
-        ref_scale: 2,
+        ref_scale: 3,
         ..EngineExtArgs::legacy()
     };
     expect_revert(

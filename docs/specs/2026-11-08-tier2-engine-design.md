@@ -992,7 +992,7 @@ depending on target.
 | `REF_ORACLE_CLAMP_BPS` (`price.rs:32`) | `ref_clamp_bps` | `EngineExtArgs` | 2_000 | `0..=5_000` |
 | `DEBT_RELIST_DELAY_MS` (`args.rs:20`; used `system.rs:165`) | `debt_relist_delay_ms` | `EngineExtArgs` | 600_000 | `60_000..=MAX_SYSTEM_TTL_MS` |
 | Sanity window `[R/2, 2R]` (`price.rs:79-80`) | `sanity_lo_bps`, `sanity_hi_bps` (collateral, per type); `ref_sanity_lo_bps`, `ref_sanity_hi_bps` (reference) | `RiskArgs`; `EngineExtArgs` | 5_000, 20_000 | `1_000 <= lo <= band_lo_bps`, `band_hi_bps <= hi <= 100_000` (reference: `lo <= 10_000 <= hi`) |
-| Ref-oracle scale `OracleScale::Ray` (`v04/engine_core/src/system.rs:41-47`) | `ref_scale` | `EngineExtArgs` | 0 (Ray) | 0 or 1 |
+| Ref-oracle scale `OracleScale::Ray` (`v04/engine_core/src/system.rs:41-47`) | `ref_scale` | `EngineExtArgs` | 0 (Ray) | 0 or 1 (since 2026-12-23 also 2, the standard price read; ADR-092, D7) |
 
 `ref_price` (`system.rs:36-58`) switches to `validate_feed_ext` and
 `risk_core::feed::effective_ref_price_ext(admin, oracle, clamp_bps)`; `debt_precheck`

@@ -18,8 +18,8 @@ use stablecoin_core::{
     RedemptionPriceState, StabilityFeeAccumulator, StablecoinState,
     debt_limits::meets_debt_floor,
     liquidation::{
-        SEIZED_REPORT_INDEX, SeizeOrder, SeizeParts, nominal_debt_rounded_up, seize_parts,
-        seized_report,
+        SEIZED_REPORT_INDEX, SeizeOrder, SeizeParts, nominal_debt_rounded_up, normalized_limits,
+        seize_parts, seized_report,
     },
     math,
 };
@@ -334,25 +334,19 @@ fn the_two_price_conversions_are_upstream_s() {
     }
 }
 
-/// D3: the limits the engine sends hold against upstream's own rounding of the nominal debt and
-/// upstream's own debt floor test.
+/// D3: the engine sends its chunk and its debt floor as they are, in debt with the fees included,
+/// and the stablecoin converts them. This is the guard against a mismatched pair: a hook series
+/// that takes the limits in normalized debt has no `normalized_limits`, so this crate does not
+/// build against it. (An engine that still converts fails on the chain, in
+/// `chunks_stay_within_the_limit_when_the_accumulator_is_above_one`.)
 #[test]
-fn the_seizure_limits_hold_against_upstream_s_rounding() {
-    let accumulators = [RAY, RAY + 1, RAY * 11 / 10, RAY * 2 + 3, RAY * 7];
-    for accumulator in accumulators {
-        for chunk in [1_u128, 7, 100, 400_000, 999_999_999_999] {
-            match upstream_math::max_normalized(chunk, accumulator) {
-                Ok(limit) => {
-                    assert!(nominal_debt_rounded_up(limit, accumulator) <= chunk);
-                    let next = limit.saturating_add(1);
-                    assert!(nominal_debt_rounded_up(next, accumulator) > chunk);
-                }
-                Err(_) => assert!(nominal_debt_rounded_up(1, accumulator) > chunk),
-            }
-            let floor = chunk;
-            let least = upstream_math::min_remainder_normalized(floor, accumulator)
-                .expect("the remainder fits");
-            assert!(meets_debt_floor(least, accumulator, floor));
+fn the_stablecoin_takes_the_seizure_limits_with_the_fees_included() {
+    for accumulator in [RAY, RAY + 1, RAY * 11 / 10, RAY * 2 + 3, RAY * 7] {
+        for limit in [7_u128, 100, 400_000, 999_999_999_999] {
+            let (max, min) = normalized_limits(limit, limit, accumulator);
+            assert!(nominal_debt_rounded_up(max, accumulator) <= limit);
+            assert!(nominal_debt_rounded_up(max + 1, accumulator) > limit);
+            assert!(meets_debt_floor(min, accumulator, limit));
         }
     }
 }

@@ -271,12 +271,15 @@ fn the_bound_actor_seizes_with_the_engine_s_request_bytes_and_is_sent_seized() {
 
     let accumulator = w.stable_engine().fee.accumulated_rate_at_last_accrual;
     assert!(accumulator > RAY, "a day of fees accrued");
-    let nominal = nominal_debt_rounded_up(40_000, accumulator);
-    assert_eq!(w.balance(custody), 120_000);
+    // The limit counts the fees, so the part is fewer units of normalized debt.
+    let seized = stablecoin_core::math::mul_div(40_000, RAY, accumulator);
+    let nominal = nominal_debt_rounded_up(seized, accumulator);
+    assert!(seized < 40_000 && nominal <= 40_000);
+    assert_eq!(w.balance(custody), 3 * seized);
     let left = w.position(owner.account).expect("a position");
     assert_eq!(
         (left.collateral_amount, left.normalized_debt_amount),
-        (180_000, 60_000)
+        (COLLATERAL - 3 * seized, DEBT - seized)
     );
     let report = EngineMsg::try_from_slice(&inbox(&w, liquidator)).expect("an engine message");
     assert_eq!(
@@ -284,8 +287,8 @@ fn the_bound_actor_seizes_with_the_engine_s_request_bytes_and_is_sent_seized() {
         EngineMsg::Seized {
             position: owner.account,
             owner: owner.account,
-            collateral: 120_000,
-            normalized_debt: 40_000,
+            collateral: 3 * seized,
+            normalized_debt: seized,
             nominal_debt: nominal,
         }
     );

@@ -157,7 +157,6 @@ fn handle_message(input: &ReceiveInput) -> Response {
             price_ray,
             collateral,
             min_cr_ray,
-            host_seen,
         } => liquidate::on_liq_ctx(
             input,
             &liquidate::LiqCtx {
@@ -167,7 +166,6 @@ fn handle_message(input: &ReceiveInput) -> Response {
                 now_ms,
                 price_ray,
                 min_cr_ray,
-                host_seen,
             },
             *collateral,
         ),

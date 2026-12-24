@@ -351,7 +351,7 @@ mod tests {
     #[test]
     fn validate_engine_ext_refuses_as_invalid_config() {
         let bad = EngineExtArgs {
-            ref_scale: 2,
+            ref_scale: 3,
             ..EngineExtArgs::legacy()
         };
         assert_eq!(validate_engine_ext(&bad), Err(EngineError::InvalidConfig));

@@ -10,7 +10,8 @@ use auction_core::{
 };
 use auction_engine_params::EngineError;
 use risk_core::{
-    FeedFault, FeedPolicy, MintBucketArgs, bucket, effective_ref_price_ext, validate_feed_ext,
+    FeedFault, FeedPolicy, MintBucketArgs, REF_SCALE_STANDARD, bucket, effective_ref_price_ext,
+    validate_feed_ext,
 };
 
 pub use crate::solvency::check_solvency_op;
@@ -37,6 +38,7 @@ pub fn implicit_settle(acc: &AccountingState, buffer: u128) -> (AccountingState,
 /// sanity window around `admin`, all from `ctx.ext`) overrides it, clamped to `ext.ref_clamp_bps`
 /// of the admin price. A missing, invalid or undecodable reading falls back to the admin price
 /// (v0.2.4's `OutOfRange` fallback), as does an unknown `ref_scale` (unreachable once validated).
+/// A standard price ([`REF_SCALE_STANDARD`]) is already RAY here (`upstream::reference`).
 #[must_use]
 pub fn ref_price(ctx: &SystemCtx, reading: Option<RefReading>, now_ms: u64) -> u128 {
     let admin = ctx.ref_price_ray;
@@ -44,7 +46,7 @@ pub fn ref_price(ctx: &SystemCtx, reading: Option<RefReading>, now_ms: u64) -> u
         return admin;
     }
     let scale = match ctx.ext.ref_scale {
-        0 => OracleScale::Ray,
+        0 | REF_SCALE_STANDARD => OracleScale::Ray,
         1 => OracleScale::Q64x64,
         _ => return admin,
     };

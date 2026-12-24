@@ -172,7 +172,7 @@ The design note for the 0.4 engine, with the full instruction-by-instruction map
 - **A port that has kept up.** The 0.4 engine started on v0.4.0-rc1 and moved to v0.4.1, where time, authority and signatures work differently (ADR-083 to ADR-085).
 - **About 2,600 tests.** 424 of them are Logos's own, vendored with the v0.2.4 programs. More than a third are for the 0.4 engine ([counts](#tests)). CI also runs both engines end to end on a standalone sequencer, rebuilds the v0.2.4 guests byte for byte, proves `settle_debt` with the real prover on every push to `main`, and gates coverage and cycle costs ([ci.md](docs/architecture/ci.md)).
 - **Real proofs of the v0.2.4 engine.** One local run proved and verified all 42 executions of its instruction suite ([record](docs/evidence/real-proofs-2026-10.md)).
-- **Room under the gas cap.** Against the mock host, the costliest measured liquidation uses 1,048,426 cycles, 10.48 % of the 10,000,000 cap. Against the patched Logos 0.4 stablecoin, the costliest case built uses 2,425,378 cycles, 24.3 % ([v04/CYCLES.md](v04/CYCLES.md)).
+- **Room under the gas cap.** Against the mock host, the costliest measured liquidation uses 1,048,426 cycles, 10.48 % of the 10,000,000 cap. Against the patched Logos 0.4 stablecoin, the costliest case built uses 1,847,624 cycles, 18.5 % ([v04/CYCLES.md](v04/CYCLES.md)).
 
 **In progress.** The upstream stablecoin moved to LEZ 0.4 on 2026-12-04 and has no liquidation instruction yet. Our hooks for it are four patches ([`patches/stablecoin-v04`](patches/stablecoin-v04)), and since PR #28 the 0.4 engine liquidates positions in it in the in-process tests in `v04/upstream_host_tests` (dev mode, [ADR-092](docs/design-log.md)). That version has not run on a sequencer or a public testnet, and the private bid has not been moved to it yet.
 
@@ -194,7 +194,7 @@ The design note for the 0.4 engine, with the full instruction-by-instruction map
 These follow the [RFP-014](https://github.com/logos-co/rfp/blob/master/RFPs/RFP-014-liquidation-auction-engine.md) text, roughly in order.
 
 1. Run the port to the Logos 0.4 stablecoin on a sequencer, move the private bid to it, and offer the liquidation hooks upstream.
-2. Test with the real averaging oracle in `lez-programs`, and read prices through the LEZ oracle data standard on every host. The Logos stablecoin's oracle is already read that way.
+2. Test the collateral price with the real averaging oracle in `lez-programs`, and read it through the LEZ oracle data standard on every host. On the Logos stablecoin it is already read that way. The protocol token's reference price can be read that way on every host, and one test runs it against the real averaging oracle.
 3. Run the surplus auction, the debt auction and the risk features on the public testnet, and record the program addresses.
 4. Generate the SPEL IDL, then move the core module, the CLI and the Basecamp app to 0.4. The CLI should sit on the core module.
 5. Add private paths for liquidation and settlement, or document why one can't be direct and what it reveals. Measure real proving times.
@@ -258,7 +258,7 @@ Counted from the source by `scripts/count-tests.py`, one row per area. CI fails 
 <!-- test-counts:begin -->
 | Area | Tests |
 |---|---:|
-| 0.4 engine (v04/) | 976 |
+| 0.4 engine (v04/) | 981 |
 | v0.2.4 programs | 851 |
 | Shared crates | 344 |
 | CLI | 85 |
@@ -266,7 +266,7 @@ Counted from the source by `scripts/count-tests.py`, one row per area. CI fails 
 | Basecamp QML | 162 |
 | Core module C++ | 51 |
 | Python tooling | 118 |
-| **Total** | 2595 |
+| **Total** | 2600 |
 <!-- test-counts:end -->
 
 424 of the tests in the v0.2.4 row came with the Logos code we vendored (stablecoin, token and oracle, commit `2c0beed`).
@@ -295,7 +295,7 @@ What the engines build against today, and what happens if a dependency is late o
 
 | Capability | Built against today (version/commit) | If late or changed | Where the interface is isolated |
 |---|---|---|---|
-| Price feed | 0.4: our oracle actor with a relay publisher (`v04/programs/oracle_core`), and on the Logos stablecoin the oracle that stablecoin names, read with the standard `ReadPrice` (ADR-092). v0.2.4: the vendored `twap_oracle` core from lez-programs `64c01210` (`programs/UPSTREAM.md`) | The engine validates every reading (age, zero price, confidence, band around the reference price) and pauses the collateral type on a bad feed, with no fallback (ADR-005); another feed program needs only a new reader | `v04/engine_core/src/feed.rs` and the guest's `engine/observe.rs`; on v0.2.4 `programs/auction_engine/src/feed.rs` and `observe.rs` |
+| Price feed | 0.4: our oracle actor with a relay publisher (`v04/programs/oracle_core`), and on the Logos stablecoin the oracle that stablecoin names, read with the standard `ReadPrice` (ADR-092). The protocol token's reference price can come from either kind of oracle. v0.2.4: the vendored `twap_oracle` core from lez-programs `64c01210` (`programs/UPSTREAM.md`) | The engine validates every reading (age, zero price, confidence, band around the reference price) and pauses the collateral type on a bad feed, with no fallback (ADR-005); another feed program needs only a new reader | `v04/engine_core/src/feed.rs` and the guest's `engine/observe.rs`; on v0.2.4 `programs/auction_engine/src/feed.rs` and `observe.rs` |
 | Host CDP | 0.4: a mock host that implements the F7 interface at host interface v3 (`v04/programs/mock_host_core`; `LiquidatePosition` carries `max_debt` and `min_remainder`, so it can seize part of a position, and `max_debt = u128::MAX` reproduces v2; safety is judged in collateral per coin, [hooks.md](docs/architecture/hooks.md)), and the Logos 0.4 stablecoin at pin `1bcbaa2` with our four patches (`patches/stablecoin-v04`), because upstream has no liquidation instruction yet. v0.2.4: the vendored stablecoin, lez-programs `64c01210`, with our three hooks | Re-pin the upstream commit, replay the four patches (`v04/scripts/fetch-patched-stablecoin.sh`, a CI job) and offer them upstream; the mock stays for the engine's own tests | The F7 host messages (`v04/programs/mock_host_core/src/lib.rs`); on v0.2.4 the hook patch series `patches/stablecoin/` ([hooks.md](docs/architecture/hooks.md)) |
 | Collateral and stable token programs | 0.4: the Logos token program (ADR-091). Our earlier token port (`v04/programs/token_core`, ADR-062) is kept only for the private bid until it moves. v0.2.4: the vendored token program, lez-programs `64c01210` | Re-pin and re-run the suites; on v0.2.4 the engine checks every definition it is given (`WrongDefinition`, `ProtocolTokenMismatch`); on 0.4 the definitions come from the config and a host that disagrees is refused (`HostMismatch`, `v04/engine_core/src/check.rs`) | `v04/programs/token_core/src/lib.rs`; on v0.2.4 `token_program_id` in the engine config |
 | Admin authority (RFP-001) | Not pinned: no RFP-001 implementation is used. The engine admin and the host admin are user keys held by the operator ([THREAT_MODEL.md](THREAT_MODEL.md)) | Adopt the RFP-001 authority when it lands. Today a PDA or multisig host admin cannot call `set_liquidation_engine` (top-level only, ADR-026) | 0.4: the signer proxy `(admin, E)` in front of the config (design note §3); v0.2.4: the `admin` signer of the engine's admin instructions |

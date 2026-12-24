@@ -188,7 +188,6 @@ impl Forged {
                 price_ray: RAY,
                 collateral: Box::new(collateral.clone()),
                 min_cr_ray: harness::world::MIN_CR_RAY,
-                host_seen: None,
             },
             // Rewrite the type's parameters.
             configure: EngineMsg::Configure {

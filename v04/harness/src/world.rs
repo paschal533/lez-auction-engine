@@ -143,6 +143,7 @@ impl World {
             ("grant_probe", methods::GRANT_PROBE_ELF),
             ("token_probe", methods::TOKEN_PROBE_ELF),
             ("impostor", methods::IMPOSTOR_ELF),
+            ("price_probe", methods::PRICE_PROBE_ELF),
         ]);
         let (token, host_prog, engine) = (
             chain.program("token"),

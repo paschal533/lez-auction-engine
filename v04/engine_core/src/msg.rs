@@ -9,7 +9,7 @@ use lee_core::account::{AccountId, Actor};
 use risk_core::{EngineExtArgs, RiskArgs};
 
 use crate::{
-    host::{HostKind, HostSeen},
+    host::HostKind,
     pending::{CollateralPendingOp, PendingTarget},
     state::{CollateralState, ObserveCtx},
     system_state::{SystemCtx, SystemOp},
@@ -108,10 +108,6 @@ pub enum EngineMsg {
         collateral: Box<CollateralState>,
         /// The host's minimum collateral ratio, in RAY, of this observation (Plan 11).
         min_cr_ray: u128,
-        /// What else the host's reply of this observation told, on a host kind whose seizure
-        /// needs it (Plan 16 step 5); `None` on the mock. Appended last. Boxed as in
-        /// `PendingObserve`; the bytes are those of the value itself.
-        host_seen: Option<Box<HostSeen>>,
     },
     /// 7. Config to `position`'s record: auction number `nonce`; the record asserts
     ///    `nonce == count`, then increments.

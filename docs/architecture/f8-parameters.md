@@ -49,7 +49,7 @@ Kinds:
 | `MAX_SLACK_MS` (v04 only) | 300_000 | `v04/engine_core/src/check.rs:17` | init parameter bound | Upper end of the admin-set clock slack `slack_ms`. |
 | feed band ranges *(inline)* | `band_lo_bps` in 5_000..=10_000, `band_hi_bps` in 10_000..=20_000 | `crates/auction_core/src/price.rs:36-37` | init parameter bound | Range of the admin-set bid-price band around the redemption price (`FeedParams::validate`). |
 | feed sanity window *(inline)* | market price within [R / 2, 2 · R] | `crates/auction_core/src/price.rs:79-80` | init parameter | v0.2.4's `validate_feed` pauses a collateral type whose market price is outside half to twice the redemption price R, and drops a reference-oracle reading outside half to twice the admin price; the factor 2 is fixed there. v04's `validate_feed_ext` takes the window from the admin: per type `sanity_lo_bps` / `sanity_hi_bps` (`RiskArgs`, `v04/engine_core/src/feed.rs:43-44`) and, for the reference oracle, `ref_sanity_lo_bps` / `ref_sanity_hi_bps` (`EngineExtArgs`, `v04/engine_core/src/system.rs:51-52`); legacy 5_000 / 20_000. |
-| reference-oracle scale *(inline)* | `OracleScale::Ray` | `programs/auction_engine/src/system.rs:44-50` | init parameter | v0.2.4 fixes the reference oracle's `FeedParams.scale` to Ray. v04 reads the admin-set `ref_scale` (0 Ray, 1 Q64x64; `v04/engine_core/src/system.rs:42-46`), legacy 0, so a Q64x64 reference oracle can be configured. |
+| reference-oracle scale *(inline)* | `OracleScale::Ray` | `programs/auction_engine/src/system.rs:44-50` | init parameter | v0.2.4 fixes the reference oracle's `FeedParams.scale` to Ray. v04 reads the admin-set `ref_scale` (0 our oracle in Ray, 1 our oracle in Q64x64, 2 Logos's standard price read; `ref_price` in `v04/engine_core/src/system.rs`), legacy 0. |
 | reference price step *(inline)* | new price within [old / 2, 2 · old] | `programs/auction_engine/core/src/args.rs:226` | init parameter bound | Bounds each admin change of `protocol_token_ref_price` (`check_ref_price_step`, ADR-031); not applied at init, where there is no old value. |
 
 Counts per Kind: math constant 3 · init parameter bound 12 · protocol limit 1 · init parameter
@@ -150,7 +150,7 @@ numbers (spec §3.9). Plan 12 appended three fields (E7, E8), where `recommended
 | `debt_relist_delay_ms` | 600_000 (10 min) | 600_000 | `RELIST_DELAY_MIN_MS..=RELIST_DELAY_MAX_MS` (60_000..=604_800_000) | ADR-039, ADR-082 |
 | `ref_sanity_lo_bps` | 5_000 | 5_000 | `SANITY_LO_MIN_BPS..=10_000` (1_000..=10_000) | ADR-082 |
 | `ref_sanity_hi_bps` | 20_000 | 20_000 | `10_000..=SANITY_HI_MAX_BPS` (10_000..=100_000) | ADR-082 |
-| `ref_scale` | 0 (Ray) | 0 | 0 (Ray) or 1 (Q64x64); a change needs an idle system (R10-5) | ADR-082 |
+| `ref_scale` | 0 (Ray) | 0 | 0 (our oracle, Ray), 1 (our oracle, Q64x64) or 2 (the standard `ReadPrice`, any oracle that answers it); a change needs an idle system (R10-5) | ADR-082, ADR-092 (D7) |
 | `mint_bucket_cap` | 0 (off) | 0 from `EngineExtArgs::recommended()`; `recommended_for(max_mint_per_auction)` sets `4 * max_mint_per_auction` (at most `MAX_MINT_HARD_CAP`) | `<= MAX_MINT_HARD_CAP` (1e27); 0 = no cap | ADR-080 |
 | `mint_bucket_period_ms` | 0 | 86_400_000 (1 day) | when `mint_bucket_cap > 0`: `MINT_BUCKET_PERIOD_MIN_MS..=MINT_BUCKET_PERIOD_MAX_MS` (3_600_000..=604_800_000) | ADR-080 |
 | `loosen_delay_ms` | 0 (every change applies at once) | 86_400_000 (1 day) | `<= LOOSEN_DELAY_MAX_MS` (604_800_000, the same value as `MAX_SYSTEM_TTL_MS`; a test pins the equality) | ADR-081 |
@@ -341,7 +341,7 @@ New v04 constants (`v04/risk_core/src`), outside the table above:
 | `REF_CLAMP_MAX_BPS` | 5_000 | `engine_ext.rs` | init parameter bound (`ref_clamp_bps`) |
 | `RELIST_DELAY_MIN_MS`, `RELIST_DELAY_MAX_MS` | 60_000, 604_800_000 | `engine_ext.rs` | init parameter bound (`debt_relist_delay_ms`; the maximum equals `MAX_SYSTEM_TTL_MS`) |
 | `SANITY_LO_MIN_BPS`, `SANITY_HI_MAX_BPS` | 1_000, 100_000 | `engine_ext.rs` | init parameter bound (`sanity_lo_bps` / `sanity_hi_bps` and `ref_sanity_lo_bps` / `ref_sanity_hi_bps`) |
-| `SANITY_PAR_BPS`, `REF_SCALE_MAX` (private) | 10_000, 1 | `engine_ext.rs` | init parameter bound (the reference window must contain par; `ref_scale` 0 or 1) |
+| `SANITY_PAR_BPS`, `REF_SCALE_MAX` (private) | 10_000, 2 | `engine_ext.rs` | init parameter bound (the reference window must contain par; `ref_scale` 0, 1 or 2) |
 | `LEGACY_SANITY_LO_BPS`, `LEGACY_SANITY_HI_BPS` | 5_000, 20_000 | `feed.rs` | init parameter (the legacy sanity window. `FeedPolicy::legacy` starts from them, and `engine_core::feed::feed_policy` replaces both with the type's `sanity_lo_bps` / `sanity_hi_bps`, so on chain they are never the window used) |
 
 ## F8 gaps
@@ -357,7 +357,7 @@ None is left on v04. The audit found five values fixed in code that the admin co
 | 2. Reference-oracle clamp: `REF_ORACLE_CLAMP_BPS` (±2_000 bps around the admin price) | `EngineExtArgs.ref_clamp_bps` | `ref_clamp_is_a_parameter` (`system_ref_tests.rs`) |
 | 3. Debt-auction relist delay: `DEBT_RELIST_DELAY_MS` (600_000 ms) | `EngineExtArgs.debt_relist_delay_ms` | `debt_relist_delay_is_a_parameter` (`system_ref_tests.rs`), `relist_delay_follows_the_engine_ext` (`v04/harness/tests/debt.rs`) |
 | 4. Feed sanity window: market price within [R / 2, 2 · R] (inline in `validate_feed`) | `RiskArgs.sanity_lo_bps` / `sanity_hi_bps` (collateral feed, per type); `EngineExtArgs.ref_sanity_lo_bps` / `ref_sanity_hi_bps` (reference oracle) | `sanity_window_is_a_parameter` (`v04/engine_core/src/feed.rs`), `sanity_window_bounds_are_inclusive` (`v04/risk_core/src/args.rs`), `ref_sanity_window_is_a_parameter` (`system_ref_tests.rs`) |
-| 5. Reference-oracle scale: hardcoded to `OracleScale::Ray` | `EngineExtArgs.ref_scale` (0 Ray, 1 Q64x64) | `q64_reference_oracle_reads` (`system_ref_tests.rs`), `changing_ref_scale_needs_an_idle_system` (`v04/harness/tests/engine_ext.rs`) |
+| 5. Reference-oracle scale: hardcoded to `OracleScale::Ray` | `EngineExtArgs.ref_scale` (0 Ray, 1 Q64x64, 2 Logos's standard price) | `a_standard_price_overrides_the_admin_price_within_twenty_percent` (`v04/harness/tests/ref_standard.rs`), `q64_reference_oracle_reads` (`system_ref_tests.rs`), `changing_ref_scale_needs_an_idle_system` (`v04/harness/tests/engine_ext.rs`) |
 
 The wire and state: `init_writes_the_engine_ext`, `init_rejects_an_out_of_bound_engine_ext`,
 `set_engine_params_replaces_the_engine_ext`, `set_engine_params_rejects_an_out_of_bound_engine_ext`,

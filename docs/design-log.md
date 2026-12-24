@@ -2767,3 +2767,49 @@ Upstream's token has no private code at all. A holding is the token's state on a
 Decided by the owner on 2026-12-23 (port before the bid is submitted). Closes Plan 16 step 7. Amends ADR-087 (the steps, the fees, the receipts) and ADR-089 (two transactions per asset is one). ADR-086's private holdings stay in our own token, which the engine no longer uses.
 
 ---
+
+## ADR-094: The Private Bid in One Transaction, Proved Before Its Moment (Beside ADR-093's Flow)
+
+**Context**
+ADR-093 rejected its option (C), one private transaction that bids, because the bid carries a time claim. The slack is at most five minutes and a real proof took 10 to 20 minutes, so the claim would be stale before the proof was done. That reasoning assumed the claim is the time the proof starts. It does not have to be. The claim is a public argument of the engine's public `Bid`, the engine checks it when the transaction lands, and nothing in the proof reads the clock. So a proof can name a time that has not come yet. On 2026-12-24 the owner asked for work on the private bid's three limits (public testnet, what stays visible, the speed of a proof), and then for this to be built. The predictions were written before the code.
+
+**Options**
+- (A) Keep only ADR-093's flow: six proofs, a one-time public account, funds in place before the auction.
+- (B) One transaction whose root is the engine's `Bid`, proved for a moment ahead. Chosen, beside (A).
+- (C) Hide the amounts as well. The engine is a public program and what it is paid is public. This needs another kind of auction (sealed bids with deposits) or a change in Logos. Not built.
+
+**Decision**
+(B), next to ADR-093's flow and not instead of it. RFP-014's privacy rows ask for a deshield to a fresh one-time account, an interaction and a reshield, and the flow is that. Neither the engine nor the token changes. No image id moves.
+- **What the transaction is.** The root is `Bid`. The bidder is an alias of `P`, the payee an alias of `Q`, both new for every bid. The same transaction binds the payee's alias, so the engine can pay it. The proof covers one thing: the charge leaving `P`'s private holding.
+- **The moment.** `BidArgs::now_ms` is picked ahead. The transaction is good from the first block that reads the clock at or after it until the slack runs out. It is proved on a copy of the public state with the clock at that moment and the last price published then (`session::private::Moment`).
+- **Check, then send.** The proof fixes what crosses between the private and the public side, so what the bid pays. Just before the send the same plan runs once more without a proof on the live state, and its crossings must equal the proved ones (`Prover::check_proved`). Too early, too late, a stale price, a settled auction, a rival who left less debt than the bid pays for: nothing is sent and nothing is paid. Only a change in the block that includes the bid can still make it revert, which costs the fee.
+- **A proof is something you can keep.** `Prover::prove_at` returns a `Proved` transaction, which can be saved, picked up by another process and sent later. It holds no key. It holds the plan, which links the bid to the bidder, so it is a secret.
+- **One proof a bid.** The next bid's proof can also claim what earlier bids won, up to five, which fills the seven private actions every transaction is padded to.
+- **The target is still read first.** `DirectBid::new` refuses a `Q` that does not hold the auction's collateral.
+- **The fee has room.** It is fixed when the proof is made and base fees can rise until it is sent. The caller prices it at today's fees and adds room; the live example doubles it. The chain keeps the surplus.
+
+**What is lost or not better than before**
+- Amounts and times stay public, and so does the auction. What disappears is the one-time account and the four transactions around the bid that an observer could match to it.
+- The proof pays exactly what was proved. A bid that would now be charged less has to be proved again. In the flow of ADR-093 the public bid just takes what is left.
+- One proved bid waits per private account: a second one would spend the same note.
+- A rival sees nothing until the bid is sent, and then only what every public bidder shows.
+- A proof made ahead names an old commitment root, which says roughly when it was made.
+
+- The room in the fee is not returned. In the local run the bid carried 21.4 million native units and needed 8.8 million. LEZ v0.4.1 publishes a surplus above one million back to the payer if the proof binds an alias for it, and the next proof could claim that. Not built.
+
+**Evidence**
+- `v04/sdk/tests/private_plans/direct.rs` (10 tests, no proof): what is refused before anything moves, what a plan names, how earlier payouts are claimed, that a saved bid finds its payout and no other, and that nothing printed links a bid to its bidder.
+- Dev-mode proofs, in-process (`RISC0_DEV_MODE=1`: the circuit and the guests execute and settlement runs, no real proof is made):
+  - `v04/harness/tests/private_direct_bid.rs` (5 tests): proved an hour ahead and filled with the price moved; sent too early; an auction emptied meanwhile; a rival's partial bid; the next bid claiming the last one's payout.
+  - `v04/sdk/tests/private_bid/direct.rs` (6 tests), from the SDK's plans: the bid and its claim, then everything spent with the key sets alone; one proof a bid; a rival who leaves less than the bid pays for (it reverts, costs the fee, binds nothing, and a new bid for the rest fills); a bid above what is left, proved for what is left; the same random bytes twice; a target that cannot hold the collateral.
+- `v04/sdk/src/session/private/proved.rs` (3 unit tests): what a moment changes in the state a proof is made on, and that other bytes are not a saved transaction.
+- Circuit sizes, executor statistics and not proving times: the bid 1.77 million user cycles in 2 segments, the claim 1.75 million in 2, a bid that also claims one payout 2.59 million in 3.
+- A standalone LEZ v0.4.1 sequencer in dev mode, `v04/scripts/e2e.sh up`, `deploy`, `direct`, on 2026-12-24 on a Linux machine with four cores: two bids, each proved for a moment 90 seconds ahead, refused by the prover's own check while it was early, saved to a file, picked up by a new prover from that file and the key sets, and landed with the head 15 seconds past the moment. They paid 100,000 each and received 51,182 and 51,346 of collateral. The second one's proof claimed the first one's payout. No transaction names the bidder, no two share a bid's alias, and a rescan of the wallet found both accounts.
+- The same with real proofs, `E2E_PROOFS=real DIRECT_SECOND_BID=0 v04/scripts/e2e.sh up`, `deploy`, `direct`, dev mode off, on 2026-12-24 on the same machine: six proofs, four to set up the two private accounts, one for the bid, one for its claim. The bid was proved in 28 minutes for a moment 35 minutes ahead, refused by the prover's check while it was early, and landed with the head 15 seconds past the moment. It paid 100,000 and received 54,505, which the last proof claimed (about 33 minutes, with the test suites running beside it). It carried 21.4 million native units of fee and needed 8.8 million. The stage took 3 h 5 min, most of it proving. The peak was about 9.6 GB of memory.
+- Proving in smaller pieces, on a prover of our own build: 2^18-cycle segments instead of 2^20 bring the peak down to 3.6 GB. The same bid then took 63 minutes while the machine was shared with the run above, so its time alone was not measured; from the parts that ran alone it should be 35 to 40 minutes.
+- Not run: a public testnet, hosted CI, the flow against the patched stablecoin (the bench uses the mock host), and a revert in the block that includes the bid on a sequencer (only in-process).
+
+**Status**
+Asked for by the owner on 2026-12-24. Amends ADR-093's option (C), which it now builds. ADR-093's flow stays as it is.
+
+---

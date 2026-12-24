@@ -75,7 +75,7 @@ if [[ "$ex" == probe ]]; then
   fi
   exit 0
 fi
-echo "example $ex RUN_TAG=${RUN_TAG:-} SLACK_MS=${SLACK_MS:-} GRAN=${CLOCK_GRANULARITY_MS:-} TIMEOUT=${INCLUSION_TIMEOUT_S:-} DEPTH=${CONFIRM_DEPTH:-} RESENDS=${TIMED_RESENDS:-} DEV=${RISC0_DEV_MODE:-} URL=${SEQUENCER_URL:-} SECRET_FILE=${SESSION_SECRET_FILE:-} PAYER=${PAYER:-} TOKEN=${TOKEN_PROGRAM:-} ORACLE=${ORACLE_PROGRAM:-} HOST=${HOST_PROGRAM:-} RELAY=${RELAY_PROGRAM:-} ENGINE=${ENGINE_PROGRAM:-} T2=${TIER2_MAX_AGE_MS:-}/${TIER2_SPACING_MS:-}/${TIER2_GRACE_MS:-}/${TIER2_GRACE_MIN_GAP_MS:-}/${TIER2_WAIT_LIMIT_S:-} W=${TIER2_TWAP_WINDOW_MS:-} S=${TIER2_STALE_BID_MAX_AGE_MS:-}" >> "$STUB_LOG"
+echo "example $ex RUN_TAG=${RUN_TAG:-} SLACK_MS=${SLACK_MS:-} GRAN=${CLOCK_GRANULARITY_MS:-} TIMEOUT=${INCLUSION_TIMEOUT_S:-} DEPTH=${CONFIRM_DEPTH:-} RESENDS=${TIMED_RESENDS:-} DEV=${RISC0_DEV_MODE:-} URL=${SEQUENCER_URL:-} SECRET_FILE=${SESSION_SECRET_FILE:-} PAYER=${PAYER:-} TOKEN=${TOKEN_PROGRAM:-} ORACLE=${ORACLE_PROGRAM:-} HOST=${HOST_PROGRAM:-} RELAY=${RELAY_PROGRAM:-} ENGINE=${ENGINE_PROGRAM:-} LEAD=${DIRECT_LEAD_S:-} SECOND=${DIRECT_SECOND_BID:-} T2=${TIER2_MAX_AGE_MS:-}/${TIER2_SPACING_MS:-}/${TIER2_GRACE_MS:-}/${TIER2_GRACE_MIN_GAP_MS:-}/${TIER2_WAIT_LIMIT_S:-} W=${TIER2_TWAP_WINDOW_MS:-} S=${TIER2_STALE_BID_MAX_AGE_MS:-}" >> "$STUB_LOG"
 [[ -f "$STUB_DIR/leak" ]] && cat "${SESSION_SECRET_FILE:-/dev/null}"
 n="$(( $(cat "$STUB_DIR/n_block" 2>/dev/null || echo 100) + 1 ))"; echo "$n" > "$STUB_DIR/n_block"
 echo "first step                 tx aa$n block $n cycles 1 gas_limit 1 max_fee 9 fee        10"
@@ -84,6 +84,7 @@ if [[ -f "$STUB_DIR/fail.$ex" ]]; then echo "boom" >&2; exit 1; fi
 case "$ex" in
   system) echo "scan ok: 2 auctions" ;;
   tier2) echo "health_cap ok: 1"; echo "chunks ok: 1"; echo "delay ok: 1" ;;
+  direct) [[ -f "$STUB_DIR/direct_public" ]] || echo "public ok: x"; echo "direct ok: bid a claim b" ;;
 esac
 [[ -f "$STUB_DIR/nocomplete.$ex" ]] || echo "$ex complete"
 EOF
@@ -94,7 +95,7 @@ chmod +x "$BIN/wallet" "$BIN/cargo"
 new_case() {
   local g
   CASE="$T/$1"; STUB="$CASE/stub"; STATE="$CASE/state"; OUT="$CASE/out"
-  mkdir -p "$STUB" "$CASE/home" "$CASE/wallet" "$CASE/guests"
+  mkdir -p "$STUB" "$CASE/home" "$CASE/wallet" "$CASE/guests" "$CASE/token-guests"
   : > "$STUB/log"
   echo 1000000000 > "$STUB/balance"
   write_probe "$BLOCK1" 60000 120000
@@ -104,6 +105,9 @@ new_case() {
     head -c "$([[ "$g" == engine ]] && echo 200000 || echo 1000)" /dev/zero > "$CASE/guests/$g"
     cp "$CASE/guests/$g" "$CASE/guests/$g.bin"
   done
+  # The Logos token's guest is the one to deploy; our earlier token's, still built beside the others, never is.
+  head -c 150000 /dev/zero > "$CASE/token-guests/token"
+  cp "$CASE/token-guests/token" "$CASE/token-guests/token.bin"
   CASE_ENV=()
 }
 
@@ -132,7 +136,7 @@ write_wallet_config() {
 run_raw() {
   env -i PATH="$BIN:/usr/local/bin:/usr/bin:/bin" HOME="$CASE/home" ENV_SH=/nonexistent \
     STUB_DIR="$STUB" STUB_LOG="$STUB/log" LEE_WALLET_HOME_DIR="$CASE/wallet" PAYER=Public/PayerAccount1 \
-    GUESTS_DIR="$CASE/guests" ${CASE_ENV[@]+"${CASE_ENV[@]}"} bash "$SCRIPT" "$@" > "$OUT" 2>&1 < /dev/null
+    GUESTS_DIR="$CASE/guests" TOKEN_GUESTS_DIR="$CASE/token-guests" ${CASE_ENV[@]+"${CASE_ENV[@]}"} bash "$SCRIPT" "$@" > "$OUT" 2>&1 < /dev/null
   RC=$?
 }
 # run_ts ARGS...: run_raw with the stub URL and this case's state dir.
@@ -465,6 +469,7 @@ a_full_run_completes_and_summarises() {
   expect_file_has "$run/summary.md" "| done | 101 | 102 | 2 | 20 |"
   expect_eq "$(grep -c . "$run/balances.tsv")" 9 "balance rows (header + before and after for four stages)"
   expect_no_log "account new .*Private"
+  expect_no_log "^example direct "
   [[ -f "$run/deploy.log" ]] || fail "no deploy.log"
   grep -q "wallet" "$run/slice.log" && fail "wallet output outside deploy.log"
   return 0
@@ -560,6 +565,51 @@ missing_pieces_exit_4() {
   run_ts --preflight-only
   expect_rc 4; expect_out "never creates a wallet"
   expect_no_log "wallet"
+}
+
+the_logos_token_is_deployed_and_ours_never() {
+  local segs
+  run_ts --send --stages deploy
+  expect_rc 0
+  expect_log "deploy --elf .*/token-guests/token.bin"
+  expect_no_log "deploy --elf .*[^-]guests/token.bin"
+  segs="$(grep 'deploy --elf .*/token.bin' "$STUB/log" | sed 's/.*--segments \(.*\) --payer.*/\1/' | wc -w)"
+  [[ "$segs" == 2 ]] || fail "the 150000-byte token needs 2 segments, got $segs"
+}
+
+a_missing_logos_token_guest_exits_4() {
+  rm "$CASE/token-guests/token.bin"
+  run_ts --preflight-only
+  expect_rc 4; expect_out "token-guests/token"
+}
+
+with_prover() { printf '#!/bin/sh\n' > "$CASE/r0vm"; chmod +x "$CASE/r0vm"; CASE_ENV+=("RISC0_SERVER_PATH=$CASE/r0vm"); }
+
+# The private bid runs only when it is named, proves for real, and has the other stages' settings.
+the_direct_stage_proves_for_real_and_only_when_named() {
+  with_prover
+  run_ts --send --stages deploy,slice,direct
+  expect_rc 0
+  expect_log "^example slice .* DEV=1 .* LEAD= SECOND= "
+  expect_log "^example direct RUN_TAG=tn[0-9TZ]+ .* DEV=0 .*SECRET_FILE=.*/session.secret .* LEAD=3600 SECOND=1 "
+  [[ -f "$(run_dir)/done.direct" ]] || fail "no done.direct"
+}
+
+the_direct_stage_takes_its_settings_and_needs_its_checks() {
+  with_prover
+  CASE_ENV+=(DIRECT_LEAD_S=5400 DIRECT_SECOND_BID=0)
+  touch "$STUB/direct_public"
+  run_ts --send --stages deploy,direct
+  expect_rc 1
+  expect_log "^example direct .* LEAD=5400 SECOND=0 "
+  expect_out "no 'public ok: '"
+  [[ ! -f "$(run_dir)/done.direct" ]] || fail "done.direct without its check"
+}
+
+the_direct_stage_without_a_prover_exits_4() {
+  run_ts --send --stages deploy,direct
+  expect_rc 4; expect_out "r0vm"
+  expect_no_log "deploy"
 }
 
 a_leaked_secret_is_detected() {
@@ -804,6 +854,9 @@ TESTS=(
   a_full_run_completes_and_summarises a_missing_completion_line_fails_the_stage
   resume_refuses_while_the_run_is_locked resume_refuses_another_node_or_chain
   resume_refuses_a_recorded_program_the_node_lacks usage_errors_exit_2 missing_pieces_exit_4
+  the_logos_token_is_deployed_and_ours_never a_missing_logos_token_guest_exits_4
+  the_direct_stage_proves_for_real_and_only_when_named the_direct_stage_takes_its_settings_and_needs_its_checks
+  the_direct_stage_without_a_prover_exits_4
   a_leaked_secret_is_detected a_deploy_that_landed_unrecorded_is_recorded_not_resent
   a_pending_deploy_not_on_the_node_blocks_a_plain_resume a_pending_deploy_is_resent_when_stages_name_deploy
   a_pending_deploy_the_probe_cannot_read_blocks_resume a_recorded_program_the_probe_cannot_read_exits_7

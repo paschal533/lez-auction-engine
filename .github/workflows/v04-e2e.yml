@@ -27,10 +27,10 @@ concurrency:
 jobs:
   v04-e2e:
     runs-on: ubuntu-22.04
-    # First hosted run (cold LEZ cache) took 59m30s; step budgets sum to 270, about twice each measured step
+    # First hosted run (cold LEZ cache) took 59m30s; step budgets sum to 300, about twice each measured step
     # (tier2: about 29 min of 15 s blocks by estimate, budget 45; private: 8m32s of blocks
-    # on a Linux machine on 2026-12-24, budget 40).
-    timeout-minutes: 285
+    # on a Linux machine on 2026-12-24, budget 40; direct: budget 30).
+    timeout-minutes: 315
     env:
       RISC0_DEV_MODE: "0"
     steps:
@@ -84,7 +84,7 @@ jobs:
             ~/lez-target/lez-v041/release/sequencer_service
             ~/lez-target/lez-v041/release/wallet
           key: lez-v041-${{ hashFiles('v04/scripts/e2e.sh', 'v04/rust-toolchain.toml') }}-ubuntu-22.04-v1
-      # e2e.sh takes one stage per call, so `deploy slice system tier2 private` cannot be one step. `all` would wipe
+      # e2e.sh takes one stage per call, so `deploy slice system tier2 private direct` cannot be one step. `all` would wipe
       # the sequencer `up` started (and refuses to run beside it), so the stages run separately.
       - name: deploy the guests
         timeout-minutes: 30
@@ -115,13 +115,17 @@ jobs:
         timeout-minutes: 40
         env: { E2E_HOME: "${{ runner.temp }}/e2e-private" }
         run: v04/scripts/e2e.sh private
+      - name: direct
+        timeout-minutes: 30
+        env: { E2E_HOME: "${{ runner.temp }}/e2e-private" }
+        run: v04/scripts/e2e.sh direct
       - name: stop the sequencer
         if: always()
         run: v04/scripts/e2e.sh down
       - name: e2e summary
         if: always()
         run: |
-          for f in e2e/sequencer e2e/slice e2e/system e2e/tier2 e2e-private/sequencer e2e-private/private; do
+          for f in e2e/sequencer e2e/slice e2e/system e2e/tier2 e2e-private/sequencer e2e-private/private e2e-private/direct; do
             { echo "### $f.log (last 50 lines)"; echo '```'; tail -n 50 "$RUNNER_TEMP/$f.log" 2>/dev/null || echo "missing $f.log"; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
           done
       # Explicit files only: never $E2E_HOME itself (the wallet directory holds the throwaway keys).
@@ -137,4 +141,5 @@ jobs:
             ${{ env.E2E_HOME }}/programs.env
             ${{ runner.temp }}/e2e-private/sequencer.log
             ${{ runner.temp }}/e2e-private/private.log
+            ${{ runner.temp }}/e2e-private/direct.log
           if-no-files-found: warn

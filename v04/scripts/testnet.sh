@@ -1,16 +1,17 @@
 #!/usr/bin/env bash
-# The v0.4 auction engine examples (slice, system, tier2) on a public LEZ v0.4 testnet, as a
+# The v0.4 auction engine examples (slice, system, tier2, direct) on a public LEZ v0.4 testnet, as a
 # resumable run (Plan 15). Inside Linux or WSL, from anywhere:
 #   v04/scripts/testnet.sh --preflight-only     read-only checks, sends nothing
 #   v04/scripts/testnet.sh --send               deploy the five guests, then run the stages
 #   v04/scripts/testnet.sh --resume RUN_DIR     continue an interrupted --send run
 #   v04/scripts/testnet.sh --verify RUN_DIR     read-only: each program the run recorded holds, on the
 #                                               node, the image id of the local guest of that name
-# NOT UPDATED FOR THE LOGOS TOKEN: since PR #28 the engine runs on upstream's token, and this script still
-# deploys our earlier one. Do not use --send until it is ported. Runs recorded before PR #28 are unaffected.
+# The token it deploys is the Logos token the engine runs on (lez-programs at the commit pinned in
+# v04/Cargo.toml), as e2e.sh does. Runs recorded before PR #28 deployed our earlier token; do not resume them.
 # Options:
-#   --stages LIST        comma-separated subset of deploy,slice,system,tier2 (default all, always run
-#                        in that order). With --resume, naming a stage that has a log but no done
+#   --stages LIST        comma-separated subset of deploy,slice,system,tier2,direct, always run in that
+#                        order (default all but direct, the private bid in one transaction: it makes
+#                        seven real proofs of 10 to 40 minutes each and needs about 10 GB of free memory). With --resume, naming a stage that has a log but no done
 #                        marker re-runs it under the next tag suffix (-r2, -r3, ...).
 #   --state-dir DIR      default $HOME/lez-target/testnet-v04, or TESTNET_STATE_DIR; not under /mnt
 #   --url URL            default https://testnet.lez.logos.co, or TESTNET_URL
@@ -29,6 +30,8 @@
 #   TESTNET_URL, TESTNET_STATE_DIR  see the options
 #   GUESTS_DIR           the built guests (default $CARGO_TARGET_DIR/riscv-guest/methods/v04-guests/
 #                        riscv32im-risc0-zkvm-elf/release, CARGO_TARGET_DIR default ~/lez-target/v041)
+#   TOKEN_GUESTS_DIR     the built Logos token guest (default $CARGO_TARGET_DIR/riscv-guest/token-methods/
+#                        token-guest/riscv32im-risc0-zkvm-elf/release; building the examples builds it)
 #   WALLET_BIN           the LEZ v0.4.1 wallet (default: wallet on PATH)
 #   ENV_SH               sourced first if it is a file (default ~/lez-spikes/s1/env.sh), as e2e.sh
 #   TIER2_MAX_AGE_MS, TIER2_SPACING_MS, TIER2_GRACE_MS, TIER2_GRACE_MIN_GAP_MS, TIER2_TWAP_WINDOW_MS,
@@ -40,6 +43,9 @@
 #   SLACK_MS             the engine's clock slack for the run, a whole number in 1000..=300000 (300000 is
 #                        the engine's maximum). Unset: the probe's largest gap + 60000, capped at 300000.
 #                        Fixed in run.env when the run starts and reused unchanged by --resume.
+#   DIRECT_LEAD_S        the direct stage: how far ahead its bid is proved, in seconds (default 3600; a proof
+#                        that takes longer loses its bid, and only time). The proofs are made here.
+#   DIRECT_SECOND_BID    0 leaves out the direct stage's second bid, one proof less (default 1)
 #   CONFIRM_DEPTH        how many later blocks a sent transaction's block needs before the examples
 #                        count the transaction as landed, a whole number in 0..=64 (default 16). The
 #                        public testnet has replaced blocks it had already served, so the first block
@@ -59,7 +65,10 @@
 # --stages names deploy, which sends it again); "unknown" is exit 10. A lock on the state dir keeps
 # two runs (and so one payer) from sending at once. Only the
 # wallet's own output goes to deploy.log; nothing written there or elsewhere holds the session secret.
-# Nothing is deleted. The stages need no proof (RISC0_DEV_MODE=1): they send public transactions.
+# Nothing is deleted. All stages but direct send public transactions, which need no proof
+# (RISC0_DEV_MODE=1). direct proves for real (RISC0_DEV_MODE=0), on this machine and nowhere else: a
+# proving service would see the bidder's private accounts. What it publishes is what the example's
+# own text says; its two private key sets derive from session.secret.
 #
 # --verify RUN_DIR needs no wallet and no PAYER, takes no lock and sends nothing: it runs the probe once
 # with the run's recorded program ids and PRINT_LOCAL_IMAGE_IDS=1, and compares, for token, oracle,
@@ -108,7 +117,8 @@ WAIT_LIMIT_CAP_S=3600
 # lee/program_loader MAX_SEGMENT_DATA_LEN: the loader stores a user ELF in chunks of this size.
 SEGMENT_DATA_LEN=$((96 * 1024))
 GUEST_ORDER=(token oracle mock_host relay engine)
-STAGE_ORDER=(deploy slice system tier2)
+STAGE_ORDER=(deploy slice system tier2 direct)
+DEFAULT_DIRECT_LEAD_S=3600
 # The runbook's wallet settings for the public testnet. The wallet's poller is time-based: it makes
 # (max blocks - 1) rounds of (max retries + 1) lookups and one sleep of the timeout, so these give
 # 120 x (11 lookups + 30 s), a little over an hour for one transaction. On 2026-12-14 and 2026-12-15
@@ -135,6 +145,7 @@ ROOT_MARKER=".testnet-v04-state"
 RUN_MARKER=".testnet-v04-run"
 WALLET_BIN="${WALLET_BIN:-wallet}"
 GUESTS_DIR="${GUESTS_DIR:-${CARGO_TARGET_DIR:-$HOME/lez-target/v041}/riscv-guest/methods/v04-guests/riscv32im-risc0-zkvm-elf/release}"
+TOKEN_GUESTS_DIR="${TOKEN_GUESTS_DIR:-${CARGO_TARGET_DIR:-$HOME/lez-target/v041}/riscv-guest/token-methods/token-guest/riscv32im-risc0-zkvm-elf/release}"
 
 MODE=""; RESUME_DIR=""; URL_ARG=""; STATE_ARG=""; STAGES_ARG=""; STAGES_SET=0; ALLOW_SLOW=0
 RUN=""; ROOT=""; URL=""; BLOCK1=""; PROBE=""; GAP_P50=""; GAP_MAX=""
@@ -151,6 +162,9 @@ program_var() {
     relay) echo RELAY_PROGRAM ;; engine) echo ENGINE_PROGRAM ;;
   esac
 }
+
+# The raw ELF of a guest this script deploys; the token is the Logos token's, built by its own package.
+guest_elf() { if [[ "$1" == token ]]; then echo "$TOKEN_GUESTS_DIR/token"; else echo "$GUESTS_DIR/$1"; fi; }
 
 set_mode() { [[ -z "$MODE" ]] || die 2 "$USAGE"; MODE="$1"; }
 
@@ -172,7 +186,7 @@ parse_args() {
   [[ -n "$MODE" ]] || die 2 "$USAGE"
 }
 
-# STAGES: the named (or all) stages in the fixed order. An unknown name or an empty list is exit 2.
+# STAGES: the named stages (or all but direct) in the fixed order. An unknown name or an empty list is exit 2.
 select_stages() {
   local want="deploy,slice,system,tier2" s given=()
   (( STAGES_SET == 0 )) || want="$STAGES_ARG"
@@ -227,6 +241,10 @@ setup_new() {
 
 check_tools() {
   local t missing=()
+  # The proofs of the direct stage need the prover itself.
+  if in_list direct "${PENDING[@]}" && [[ ! -x "${RISC0_SERVER_PATH:-}" ]]; then
+    command -v r0vm > /dev/null 2>&1 || missing+=(r0vm)
+  fi
   for t in "$WALLET_BIN" cargo python3 flock realpath stat od awk tee paste; do
     command -v "$t" > /dev/null 2>&1 || missing+=("$t")
   done
@@ -236,12 +254,12 @@ check_tools() {
 check_guests() {
   local g missing=()
   for g in "${GUEST_ORDER[@]}"; do
-    [[ -f "$GUESTS_DIR/$g" && -f "$GUESTS_DIR/$g.bin" ]] || missing+=("$g")
+    [[ -f "$(guest_elf "$g")" && -f "$(guest_elf "$g").bin" ]] || missing+=("$(guest_elf "$g")")
   done
-  [[ ${#missing[@]} -eq 0 ]] || die 4 "missing guests in $GUESTS_DIR: ${missing[*]} (cargo build -p methods)"
+  [[ ${#missing[@]} -eq 0 ]] || die 4 "missing guests: ${missing[*]} (cargo build -p methods, and -p sdk --features session --example slice for the token)"
 }
 
-segments_for() { echo $(( ($(stat -c %s "$GUESTS_DIR/$1") + SEGMENT_DATA_LEN - 1) / SEGMENT_DATA_LEN )); }
+segments_for() { echo $(( ($(stat -c %s "$(guest_elf "$1")") + SEGMENT_DATA_LEN - 1) / SEGMENT_DATA_LEN )); }
 
 # What differs in the wallet config, empty when it carries the URL and the runbook poll values.
 wallet_config_problems() {
@@ -617,10 +635,10 @@ deploy_one() {
     seg="$(new_public)" && [[ -n "$seg" ]] || return 1
     segs+=("$seg")
   done
-  note "deploy $g: $(stat -c %s "$GUESTS_DIR/$g.bin") bytes, $n segment(s), program $header" >&2
+  note "deploy $g: $(stat -c %s "$(guest_elf "$g").bin") bytes, $n segment(s), program $header" >&2
   # Recorded before the send: if the wallet times out or the run dies, --resume asks the node.
   printf 'PENDING_%s=%s\n' "$(program_var "$g")" "${header#Public/}" >> "$RUN/pending.env"
-  wallet_logged program-loader deploy --elf "$GUESTS_DIR/$g.bin" --header "$header" --segments "${segs[@]}" \
+  wallet_logged program-loader deploy --elf "$(guest_elf "$g").bin" --header "$header" --segments "${segs[@]}" \
     --payer "$PAYER" > /dev/null || return 1
   echo "${header#Public/}"
 }
@@ -645,6 +663,9 @@ build_stage_env() {
     "INCLUSION_TIMEOUT_S=$(env_get INCLUSION_TIMEOUT_S)" "CONFIRM_DEPTH=$(env_get CONFIRM_DEPTH)" "TIMED_RESENDS=$TIMED_RESENDS" "SLACK_MS=$(env_get SLACK_MS)"
     "CLOCK_GRANULARITY_MS=$(env_get CLOCK_GRANULARITY_MS)" "RISC0_DEV_MODE=1" "LEE_WALLET_HOME_DIR=$LEE_WALLET_HOME_DIR")
   mapfile -t -O "${#STAGE_ENV[@]}" STAGE_ENV < "$RUN/programs.env"
+  if [[ "$s" == direct ]]; then
+    STAGE_ENV+=("RISC0_DEV_MODE=0" "DIRECT_LEAD_S=${DIRECT_LEAD_S:-$DEFAULT_DIRECT_LEAD_S}" "DIRECT_SECOND_BID=${DIRECT_SECOND_BID:-1}")
+  fi
   [[ "$s" == tier2 ]] || return 0
   for key in TIER2_MAX_AGE_MS TIER2_SPACING_MS TIER2_GRACE_MS TIER2_GRACE_MIN_GAP_MS TIER2_TWAP_WINDOW_MS \
       TIER2_STALE_BID_MAX_AGE_MS TIER2_WAIT_LIMIT_S; do
@@ -658,6 +679,10 @@ check_completion() {
   grep -q "^$s complete\$" "$log" || { echo "testnet: no '$s complete' in $log" >&2; return 1; }
   case "$s" in
     system) grep -q '^scan ok: ' "$log" || { echo "testnet: no 'scan ok:' in $log" >&2; return 1; } ;;
+    direct)
+      for pat in 'public ok: ' 'direct ok: bid '; do
+        grep -q "^$pat" "$log" || { echo "testnet: no '$pat' in $log" >&2; return 1; }
+      done ;;
     tier2)
       for pat in 'health_cap ok: ' 'chunks ok: ' 'delay ok: '; do
         grep -q "^$pat" "$log" || { echo "testnet: no '$pat' in $log" >&2; return 1; }
@@ -696,7 +721,7 @@ run_stage() {
 
 build_examples() {
   note "building the examples (build.log)"
-  ( cd "$V04" && env -u LEE_WALLET_PASSWORD cargo build -q --locked -p sdk --features session --example slice --example system --example tier2 ) \
+  ( cd "$V04" && env -u LEE_WALLET_PASSWORD cargo build -q --locked -p sdk --features session --example slice --example system --example tier2 --example direct ) \
     > "$RUN/build.log" 2>&1 || die 1 "building the examples failed (see $RUN/build.log)"
 }
 
@@ -716,7 +741,7 @@ summary_programs() {
     var="$(program_var "$g")"
     id="$(sed -n "s/^$var=//p" "$RUN/programs.env" | tail -n 1)"
     bytes="?"; segs="?"
-    if [[ -f "$GUESTS_DIR/$g" ]]; then bytes="$(stat -c %s "$GUESTS_DIR/$g")"; segs="$(segments_for "$g")"; fi
+    if [[ -f "$(guest_elf "$g")" ]]; then bytes="$(stat -c %s "$(guest_elf "$g")")"; segs="$(segments_for "$g")"; fi
     printf '| %s | %s | %s | %s |\n' "$g" "${id:-not deployed}" "$bytes" "$segs"
   done
 }

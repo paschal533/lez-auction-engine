@@ -16,7 +16,7 @@ Dutch auctions with no escrow and no refunds; the only pull claim is the positio
 private `Liquidate`, private settlement, private system auctions and private leftover claims are not built
 (milestone M4).
 
-## A private bid (0.4 engine; ADR-087, ADR-093)
+## A private bid (0.4 engine; ADR-087, ADR-093, ADR-094)
 
 First built on our earlier token (PR #18) and rebuilt on the Logos token, which the engine has run on since
 PR #28 (ADR-091). How far each part is shown:
@@ -63,6 +63,30 @@ stablecoin and native money, and `Q` is where the collateral goes. The SDK (`sdk
 
 A public target for the collateral is refused with an explicit error (PRIV2). The flow is complete only when a
 read finds nothing left; a refused bid still returns the funds. Every proof pays its fee inside itself from `P`.
+
+### The bid in one transaction (ADR-094)
+
+The SDK can also bid with no one-time account (`sdk::private::direct`). One transaction carries the engine's
+public `Bid`, and its proof covers only the payment out of `P`. The bid names an alias of `P` and an alias of
+`Q`, both new for every bid, and it is proved ahead for a moment the bidder picks, so a slow prover does not
+make it late. The collateral waits at `Q`'s alias and is claimed by a later proof, or by the next bid's.
+
+Compared with the flow above:
+
+- **Gone from public view:** `F`, the two deshields, the reshields, and with them the amounts and times an
+  observer could match to the bid.
+- **Still public:** the auction, what the bid pays and receives, its time, and the two aliases. The proof names
+  an older state root, which tells roughly when it was made.
+- **The proof fixes the payment.** If the auction would charge less when the moment comes, the bid is not sent
+  and has to be proved again. The prover checks this just before it sends, so a bid that would fail costs
+  nothing unless the auction changes in the very block that takes it in. Then it costs the fee.
+- **A saved proved bid is a secret.** It holds no key, but it names `P` and `Q` next to the bid.
+- **The node you ask can learn more than the chain shows.** To make a proof the prover asks a node where the
+  notes of `P` and `Q` are in the state, and a node that logs such questions can tie the two accounts' notes to
+  each other and to whoever asks. This holds for the flow above and for the Logos wallet as well. A bid proved
+  ahead asks this once, long before it is sent, and never again before the send. Run your own node to avoid it.
+
+The flow stays: it is the shape RFP-014 asks for, and its public bid takes whatever the auction still has.
 
 ### What is public and what is not
 
@@ -142,6 +166,6 @@ other. `E2E_PROOFS=real` is the real-proof mode; it ran once, on 2026-12-24.
 | Fresh ephemeral account per operation (PRIV3, PA3) | One-time account per bid; never planned twice |
 | Reshield not skippable (PRIV1) | The collateral is paid straight to a private account; the flow reports complete only when nothing is left; a stopped reshield is reported pending with `F` and what is left |
 | Reshield target private, explicit error otherwise (PRIV2) | A public target is refused (`ReshieldTargetPublic`) |
-| Atomic token-and-gas deshield (PA2) | Not met as worded: two deshields, sequenced, with `F` opening its holding between them (R14-2, ADR-093) |
+| Atomic token-and-gas deshield (PA2) | Not met as worded: two deshields, sequenced, with `F` opening its holding between them (R14-2, ADR-093). The bid in one transaction has no deshield: one proof pays the stablecoin and the fee (ADR-094) |
 
 Evidence and status per requirement: `REQUIREMENTS.md`, rows PRIV1 to PRIV3 and PA1 to PA4.

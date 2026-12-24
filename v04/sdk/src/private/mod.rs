@@ -27,7 +27,8 @@
 //! with no proof or note in them. A plan is a secret until its transaction has settled: it names
 //! the bidder's private accounts next to `F` and carries the factors that unlink them, which the
 //! settled transaction shows only blinded. [`flow`] is the resumable state machine that orders
-//! them; it does no I/O.
+//! them; it does no I/O. [`direct`] is the other way to bid: one transaction, with its proof made
+//! ahead of time and no one-time account.
 //!
 //! No `Debug` output and no error text of this module prints a key, a seed, random bytes, an
 //! alias's factor, an opening, a presentation or a private account.
@@ -38,6 +39,7 @@
 //! was paid to and what `F` sent back are public too.
 
 mod debug;
+pub mod direct;
 pub mod flow;
 pub mod plan;
 
@@ -52,6 +54,7 @@ use lee_core::{NullifierPublicKey, encryption::ViewingPublicKey};
 
 use crate::BidArgs;
 
+pub use direct::{DirectBid, DirectStart, MAX_CLAIMS, plan_direct_bid, plan_direct_claim};
 pub use flow::{FlowState, advance};
 pub use plan::{
     Deshields, Receipt, Reshield, draw_reshields, payout, plan_deshield, plan_open_holding,
@@ -203,7 +206,7 @@ pub struct InboxFee {
 }
 
 /// How a privacy-preserving transaction pays its fee. `Debug` does not print a private payer.
-#[derive(Clone, Copy, PartialEq, Eq)]
+#[derive(Clone, Copy, PartialEq, Eq, BorshSerialize, BorshDeserialize)]
 pub enum PrivateFee {
     /// Inside the proof: the private `payer`'s native balance pays `amount` to `recipient`'s
     /// public native balance (the fee inbox) after the root call, with no refund address.
@@ -217,7 +220,7 @@ pub enum PrivateFee {
 }
 
 /// What a private account does in a transaction, which is the key its witness must hold.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, BorshSerialize, BorshDeserialize)]
 pub enum Role {
     /// Authorises its actors of these programs at the root: its authorization key.
     Spends(Vec<AccountId>),
@@ -229,7 +232,7 @@ pub enum Role {
 
 /// A private account a proof witnesses. Its pre-state and membership proof are the prover's:
 /// the plan does not know them. `Debug` prints only the role and how many openings.
-#[derive(Clone, PartialEq, Eq)]
+#[derive(Clone, PartialEq, Eq, BorshSerialize, BorshDeserialize)]
 pub struct PrivateAccount {
     pub account: AccountId,
     pub role: Role,
@@ -240,14 +243,14 @@ pub struct PrivateAccount {
 /// An alias a transaction binds to its account, so that a public transaction can pay it: the note
 /// it publishes gives the alias back to the key set's viewing key and to nobody else. `Debug`
 /// prints none of it.
-#[derive(Clone, PartialEq, Eq)]
+#[derive(Clone, PartialEq, Eq, BorshSerialize, BorshDeserialize)]
 pub struct Binding {
     pub keys: PrivateKeys,
     pub opening: [u8; 32],
 }
 
 /// How a privacy-preserving transaction starts. `Debug` prints only which.
-#[derive(Clone, PartialEq, Eq)]
+#[derive(Clone, PartialEq, Eq, BorshSerialize, BorshDeserialize)]
 pub enum Entry {
     /// `message` to `to`: a token `Message` at a token actor, a `native_token::Message` at a
     /// native balance.
@@ -270,7 +273,7 @@ impl Entry {
 
 /// One privacy-preserving transaction before it is proved. `Debug` prints the asset, the public
 /// signers and how many of each part it has.
-#[derive(Clone, PartialEq, Eq)]
+#[derive(Clone, PartialEq, Eq, BorshSerialize, BorshDeserialize)]
 pub struct PrivatePlan {
     /// What it moves.
     pub asset: Asset,
@@ -281,12 +284,18 @@ pub struct PrivatePlan {
     pub signer_marks: Vec<Actor>,
     /// The public accounts that sign; empty for a transaction with no public signer.
     pub signers: Vec<AccountId>,
+    /// Aliases of private accounts that authorise a public program, as a signer does: the proof
+    /// answers for each. They are public.
+    pub private_signers: Vec<Actor>,
     /// Admission evidence the transaction carries.
     pub evidence: Vec<PublicAccountEvidence>,
     /// The accounts the simulation admits besides seed-granted ones; `None`: any.
     pub admitted: Option<Vec<AccountId>>,
     /// The private accounts the proof witnesses.
     pub private: Vec<PrivateAccount>,
+    /// Published messages its private accounts receive before it starts, besides
+    /// [`Entry::Claim`]'s own.
+    pub also_claimed: Vec<MessageBody>,
     /// How private senders present themselves; every actor not listed is canonical.
     pub presented: Vec<(Actor, SenderPresentation)>,
     /// Messages to these actors are promoted into the proof (a credit to a private account).

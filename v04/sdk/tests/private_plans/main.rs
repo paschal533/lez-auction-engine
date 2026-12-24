@@ -8,6 +8,7 @@
 //! The key sets are `lee`'s test keys; the SDK takes only their public halves ([`PrivateKeys`]).
 
 mod deshield;
+mod direct;
 mod flow;
 mod printed;
 mod reshield;

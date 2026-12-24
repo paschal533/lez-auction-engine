@@ -26,7 +26,7 @@ Every decision (pricing, fills, rounding, the auction state machine) lives in `a
 
 **A Basecamp app that runs the whole story.** [`apps/auctions`](apps/auctions) is a `ui_qml` app over its own [core module](modules/auction_engine), with screens for live auctions, positions at risk, settled auctions, system auctions and developer tools. A scripted run drives it through [172 steps](apps/auctions/tests/story.mjs) in Basecamp, from a liquidation to a debt auction and the host freeze, and compares its figures with the CLI ([record](docs/architecture/basecamp-app.md)). It installs as `.lgx` packages in a Basecamp profile. The app and the CLI run on the v0.2.4 engine and have not moved to 0.4 yet.
 
-**Private bids.** The 0.4 SDK moves funds from a private account to a one-time public account, bids from it, and has the engine pay the collateral straight to a second private account ([`sdk::private`](v04/sdk/src/private), ADR-093). What the bid did not spend goes back to the first one. An observer can't see which private owner funded the bid or who holds the collateral afterwards. Amounts and timing stay public ([privacy](docs/PRIVACY.md)). It runs on the Logos token, like the engine. The whole flow has run on a standalone sequencer, with development-mode proofs and once with real ones, and not on hosted CI on this token yet.
+**Private bids.** The 0.4 SDK moves funds from a private account to a one-time public account, bids from it, and has the engine pay the collateral straight to a second private account ([`sdk::private`](v04/sdk/src/private), ADR-093). What the bid did not spend goes back to the first one. An observer can't see which private owner funded the bid or who holds the collateral afterwards. Amounts and timing stay public ([privacy](docs/PRIVACY.md)). The SDK can also place the bid in one private transaction with no one-time account, proved ahead for a moment the bidder picks (ADR-094). Both run on the Logos token, like the engine, and both have run on a standalone sequencer, with development-mode proofs and once with real ones, and not on hosted CI on this token yet.
 
 **Fairer, safer liquidations on the 0.4 engine:**
 
@@ -182,7 +182,7 @@ The design note for the 0.4 engine, with the full instruction-by-instruction map
 - **Formal verification.** Eight Kani proofs are written and none has been run.
 - **The core module, CLI and Basecamp app on 0.4.** They still use `lez_core` 0.4.1 and the v0.2.4 engine.
 - **More of the 0.4 engine on the public testnet.** The surplus and debt auctions and the features in the table above have only run on standalone 0.4 sequencers, and the program addresses of the public run are not in this repository yet.
-- **Private liquidation and settlement.** Only the bid has a private path. It has run with real proofs once, on a local sequencer, where each proof took 10 to 20 minutes on four cores. It is not in the CLI or the app.
+- **Private liquidation and settlement.** Only the bid has a private path. Both of its forms have run with real proofs once, on a local sequencer. A proof took 10 to about 30 minutes on four cores, and the form that bids in one transaction is proved ahead so that this does not make the bid late. It is not in the CLI or the app.
 - **Two collateral types and many auctions at once on 0.4.** Both are tested on v0.2.4 only, with one instance per collateral type.
 - **An existing protocol token on 0.4.** The 0.4 engine creates its own at `Init`. RFP-014 also asks for an existing mintable token, which v0.2.4 accepts.
 - **A way to replace the admin.** The 0.4 engine has none.
@@ -209,7 +209,7 @@ These follow the [RFP-014](https://github.com/logos-co/rfp/blob/master/RFPs/RFP-
 |---|---|
 | **0.4 engine** (`v04/`, LEZ v0.4.1) | Liquidation, bids, leftover claims, surplus and debt auctions, `settle_debt`, `check_solvency` with the host freeze, and the admin setters. Runs on the Logos token program (PR #28). The sequencer runs use our own oracle and a mock host that implements the F7 host interface; the in-process tests in `v04/upstream_host_tests` run it against the Logos 0.4 stablecoin with our four patches. |
 | **0.4 SDK** (`v04/sdk`) | A plan per instruction, simulate then send with a fitted gas limit, block-level confirmation and a scanner. |
-| **Private bid** (`v04`) | An SDK flow on the Logos token: deshield from the bidder's private account to a one-time public account, an ordinary public bid from that account whose collateral the engine pays to a private alias, a private claim, then the rest goes back (ADR-093). The whole flow has run on a standalone sequencer, with development-mode proofs and once with real ones, and not on hosted CI on this token yet. Amounts and timing stay public ([PRIVACY.md](docs/PRIVACY.md)). |
+| **Private bid** (`v04`) | An SDK flow on the Logos token: deshield from the bidder's private account to a one-time public account, an ordinary public bid from that account whose collateral the engine pays to a private alias, a private claim, then the rest goes back (ADR-093). Or one private transaction that bids, proved ahead of its moment (ADR-094). Both have run on a standalone sequencer, with development-mode proofs and once with real ones, and not on hosted CI on this token yet. Amounts and timing stay public ([PRIVACY.md](docs/PRIVACY.md)). |
 | **v0.2.4 engine** (root workspace) | The `auction_engine` program (17 instructions) and three hooks for the upstream stablecoin, exported as a patch series. Ran on the public v0.2.4 legacy testnet on 2026-10-17. |
 | **CLI** (`cli/`) | `auction-cli`, on the v0.2.4 engine. |
 | **Basecamp app** (`apps/auctions`, `modules/auction_engine`) | A `ui_qml` app and its core module, on the v0.2.4 engine. A scripted run drives the whole demo as 172 UI steps. |
@@ -229,8 +229,8 @@ All commands run from the repository root, on Linux or WSL Ubuntu, with Rust fro
 **0.4 engine: end to end on a standalone LEZ v0.4.1 sequencer**
 
 ```bash
-v04/scripts/e2e.sh        # stages: up, deploy, slice, system, tier2, private, down
-                          # the private stage proves in risc0 dev mode unless E2E_PROOFS=real
+v04/scripts/e2e.sh        # stages: up, deploy, slice, system, tier2, private, direct, down
+                          # the private and direct stages prove in risc0 dev mode unless E2E_PROOFS=real
 ```
 
 **v0.2.4 engine: one-command demo**
@@ -257,7 +257,7 @@ Counted from the source by `scripts/count-tests.py`, one row per area. CI fails 
 <!-- test-counts:begin -->
 | Area | Tests |
 |---|---:|
-| 0.4 engine (v04/) | 1025 |
+| 0.4 engine (v04/) | 1050 |
 | v0.2.4 programs | 851 |
 | Shared crates | 344 |
 | CLI | 85 |
@@ -265,7 +265,7 @@ Counted from the source by `scripts/count-tests.py`, one row per area. CI fails 
 | Basecamp QML | 162 |
 | Core module C++ | 51 |
 | Python tooling | 118 |
-| **Total** | 2644 |
+| **Total** | 2669 |
 <!-- test-counts:end -->
 
 424 of the tests in the v0.2.4 row came with the Logos code we vendored (stablecoin, token and oracle, commit `2c0beed`).

@@ -93,6 +93,8 @@ pub struct Call {
     pub root: TransactionEntry<MessageBody>,
     /// The position in the publication log of the message an `Async` root claims.
     pub claimed: Option<u64>,
+    /// Further published clear messages received by their recipients before the root runs.
+    pub also_claimed: Vec<Waiting>,
     pub public: Vec<Actor>,
     /// The public actors marked `Signer`.
     pub signer_marks: Vec<Actor>,
@@ -151,6 +153,7 @@ impl Call {
         Self {
             root,
             claimed: None,
+            also_claimed: Vec::new(),
             public: Vec::new(),
             signer_marks: Vec::new(),
             private: Vec::new(),
@@ -172,6 +175,13 @@ impl Call {
             claimed: Some(waiting.position),
             ..Self::from_entry(TransactionEntry::Async(waiting.body.clone()))
         }
+    }
+
+    /// Also receives the published clear message `waiting`, before the root.
+    #[must_use]
+    pub fn also_claim(mut self, waiting: &Waiting) -> Self {
+        self.also_claimed.push(waiting.clone());
+        self
     }
 
     #[must_use]
@@ -454,22 +464,27 @@ impl PrivateWallet {
             };
             (*actor, authority)
         });
+        let received = |body: &MessageBody, position: u64, tag: u8| MessageWitness {
+            body: body.clone(),
+            rho: None,
+            membership_proof: chain
+                .state
+                .get_proof_for_position(position)
+                .expect("a published message has a path"),
+            filler: if call.padded {
+                dummy_output(tag)
+            } else {
+                DummyOutput::default()
+            },
+        };
+        let claims: Vec<MessageWitness> = (0xD1_u8..)
+            .zip(&call.also_claimed)
+            .map(|(tag, waiting)| received(&waiting.body, waiting.position, tag))
+            .collect();
         let root = match (&call.root, call.claimed) {
             (TransactionEntry::Sync(call), _) => TransactionEntry::Sync(call.clone()),
             (TransactionEntry::Async(body), Some(position)) => {
-                TransactionEntry::Async(MessageWitness {
-                    body: body.clone(),
-                    rho: None,
-                    membership_proof: chain
-                        .state
-                        .get_proof_for_position(position)
-                        .expect("a published message has a path"),
-                    filler: if call.padded {
-                        dummy_output(0xD0)
-                    } else {
-                        DummyOutput::default()
-                    },
-                })
+                TransactionEntry::Async(received(body, position, 0xD0))
             }
             (TransactionEntry::Async(_), None) => panic!("a claim names its position"),
         };
@@ -517,7 +532,8 @@ impl PrivateWallet {
         let actions = call
             .private
             .len()
-            .saturating_add(usize::from(call.claimed.is_some()));
+            .saturating_add(usize::from(call.claimed.is_some()))
+            .saturating_add(call.also_claimed.len());
         let dummies = (0_u8..)
             .take(if call.padded {
                 PADDED_ACTIONS.saturating_sub(actions)
@@ -532,7 +548,7 @@ impl PrivateWallet {
             .collect();
         let input = ProvingInput {
             root,
-            claims: Vec::new(),
+            claims,
             fee,
             public_context: PublicExecutionContext {
                 private_signers: call.private_signers.iter().copied().collect(),
@@ -602,6 +618,7 @@ impl PrivateWallet {
                 Fee::Exempt | Fee::InProof { .. } => None,
             },
             segments: stats.segments,
+            user_cycles: stats.user_cycles,
             total_cycles: stats.total_cycles,
         })
     }
@@ -662,8 +679,9 @@ pub struct Proof {
     /// The fee payer's note if only its fee is paid.
     fallback: Option<(AccountId, Account)>,
     reserve: Option<Balance>,
-    /// The circuit's size: segments, and cycles with padding.
+    /// The circuit's size: segments, cycles of the guest's own code, and cycles with padding.
     pub segments: usize,
+    pub user_cycles: u64,
     pub total_cycles: u64,
 }
 

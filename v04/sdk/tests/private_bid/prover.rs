@@ -8,10 +8,38 @@ use harness::{
     Key,
     private_wallet::{Call, Fee, Part, PrivateWallet, Proof, Role, Waiting},
 };
-use lee::{RootCall, TransactionEntry, error::LeeError};
+use lee::{MessageBody, RootCall, TransactionEntry, error::LeeError};
 use sdk::private::{self, Entry, PrivateFee, PrivatePlan};
 
 use harness::Chain;
+
+/// The published message `body` that one of `plan`'s private accounts is paid with.
+fn waiting(
+    chain: &Chain,
+    wallet: &PrivateWallet,
+    plan: &PrivatePlan,
+    body: &MessageBody,
+) -> Result<Waiting, LeeError> {
+    plan.private
+        .iter()
+        .flat_map(|part| part.openings.iter().map(|opening| (part.account, opening)))
+        .flat_map(|(account, opening)| wallet.unclaimed(chain, account, opening))
+        .find(|waiting| waiting.body == *body)
+        .ok_or_else(|| LeeError::InvalidInput("nothing to claim".to_owned()))
+}
+
+/// Proves `plan` on `chain` (dev mode) and settles nothing.
+///
+/// # Errors
+/// The refusal while proving.
+pub fn prove(
+    chain: &Chain,
+    wallet: &mut PrivateWallet,
+    plan: &PrivatePlan,
+) -> Result<Proof, LeeError> {
+    let call = call(chain, wallet, plan)?;
+    wallet.prove(chain, &call, &[])
+}
 
 fn call(chain: &Chain, wallet: &PrivateWallet, plan: &PrivatePlan) -> Result<Call, LeeError> {
     let mut call = match &plan.entry {
@@ -19,17 +47,14 @@ fn call(chain: &Chain, wallet: &PrivateWallet, plan: &PrivatePlan) -> Result<Cal
             to: *to,
             message: message.clone(),
         })),
-        Entry::Claim(body) => {
-            let payee = plan.private.first().expect("a claim's payee comes first");
-            let opening = payee.openings.first().expect("a claim opens its alias");
-            let waiting: Waiting = wallet
-                .unclaimed(chain, payee.account, opening)
-                .into_iter()
-                .find(|waiting| waiting.body == *body)
-                .ok_or_else(|| LeeError::InvalidInput("nothing to claim".to_owned()))?;
-            Call::claim(&waiting)
-        }
+        Entry::Claim(body) => Call::claim(&waiting(chain, wallet, plan, body)?),
     };
+    call.also_claimed = plan
+        .also_claimed
+        .iter()
+        .map(|body| waiting(chain, wallet, plan, body))
+        .collect::<Result<_, _>>()?;
+    call.private_signers = plan.private_signers.clone();
     call.public = plan.public.clone();
     call.signer_marks = plan.signer_marks.clone();
     call.private = plan

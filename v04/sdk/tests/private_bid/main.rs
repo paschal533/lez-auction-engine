@@ -17,6 +17,7 @@
 mod attacks;
 mod bench;
 mod checks;
+mod direct;
 mod driver;
 mod prover;
 mod stops;

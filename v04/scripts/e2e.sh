@@ -31,14 +31,20 @@
 #      holds; it checks that F paid its own bid and ends empty, and that the wallet's rescan finds
 #      both private accounts as they should be (expects "private ok:" and "private complete"; its
 #      key sets derive from the wallet's seed, so the stage runs once per `up`),
-#  10. stop the sequencer by its exact process name.
+#  10. run the `direct` example (ADR-094): the private bid in one transaction, proved for a moment
+#      ahead, saved, picked up by a prover that reads the wallet's accounts from the chain, and sent
+#      when its moment comes; a second bid claims in its own proof what the first one won; then the
+#      last claim. It checks that no transaction names the bidder and that no two share a bid's
+#      alias (expects "public ok:", "direct ok:" and "direct complete"; once per `up`, like the
+#      private stage),
+#  11. stop the sequencer by its exact process name.
 # `e2e.sh` (or `e2e.sh all`) runs every step; `up`, `deploy`, `slice`, `system`, `tier2`, `private`,
-# `down` run them in stages. Exits non-zero on any failed step. Runs locally and on hosted CI
+# `direct`, `down` run them in stages. Exits non-zero on any failed step. Runs locally and on hosted CI
 # (.github/workflows/v04-e2e.yml, which runs the stages as separate steps): it needs a few GB of
 # LEZ build and about 75 minutes of 15 s blocks (the tier2 stage alone about 29, including the 4 minute delay
 # wait: 60 s of slack plus the 180 s delay; estimates; the private stage took 8m32s in dev mode on 2026-12-24).
 #
-# Proofs (the private stage): E2E_PROOFS=dev (the default) proves in risc0 dev mode, which makes no
+# Proofs (the private and direct stages): E2E_PROOFS=dev (the default) proves in risc0 dev mode, which makes no
 # real proof, and `up` starts the sequencer with RISC0_DEV_MODE=1, whose verifier then accepts
 # dev-mode receipts (LEZ v0.4.1 `Proof::is_valid_for`; LEZ's own integration tests run this way).
 # E2E_PROOFS=real proves for real and starts the sequencer with dev mode off: much slower (2 h 12 min for the
@@ -54,6 +60,9 @@
 #   RUN_TAG        passed to the examples: fresh session keys per tag
 #   E2E_PROOFS     dev (default) or real: how the private stage proves, and the sequencer's
 #                  RISC0_DEV_MODE (see above)
+#   DIRECT_LEAD_S  how far ahead the direct stage proves a bid, in seconds (default 90 with dev-mode
+#                  proofs, 2700 with real ones; it must be longer than one proof takes)
+#   DIRECT_SECOND_BID  0 leaves out the direct stage's second bid
 #   SLACK_MS       passed to the examples: the config's clock slack (default 60000: a 15 s-block
 #                  sequencer needs >= 60 s of clock slack, ADR-058; the in-process harness uses 6 s)
 #   CLOCK_GRANULARITY_MS  passed to the examples: the config's clock granularity; time claims and
@@ -136,7 +145,7 @@ build_lez() {
 }
 
 build_v04() {
-  ( cd "$V04" && cargo build -p methods && cargo build -p sdk --features session --example slice --example system --example tier2 --example private )
+  ( cd "$V04" && cargo build -p methods && cargo build -p sdk --features session --example slice --example system --example tier2 --example private --example direct )
   local g elf elfs=()
   for g in "${DEPLOYED_GUESTS[@]}"; do
     elf="$(guest_elf "$g")"
@@ -218,8 +227,11 @@ run_example() {
   local log="$E2E_HOME/$1.log"
   # Tested by `if !`, so `set -e` does not abort here and the message is printed (`pipefail`
   # makes a failed example fail the pipeline even though `tee` succeeds).
-  # The private example proves in the mode the sequencer was started in (E2E_PROOFS, above).
-  if ! ( cd "$V04" && RISC0_DEV_MODE="$(dev_mode "$E2E_PROOFS")" \
+  # The private examples prove in the mode the sequencer was started in (E2E_PROOFS, above), and a
+  # real proof takes tens of minutes, which is how far ahead the direct bid must be made.
+  local lead=90
+  if [[ "$E2E_PROOFS" == real ]]; then lead=2700; fi
+  if ! ( cd "$V04" && RISC0_DEV_MODE="$(dev_mode "$E2E_PROOFS")" DIRECT_LEAD_S="${DIRECT_LEAD_S:-$lead}" \
       cargo run -q -p sdk --features session --example "$1" ) 2>&1 | tee "$log"; then
     die "the $1 example failed (log $log)"
   fi
@@ -236,6 +248,10 @@ run_example() {
   # The private example names the deshields, the bid, the claim and the reshields it sent (ADR-093).
   if [[ "$1" == private ]]; then
     grep -q '^private ok: deshield .* bid .* claim .* reshield ' "$log" || die "no 'private ok:' in $log"
+  fi
+  if [[ "$1" == direct ]]; then
+    grep -q '^public ok: ' "$log" || die "no 'public ok:' in $log"
+    grep -q '^direct ok: bid .* claim ' "$log" || die "no 'direct ok:' in $log"
   fi
 }
 
@@ -259,8 +275,9 @@ case "${1:-all}" in
     step "the system instructions"; run_example system
     step "the Tier 2 risk features"; run_example tier2
     step "the private bid"; run_example private
+    step "the private bid in one transaction"; run_example direct
     step "stop the sequencer"; stop_sequencer; trap - EXIT
-    echo "e2e: slice complete, system complete, tier2 complete, private complete" ;;
+    echo "e2e: slice complete, system complete, tier2 complete, private complete, direct complete" ;;
   # Stages, for a session that cannot hold one long command: the sequencer keeps running between
   # them (no EXIT trap); `down` stops it.
   up) up; trap - EXIT; printf 'PAYER=%s\nE2E_PROOFS=%s\n' "$PAYER" "$E2E_PROOFS" > "$E2E_HOME/programs.env" ;;
@@ -269,6 +286,7 @@ case "${1:-all}" in
   system) load_env; step "the system instructions"; run_example system; echo "e2e: system complete" ;;
   tier2) load_env; step "the Tier 2 risk features"; run_example tier2; echo "e2e: tier2 complete" ;;
   private) load_env; step "the private bid"; run_example private; echo "e2e: private complete" ;;
+  direct) load_env; step "the private bid in one transaction"; run_example direct; echo "e2e: direct complete" ;;
   down) step "stop the sequencer"; stop_sequencer ;;
-  *) echo "usage: $0 [all|up|deploy|slice|system|tier2|private|down]" >&2; exit 2 ;;
+  *) echo "usage: $0 [all|up|deploy|slice|system|tier2|private|direct|down]" >&2; exit 2 ;;
 esac

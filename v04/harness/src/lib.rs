@@ -111,6 +111,7 @@ pub fn signer_marks(actors: &[Actor], signers: &[&Key]) -> Vec<(Actor, Authority
 /// `send_charged` and `apply_private_charged` take a fee reserve, see `private`); `fund`
 /// force-creates accounts instead of transferring from a genesis payer; and the harness skips the
 /// sequencer's system-state guard, so the in-process run does not check it.
+#[derive(Clone)]
 pub struct Chain {
     state: V03State,
     catalog: ProgramCatalog,

@@ -52,7 +52,6 @@ use engine_core::{
 };
 use lee::{AccountId, Actor, Authority, PublicAccountEvidence};
 use risk_core::{EngineExtArgs, RiskArgs};
-use token_core::holding_actor;
 
 use crate::{SdkError, simulate::StateSource};
 
@@ -315,14 +314,6 @@ impl Deployment {
     #[must_use]
     pub fn mint_authority(&self) -> Actor {
         Actor::new(self.config.account_id, self.token)
-    }
-
-    /// `owner`'s holding of `definition` on *our* token, `holding_actor(T, owner, definition)`
-    /// (ADR-062). Used only by the private path ([`crate::private`]); it names nothing on
-    /// upstream's token, which the engine runs on (Plan 16 step 7).
-    #[must_use]
-    pub fn holding_of(&self, owner: AccountId, definition: AccountId) -> Actor {
-        holding_actor(self.token, owner, definition)
     }
 
     /// The signer's proxy `(signer, E)`.

@@ -5,53 +5,55 @@
 //! 1. The session's fixtures (token definitions, oracle, mock host) and the engine (`Init`,
 //!    `SetCollateral`, the host bound), keys derived from `RUN_TAG` + `/private`.
 //! 2. An owner opens a position at the safe price.
-//! 3. The bidder's private key set is the next private key of the e2e wallet's key tree, derived
-//!    from the wallet's stored seed (the new account is not written back to the wallet's
-//!    storage). The derivation is deterministic: a second run against the same sequencer derives
-//!    the same `P`, whose shield cannot create it again, so the stage needs a fresh `up` (as
-//!    `e2e.sh all` and CI give it). A holder (a public account) gets stablecoin from its own
-//!    position and native money from the payer, and shields both into the key set: native money
-//!    into its private account `P`, stablecoin into `P`'s holding. The holder pays its shields.
-//! 4. The unsafe price, then 0.5, and the position is liquidated as auction 0.
-//! 5. The flow: the native deshield and the stablecoin deshield to a one-time account `F`, each
-//!    paying its fee inside its proof; the public bid, signed and paid by `F`; the reshields of
-//!    everything `F` holds (stablecoin and collateral declared and paid by `F`, then its whole
-//!    native balance, read after those fees, paid inside the proof by the key set).
-//! 6. Checks: the bid filled; every transaction paid as planned, the bid's fee payer is `F`; `F`
+//! 3. The bidder's two private key sets are the next private keys of the e2e wallet's key tree,
+//!    derived from the wallet's stored seed (the new accounts are not written back to the wallet's
+//!    storage): `P` holds the stablecoin and the native money, `Q` will hold the collateral, since
+//!    an account on upstream's token holds one definition. The derivation is deterministic: a
+//!    second run against the same sequencer derives the same `P`, whose shield cannot create it
+//!    again, so the stage needs a fresh `up` (as `e2e.sh all` and CI give it). A holder (a public
+//!    account) gets stablecoin from a position of its own and native money from the payer, and
+//!    shields both into `P`. The holder pays its shields.
+//! 4. The flow's first half, before there is an auction: `Q` opens its collateral holding; the
+//!    native deshield to a one-time account `F`; `F` opens its stablecoin holding; the stablecoin
+//!    deshield, which binds an alias of `Q`.
+//! 5. The unsafe price, then 0.5, and the position is liquidated as auction 0. The flow is aimed at
+//!    it (`FlowState::aim`). From the price to the bid there are only public transactions, so a slow
+//!    proof cannot make either stale.
+//! 6. The second half: the public bid, signed and paid by `F`, whose collateral the engine pays to
+//!    `Q`'s alias; the claim of the collateral by `Q`; then the stablecoin and the native money `F`
+//!    has left go back to `P`. Every proof's fee is paid inside it, from `P`.
+//! 7. Checks: the bid filled; every transaction paid as planned, the bid's fee payer is `F`; `F`
 //!    ends empty; each receipt matches the note it names and that note's commitment is in state; a
-//!    rescan of the wallet's key chain from genesis finds every reshielded note (it derives a
-//!    holding's address from the note's own kind, which carries the token program and the
-//!    holding seed, LEZ v0.4.1 `key_chain.rs` `discover_unfollowed`).
+//!    rescan of the wallet's key chain from genesis finds both accounts as the prover left them, so
+//!    the wallet's keys alone hold what came back.
 //!
 //! Prints each transaction's hash, block and fee figures, then
-//! `private ok: deshield <tx>,<tx> bid <tx> reshield <tx>,...` and `private complete`.
+//! `private ok: deshield <tx>,<tx> bid <tx> claim <tx> reshield <tx>,<tx>` and
+//! `private complete`.
 //!
 //! Proofs: with `RISC0_DEV_MODE=1` (the e2e default) every proof is a dev-mode receipt: the
 //! circuit and the guests execute, no real proof is made, and only a sequencer running in dev mode
 //! accepts it. Without it the proofs are real.
 //!
 //! Secrets: the saved flow state (`FlowState::encode`) holds `F`'s key and the factors that link
-//! `F` to the bidder; the receipts link the reshielded holdings to the key set. This example keeps
+//! `F` to the bidder; the receipts link what came back to the bidder's accounts. This example keeps
 //! the state in memory and, before every send and when it stops on an error, writes it to a new
 //! file in the wallet's home directory (`LEE_WALLET_HOME_DIR`) under a random name. The file is
 //! created only if no file is at that path; on Unix it is created readable and writable by this
 //! user only (mode 0600), elsewhere it takes the permissions the directory gives new files. Any
 //! failure before `F` is released names that file; the checks that follow run after it is
-//! deleted. On success the example deletes the file and drops the receipts: the reshielded
-//! holdings it leaves cannot be spent again, since without a
-//! receipt, or a saved state holding the aliases, nothing can spend them. A real caller must
-//! store both as secrets, for as long as the reshielded holdings exist. Nothing secret is
-//! printed: `F`'s public id, transaction hashes, amounts and fee figures only. Amounts are public
-//! in this design.
+//! deleted. On success the example deletes the file and drops the receipts: spending what came
+//! back needs the key sets only. Nothing secret is printed: `F`'s public id, transaction hashes,
+//! amounts and fee figures only. Amounts are public in this design.
 //!
 //! Resume: shown for the SDK's state machine (`sdk::private::flow`) and, in-process, for the bid
 //! (`sdk/tests/private_bid`). This example does not resume: the prover's notes live in this
 //! process only, and it refuses the confirmation a resumed flow asks for. Its state file is a
 //! backup of `F`'s key and the receipts, not a way to continue a stopped run.
 //!
-//! Retries: the state machine asks again for a deshield that did not land and starts a reshield
-//! round at every read that finds anything on `F`. The example stops after 3 sends of one
-//! deshield and after 4 reshield rounds (`DESHIELD_ATTEMPTS`, `RESHIELD_ROUNDS`).
+//! Retries: the state machine asks again for a transaction before the bid that did not land and
+//! starts a round at every read that finds anything left. The example stops after 3 sends of one
+//! transaction and after 4 rounds (`ATTEMPTS`, `RESHIELD_ROUNDS`).
 //!
 //! Environment: as `examples/slice.rs` (`SEQUENCER_URL`, the five program accounts, `PAYER`,
 //! `LEE_WALLET_HOME_DIR`, optional `RUN_TAG`, `SLACK_MS`, `CLOCK_GRANULARITY_MS`).
@@ -70,7 +72,8 @@ use sdk::{
     BidArgs, Deployment,
     live::Wallet,
     private::{
-        Asset, BidOutcome, Completed, FlowState, Funding, OneTime, PrivateHolder, Start, Target,
+        Asset, BidOutcome, Completed, Flight, FlowState, Funding, OneTime, PrivateKeys, Start,
+        Target,
     },
     session::{
         self, Live, Programs, RAY, Res, Setup,
@@ -78,7 +81,7 @@ use sdk::{
     },
 };
 use sequencer_service_rpc::RpcClient as _;
-use token_core::Holding;
+use upstream_token_core::TokenState;
 
 use crate::flow::{Driver, Journal, check_bid, fresh};
 
@@ -155,125 +158,119 @@ fn key_set(keyring: &mut Wallet) -> Res<PrivateSecrets> {
     Ok(secrets)
 }
 
-fn hashes(sent: &[(Asset, PrivateSent)]) -> String {
-    sent.iter()
+/// The hashes of the transactions of `journal` that `of` picks.
+fn hashes(journal: &Journal, of: impl Fn(Flight) -> bool) -> String {
+    journal
+        .proofs
+        .iter()
+        .filter(|(flight, _)| of(*flight))
         .map(|(_, sent)| HashType(sent.hash).to_string())
         .collect::<Vec<_>>()
         .join(",")
 }
 
-/// The fee shape of each transaction: the deshields and the native reshield pay in their proofs
-/// (one inbox credit, nothing declared); the token reshields are declared and paid by `F`.
-fn check_fees(journal: &Journal, f: AccountId) -> Res<()> {
-    let in_proof = |sent: &PrivateSent| {
-        sent.declared.is_none() && sent.proven_fee && sent.inbox_credits.len() == 1
-    };
-    let by_f = |sent: &PrivateSent| {
-        sent.declared.is_some_and(|fee| fee.payer == f)
-            && !sent.proven_fee
-            && sent.inbox_credits.is_empty()
-    };
-    let deshields: Vec<Asset> = journal.deshields.iter().map(|(asset, _)| *asset).collect();
-    if deshields != [Asset::Native, Asset::Stable]
-        || !journal.deshields.iter().all(|(_, sent)| in_proof(sent))
+/// Every proof of the flow, in order, and that each paid its fee inside itself: one inbox credit,
+/// nothing declared.
+fn check_fees(journal: &Journal) -> Res<()> {
+    let flights: Vec<Flight> = journal.proofs.iter().map(|(flight, _)| *flight).collect();
+    if flights
+        != [
+            Flight::OpenTarget,
+            Flight::Deshield(Asset::Native),
+            Flight::Deshield(Asset::Stable),
+            Flight::Reshield(Asset::Collateral),
+            Flight::Reshield(Asset::Stable),
+            Flight::Reshield(Asset::Native),
+        ]
     {
-        return Err("the deshields did not each pay inside their proof".into());
+        return Err(format!("the flow proved {flights:?}").into());
     }
-    let reshields: Vec<Asset> = journal.reshields.iter().map(|(asset, _)| *asset).collect();
-    if reshields != [Asset::Stable, Asset::Collateral, Asset::Native] {
-        return Err(format!("reshields {reshields:?}").into());
-    }
-    let paid_as_planned = journal.reshields.iter().all(|(asset, sent)| match asset {
-        Asset::Native => in_proof(sent),
-        Asset::Stable | Asset::Collateral => by_f(sent),
-    });
-    if !paid_as_planned {
-        return Err("a reshield did not pay its fee as planned".into());
-    }
-    if journal
-        .reshields
-        .iter()
-        .chain(&journal.deshields)
-        .any(|(_, s)| s.charged.is_none())
-    {
-        return Err("a private transaction has no receipt".into());
+    for (flight, sent) in &journal.proofs {
+        if sent.declared.is_some() || !sent.proven_fee || sent.inbox_credits.len() != 1 {
+            return Err(format!("the {flight:?} did not pay inside its proof").into());
+        }
+        if sent.charged.is_none() {
+            return Err(format!("the {flight:?} has no receipt").into());
+        }
     }
     Ok(())
 }
 
-/// Each receipt against the note it names, and the bidder's first holding against what it kept.
-fn check_receipts(completed: &Completed, prover: &Prover, d: &Deployment) -> Res<(u128, u128)> {
+/// Each receipt, and what `P` and `Q` hold, against what the bid did.
+fn check_receipts(
+    completed: &Completed,
+    prover: &Prover,
+    d: &Deployment,
+    (p, q): (&PrivateKeys, &PrivateKeys),
+    collateral_def: AccountId,
+) -> Res<(u128, u128)> {
     let BidOutcome::Filled { paid, received } = completed.outcome else {
         return Err(format!("the bid did not fill: {:?}", completed.outcome).into());
     };
     if paid == 0 || paid > PAID || received < MIN_RECEIVED {
         return Err(format!("the bid paid {paid} for {received}").into());
     }
-    let notes = prover.notes();
-    for receipt in &completed.receipts {
-        let expected = match receipt.asset {
-            Asset::Stable => DESHIELDED
-                .checked_sub(paid)
-                .ok_or("paid above the deshield")?,
-            Asset::Collateral => received,
-            Asset::Native => continue,
-        };
-        let holding = notes
-            .holding(receipt.holding, d.token)?
-            .ok_or("no note of a reshielded holding")?;
-        if receipt.amount != expected
-            || holding.balance != expected
-            || holding.definition != receipt.definition
-        {
-            return Err(format!("a {:?} receipt does not match its note", receipt.asset).into());
+    let unspent = DESHIELDED
+        .checked_sub(paid)
+        .ok_or("paid above the deshield")?;
+    let expected = [
+        (Asset::Collateral, q.account(), received),
+        (Asset::Stable, p.account(), unspent),
+    ];
+    for (asset, account, amount) in expected {
+        let receipts: Vec<_> = completed
+            .receipts
+            .iter()
+            .filter(|receipt| receipt.asset == asset)
+            .collect();
+        if !matches!(receipts.as_slice(), [one] if one.account == account && one.amount == amount) {
+            return Err(format!("the {asset:?} receipts are not one of {amount}").into());
         }
     }
-    let keys = prover.keys();
-    let first = keys.holding(d.token, keys.account(), d.stable_def);
-    let kept = notes.holding(first, d.token)?.map(|held| held.balance);
-    let expected = setup::SHIELDED
-        .checked_sub(DESHIELDED)
-        .ok_or("deshield above the shield")?;
-    if kept != Some(expected) {
-        return Err("the bidder's first holding does not hold what it kept".into());
+    let kept = setup::SHIELDED
+        .checked_sub(paid)
+        .ok_or("paid above the shield")?;
+    for (keys, definition, amount) in [(p, d.stable_def, kept), (q, collateral_def, received)] {
+        let holding = prover.notes().holding(keys.account(), d.token)?;
+        if holding.map(|held| (held.definition_id, held.balance)) != Some((definition, amount)) {
+            return Err("a private account does not hold what the bid left it".into());
+        }
     }
     Ok((paid, received))
 }
 
-/// Every receipt's note, as the prover holds it, is in state: its commitment has a membership
-/// proof on chain.
-async fn receipts_in_state(live: &Live, completed: &Completed, prover: &Prover) -> Res<usize> {
-    let commitments = completed
-        .receipts
+/// The latest notes of `accounts`, as the prover holds them, are in state: each commitment has a
+/// membership proof on chain.
+async fn notes_in_state(live: &Live, prover: &Prover, accounts: &[AccountId]) -> Res<()> {
+    let commitments = accounts
         .iter()
-        .map(|receipt| {
+        .map(|account| {
             prover
                 .notes()
-                .account(receipt.holding)
-                .map(|account| Commitment::new(&receipt.holding, account))
-                .ok_or("no note of a reshielded holding")
+                .account(*account)
+                .map(|state| Commitment::new(account, state))
+                .ok_or("no note of a private account")
         })
         .collect::<Result<Vec<_>, _>>()?;
-    let count = commitments.len();
     let (paths, _, _) = live
         .client
         .get_proofs_and_root(commitments, Vec::new())
         .await?;
-    if paths.len() != count || paths.iter().any(Option::is_none) {
-        return Err("a reshielded note's commitment is not in state".into());
+    if paths.len() != accounts.len() || paths.iter().any(Option::is_none) {
+        return Err("a private note's commitment is not in state".into());
     }
-    Ok(count)
+    Ok(())
 }
 
-/// (d) A rescan of the wallet's key chain from genesis to the head, as the wallet syncs: every
-/// reshielded holding is found with its amount, and the native balance matches the prover's.
+/// A rescan of the wallet's key chain from genesis to the head, as the wallet syncs: both private
+/// accounts are found, with the native balance and the holding the prover has.
 async fn wallet_sync(
     live: &Live,
     keyring: &Wallet,
-    completed: &Completed,
     prover: &Prover,
     d: &Deployment,
-) -> Res<usize> {
+    accounts: &[AccountId],
+) -> Res<()> {
     let tip = live.client.get_last_block_id().await?;
     let poller = keyring.poller();
     let rescanned = keyring
@@ -283,29 +280,28 @@ async fn wallet_sync(
         .rescan(tip, poller.poll_block_range(1..=tip))
         .await
         .map_err(|err| format!("the wallet's rescan: {err:#}"))?;
-    let mut found = 0_usize;
-    for receipt in &completed.receipts {
-        let account = rescanned
-            .private_account(receipt.holding)
-            .ok_or("the wallet's rescan does not find a reshielded note")?
+    for account in accounts {
+        let found = rescanned
+            .private_account(*account)
+            .ok_or("the wallet's rescan does not find a private account")?
             .account;
-        let matches = match receipt.asset {
-            Asset::Native => {
-                account.data.native_balance().ok() == Some(prover.notes().native(receipt.holding)?)
-            }
-            Asset::Stable | Asset::Collateral => account
-                .data
-                .actor_states
-                .get(&d.token)
-                .and_then(|state| Holding::decode(state.as_ref()))
-                .is_some_and(|held| held.balance == receipt.amount),
-        };
-        if !matches {
-            return Err("the wallet's rescan reads another state for a reshielded note".into());
+        let holding = found
+            .data
+            .actor_states
+            .get(&d.token)
+            .and_then(|state| TokenState::decode(state.as_ref()))
+            .and_then(|state| match state {
+                TokenState::Holding(holding) => Some(holding),
+                TokenState::Definition(_) => None,
+            });
+        let notes = prover.notes();
+        if found.data.native_balance().ok() != Some(notes.native(*account)?)
+            || holding != notes.holding(*account, d.token)?
+        {
+            return Err("the wallet's rescan reads another state for a private account".into());
         }
-        found = found.saturating_add(1);
     }
-    Ok(found)
+    Ok(())
 }
 
 #[tokio::main]
@@ -321,29 +317,27 @@ async fn main() -> Res<()> {
     let (owner, position) = setup::open_owner(&mut live, &setup).await?;
 
     let mut keyring = Wallet::from_env_with_client(live.client.clone())?;
-    let mut prover = Prover::new(key_set(&mut keyring)?);
-    let shields = setup::shield(&mut live, &setup, &d, &mut prover).await?;
-    for (label, sent) in ["shield native", "shield stable"].iter().zip(&shields) {
+    let (from, target) = (key_set(&mut keyring)?, key_set(&mut keyring)?);
+    let (p, q) = (from.keys(), target.keys());
+    let mut prover = Prover::new([from, target]);
+    let shields = setup::shield(&mut live, &setup, &d, (&mut prover, &p)).await?;
+    let labels = ["shield native", "open P's holding", "shield stable"];
+    for (label, sent) in labels.iter().zip(&shields) {
         print_private(label, sent);
     }
-    let nonce = setup::liquidate(&mut live, &setup, &d, &owner, position, slack_ms).await?;
-
     let one_time = OneTime::generate();
     let f = one_time.account;
     println!("one-time account F {f}");
     let start = Start {
-        from: PrivateHolder {
-            keys: prover.keys(),
-            owner_alias: None,
-        },
-        target: Target::Private(prover.keys()),
+        from: p.clone(),
+        target: Target::Private(q.clone()),
         one_time,
         bid: BidArgs {
             bidder: f,
             collateral_to: f,
             collateral_def: setup.collateral_def,
             position,
-            nonce,
+            nonce: 0,
             max_debt_in: PAID,
             min_collateral_out: MIN_RECEIVED,
             now_ms: live.claim_ms().await?,
@@ -355,10 +349,18 @@ async fn main() -> Res<()> {
         entropy: fresh(),
     };
     let first = FlowState::start(&d, &start, &[])?;
-    let mut driver = Driver::new(&live, &d, &mut prover, first, state_file()?);
-    let completed = driver.run().await?;
+    // `F` is funded before there is an auction. Every proof up to here can take minutes; from the
+    // price to the bid there are only public transactions.
+    let mut driver = Driver::new(&d, &mut prover, first, state_file()?);
+    driver.fund(&live).await?;
+    let nonce = match setup::liquidate(&mut live, &setup, &d, &owner, position, slack_ms).await {
+        Ok(nonce) => nonce,
+        Err(err) => return Err(driver.stopped(err)),
+    };
+    driver.aim(BidArgs { nonce, ..start.bid })?;
+    let completed = driver.run(&live).await?;
     // From here on a failure still names the state file, F's key being in it.
-    let held = match driver.held().await {
+    let held = match driver.held(&live).await {
         Ok(held) => held,
         Err(err) => return Err(driver.stopped(err)),
     };
@@ -380,39 +382,39 @@ async fn main() -> Res<()> {
     let bid = journal.bid.as_ref().ok_or("no bid was sent")?;
     let bid_fee = check_bid(&live, bid, f).await?;
     println!("bid fee {bid_fee} paid by F");
-    check_fees(&journal, f)?;
-    let (paid, received) = check_receipts(&completed, &prover, &d)?;
+    let opened = journal
+        .opened
+        .as_ref()
+        .ok_or("F did not open its holding")?;
+    check_fees(&journal)?;
+    let (paid, received) = check_receipts(&completed, &prover, &d, (&p, &q), setup.collateral_def)?;
     let in_proof: u128 = journal
-        .deshields
+        .proofs
         .iter()
-        .chain(
-            journal
-                .reshields
-                .iter()
-                .filter(|(a, _)| *a == Asset::Native),
-        )
-        .filter_map(|(_, s)| s.charged.map(|c| c.fee_base.saturating_add(c.tip)))
+        .filter_map(|(_, sent)| sent.charged.map(|c| c.fee_base.saturating_add(c.tip)))
         .fold(0, u128::saturating_add);
-    let by_f: u128 = journal
-        .reshields
-        .iter()
-        .filter(|(a, _)| *a != Asset::Native)
-        .filter_map(|(_, s)| s.charged.map(|c| c.fee_base.saturating_add(c.tip)))
-        .fold(bid_fee, u128::saturating_add);
     println!(
-        "bid filled: paid {paid}, received {received}; F paid {by_f} in fees (bid max_fee {}), the key set {in_proof} inside proofs",
-        bid.max_fee
+        "bid filled: paid {paid}, received {received}; F paid {bid_fee} for the bid (max_fee {}) and at most {} to open its holding; P paid {in_proof} inside {} proofs",
+        bid.max_fee,
+        opened.max_fee,
+        journal.proofs.len()
     );
-    let in_state = receipts_in_state(&live, &completed, &prover).await?;
-    println!("receipts ok: {in_state} reshielded notes in state");
-    let found = wallet_sync(&live, &keyring, &completed, &prover, &d).await?;
-    println!("wallet sync ok: {found} reshielded notes found by a rescan from genesis");
+    let accounts = [p.account(), q.account()];
+    notes_in_state(&live, &prover, &accounts).await?;
+    println!("notes ok: both private accounts' latest notes are in state");
+    wallet_sync(&live, &keyring, &prover, &d, &accounts).await?;
+    println!("wallet sync ok: a rescan from genesis finds both private accounts");
     session::print_summary(&live.rows);
     println!(
-        "private ok: deshield {} bid {} reshield {}",
-        hashes(&journal.deshields),
+        "private ok: deshield {} bid {} claim {} reshield {}",
+        hashes(&journal, |flight| matches!(flight, Flight::Deshield(_))),
         HashType(bid.hash),
-        hashes(&journal.reshields)
+        hashes(&journal, |flight| flight
+            == Flight::Reshield(Asset::Collateral)),
+        hashes(&journal, |flight| matches!(
+            flight,
+            Flight::Reshield(Asset::Stable | Asset::Native)
+        ))
     );
     println!("private complete");
     Ok(())

@@ -96,7 +96,8 @@ v04 only. With `loosen_delay_ms > 0` (recommended: 86_400_000 ms) the admin key 
 
 ## Token: private holdings (ADR-086)
 
-v04 only (Plan 14, merged to `main` in PR #18). The token (`v04/programs/methods/guest/src/bin/token.rs`) gained
+v04 only (Plan 14, merged to `main` in PR #18), and only our own token: the engine and the private bid have run on
+upstream's token since ADR-091 and ADR-093, which has neither check. The token (`v04/programs/methods/guest/src/bin/token.rs`) gained
 `TokenMsg::TransferHeld` and `DebitAction::TransferTo`, which name holdings by address because the guest cannot
 derive a private holding. Two checks that used to re-derive a holding are wider; a theft or an inflation would come
 through one of them. The full argument is ADR-086; this is the checklist. The tests run in-process with dev-mode

@@ -36,6 +36,7 @@ pub mod pending;
 pub mod positions;
 pub mod private;
 pub mod private_tokens;
+pub mod private_wallet;
 pub mod system;
 pub mod tier2;
 pub mod token_probe;

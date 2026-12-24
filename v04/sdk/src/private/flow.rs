@@ -5,19 +5,19 @@
 //! Randomness enters only as bytes the caller passes ([`super::Start::entropy`] and
 //! [`Event::Holdings`]), so the flow is deterministic for a given input.
 //!
-//! Order (`docs/specs/2026-12-07-private-bid-design.md` 5.3): the native deshield, then the token
-//! deshield, the bid from `F`, then rounds of reshields: each round starts with a read of what `F`
-//! holds and reshields the tokens it holds; the native balance is reshielded only in a round whose
-//! read finds no token left, so its amount is read after `F` paid the token reshields' fees. The
-//! flow is complete only when a read finds `F` empty. A refused bid, or a flow abandoned while
-//! deshielding, still leads to the reshield; a reshield that does not land stops the flow with
-//! [`FlowResult::ReshieldPending`], which names `F` and what it holds.
+//! Order: the target is read and, if it holds no token yet, made a collateral holding; the native
+//! deshield, `F`'s own stablecoin holding, the stablecoin deshield, the bid from `F`; then rounds:
+//! each starts with a read of what is left and brings it back, the claim of the collateral first.
+//! The flow is complete only when a read finds nothing left. A refused bid, or a flow abandoned
+//! while deshielding, still leads there; a claim or a reshield that does not land stops the flow
+//! with [`FlowResult::ReshieldPending`], which names `F` and what is left.
 //!
 //! A transaction is "in flight" from the action that asks for it until the caller reports whether
 //! it landed. On a resume the flow asks about it ([`Action::Confirm`]) instead of sending again,
-//! so a deshield or a bid is never sent twice. One spend of a private account is in flight at a
-//! time across all the caller's flows: where a flow would ask for a deshield or a native reshield
-//! while another flow's spend of the same account is in flight, [`advance`] returns
+//! so a deshield or a bid is never sent twice. Every proof spends the note of each private account it
+//! touches, and one such spend of an account is in flight at a time across all the caller's flows:
+//! where a flow would ask for a proof while another flow's spend of one of its accounts is in
+//! flight, [`advance`] returns
 //! [`SdkError::PrivateSpendPending`]; the caller keeps its state (or its [`Start`], which
 //! [`FlowState::start`] borrows) and reports the same event again, or starts again, once that
 //! spend has settled.
@@ -29,51 +29,54 @@ use lee::{AccountId, signature::PublicAccountSecret};
 
 use super::{
     Action, Asset, BidOutcome, Completed, Event, Flight, FlowResult, Funding, Held, OneTime,
-    PrivateHolder, PrivateKeys, Receipt, Reshield, Start, Step, Target, draw_reshields, receipt,
+    PrivateKeys, Receipt, Reshield, Start, Step, Target, draw_reshields, plan::payout_alias,
+    receipt,
 };
 use crate::{BidArgs, Deployment, SdkError};
 
 /// Leads every encoded [`FlowState`]; a change of the layout changes it.
-const FLOW_TAG: [u8; 8] = *b"PRVBID02";
+const FLOW_TAG: [u8; 8] = *b"PRVBID03";
 /// The deshields, in the order the flow sends them.
 const DESHIELD_ORDER: [Asset; 2] = [Asset::Native, Asset::Stable];
 
 /// The saved state of one private bid.
 ///
 /// The encoding ([`FlowState::encode`]) contains `F`'s key, which a resumed flow signs with, and
-/// the factors that unlink `F` from the bidder (the deshields' sender presentations, the
-/// reshields' aliases, the receipts): whoever holds a saved state can sign for `F` and can tell
-/// which private owner funded it and who holds what it reshielded. Store it as a secret for as
-/// long as those holdings exist. `Debug` prints only `F` and the step.
+/// the seed and aliases that unlink `F` from the bidder: whoever holds a saved state can sign for
+/// `F` and can tell which private owner funded it and who was paid. Store it as a secret until
+/// the flow is done, then erase it: nothing in it is needed to spend what came back. `Debug`
+/// prints only `F` and the step.
 #[derive(Clone, PartialEq, Eq)]
 pub struct FlowState {
     /// `F`, and its key.
     pub one_time: OneTime,
     pub step: Step,
-    /// The bid, with `bidder` = `collateral_to` = `F`.
+    /// The bid, with `bidder` = `F` and `collateral_to` = the target's bound alias.
     pub bid: BidArgs,
     /// What the bid did, once known.
     pub outcome: Option<BidOutcome>,
-    /// Where the stablecoin and the native money come from.
-    pub from: PrivateHolder,
-    /// The key set the reshields go to.
+    /// `P`: funds the flow, pays its proofs' fees and is paid back.
+    pub from: PrivateKeys,
+    /// `Q`: is paid the collateral.
     pub target: PrivateKeys,
     /// The token program and the stablecoin of the deployment.
     pub token: AccountId,
     pub stable_def: AccountId,
     pub funding: Funding,
-    /// The random seed the deshields' sender presentations are drawn from.
-    pub deshield_seed: [u8; 32],
+    /// The random seed the payout alias and the sender presentations are drawn from.
+    pub seed: [u8; 32],
     /// The deshields that landed.
     pub deshielded: Vec<Asset>,
+    /// Whether `F` is a stablecoin holding.
+    pub opened: bool,
     /// The transaction asked for and not yet reported.
     pub in_flight: Option<Flight>,
-    /// What `F` should hold now: each deshield as it lands, then what the caller last read, less
+    /// What should be left now: each deshield as it lands, then what the caller last read, less
     /// each reshield that landed.
     pub held: Held,
     /// This round's reshields not yet landed, with their stored aliases.
     pub round: Vec<Reshield>,
-    /// A receipt for every reshield that landed.
+    /// A receipt for everything that came back.
     pub receipts: Vec<Receipt>,
 }
 
@@ -88,13 +91,13 @@ impl fmt::Debug for FlowState {
 
 impl FlowState {
     /// A new flow on deployment `d` (see [`Start`]). `others` are the caller's other saved flows.
-    /// Returns the first action, the native deshield.
+    /// Returns the first action, a read of the target.
     ///
     /// # Errors
-    /// [`SdkError::ReshieldTargetPublic`] for a public target (before anything moves);
+    /// [`SdkError::ReshieldTargetPublic`] for a public target, [`SdkError::TargetIsSource`] for a
+    /// target that is the source (both before anything moves);
     /// [`SdkError::ZeroAmount`] for a zero funding amount; [`SdkError::OneTimeReused`] if one of
-    /// `others` used the one-time account; [`SdkError::PrivateSpendPending`] if one of `others`
-    /// has a spend of the source's private account in flight; [`SdkError::EntropyReused`] if
+    /// `others` used the one-time account; [`SdkError::EntropyReused`] if
     /// `start.entropy` is the seed of one of `others`. On an error the caller keeps `start`.
     pub fn start(
         d: &Deployment,
@@ -105,6 +108,9 @@ impl FlowState {
             Target::Private(keys) => keys.clone(),
             Target::Public(_) => return Err(SdkError::ReshieldTargetPublic),
         };
+        if target.account() == start.from.account() {
+            return Err(SdkError::TargetIsSource);
+        }
         if start.funding.stable == 0 {
             return Err(SdkError::ZeroAmount("the stablecoin deshield"));
         }
@@ -115,45 +121,95 @@ impl FlowState {
         if others.iter().any(|other| other.one_time.account == f) {
             return Err(SdkError::OneTimeReused(f));
         }
-        if others
-            .iter()
-            .any(|other| other.deshield_seed == start.entropy)
-        {
+        if others.iter().any(|other| other.seed == start.entropy) {
             return Err(SdkError::EntropyReused("a new flow"));
         }
+        let alias = payout_alias(&start.entropy, start.bid.collateral_def);
         let state = Self {
             bid: BidArgs {
                 bidder: f,
-                collateral_to: f,
+                collateral_to: target.account().blinded(&alias),
                 ..start.bid
             },
             one_time: start.one_time.clone(),
-            step: Step::Deshield,
+            step: Step::Prepare,
             outcome: None,
             from: start.from.clone(),
             target,
             token: d.token,
             stable_def: d.stable_def,
             funding: start.funding,
-            deshield_seed: start.entropy,
+            seed: start.entropy,
             deshielded: Vec::new(),
+            opened: false,
             in_flight: None,
             held: Held::default(),
             round: Vec::new(),
             receipts: Vec::new(),
         };
-        send_deshield(state, others)
+        Ok((state, Action::ReadTarget))
     }
 
-    /// The private account whose spend this flow has in flight: the source's while a deshield is,
-    /// the target's while the native reshield is (its proof witnesses and pays from it).
-    #[must_use]
-    pub fn pending_spend(&self) -> Option<AccountId> {
-        match self.in_flight {
-            Some(Flight::Deshield(_)) => Some(self.from.keys.account()),
-            Some(Flight::Reshield(Asset::Native)) => Some(self.target.account()),
-            Some(Flight::Bid | Flight::Reshield(Asset::Stable | Asset::Collateral)) | None => None,
+    /// This flow, bidding on the auction `bid` names instead, with its limits and time claim. The
+    /// bidder and the payee stay the flow's own. This is what lets a bidder fund `F` before it
+    /// knows the auction: every step up to the bid is a proof that takes minutes, and a deshield
+    /// made ahead of time is harder to match to a bid.
+    ///
+    /// Only before the bid is sent: afterwards the flow would look for its payout at another
+    /// auction's vault.
+    ///
+    /// # Errors
+    /// [`SdkError::UnexpectedEvent`] once the bid has settled or the flow was abandoned;
+    /// [`SdkError::TargetHoldsAnotherToken`] for an auction of another collateral, which the target
+    /// could not hold.
+    pub fn aim(&self, bid: BidArgs) -> Result<Self, SdkError> {
+        match self.step {
+            Step::Prepare | Step::Deshield | Step::Bid => {}
+            Step::Reshield | Step::Done => {
+                return Err(SdkError::UnexpectedEvent(format!(
+                    "another auction at {:?}",
+                    self.step
+                )));
+            }
         }
+        if bid.collateral_def != self.bid.collateral_def {
+            return Err(SdkError::TargetHoldsAnotherToken);
+        }
+        Ok(Self {
+            bid: BidArgs {
+                bidder: self.bid.bidder,
+                collateral_to: self.bid.collateral_to,
+                ..bid
+            },
+            ..self.clone()
+        })
+    }
+
+    /// The factor of the target's alias the collateral is paid to.
+    #[must_use]
+    pub fn payout_opening(&self) -> [u8; 32] {
+        payout_alias(&self.seed, self.bid.collateral_def)
+    }
+
+    /// The private accounts whose notes `flight` spends: every proof spends the source's, which
+    /// pays its fee, and one that touches the target spends the target's too.
+    fn spends(&self, flight: Flight) -> Vec<AccountId> {
+        match flight {
+            Flight::OpenHolding | Flight::Bid => Vec::new(),
+            Flight::Deshield(_) | Flight::Reshield(Asset::Stable | Asset::Native) => {
+                vec![self.from.account()]
+            }
+            Flight::OpenTarget | Flight::Reshield(Asset::Collateral) => {
+                vec![self.from.account(), self.target.account()]
+            }
+        }
+    }
+
+    /// The private accounts whose spend this flow has in flight.
+    #[must_use]
+    pub fn pending_spends(&self) -> Vec<AccountId> {
+        self.in_flight
+            .map_or_else(Vec::new, |flight| self.spends(flight))
     }
 
     /// The stored reshield of `asset` in this round, what [`Action::Reshield`] asks to send.
@@ -162,8 +218,8 @@ impl FlowState {
         self.round.iter().find(|order| order.asset == asset)
     }
 
-    /// What a finished flow did, with its receipts, once `F` is empty. `held` is what `F` holds
-    /// now. The state stays the caller's.
+    /// What a finished flow did, with its receipts, once nothing is left. `held` is what a read
+    /// finds now. The state stays the caller's.
     ///
     /// # Errors
     /// [`SdkError::OneTimeNotEmpty`] unless the flow is done and `held` is empty: `F`'s key is
@@ -216,6 +272,7 @@ impl FlowState {
 ///
 /// # Errors
 /// [`SdkError::OneTimeReused`] for any event but [`Event::Resume`] on a finished flow;
+/// [`SdkError::TargetHoldsAnotherToken`] for a target that could never claim the collateral;
 /// [`SdkError::PrivateSpendPending`] for a deshield reported landed while another is in flight
 /// (the second is never taken as landed), or where the next action would spend a private account
 /// whose spend another flow has in flight; [`SdkError::UnexpectedEvent`] for an event the step
@@ -229,6 +286,7 @@ pub fn advance(
     let state = state.clone();
     match state.step {
         Step::Done => done(state, event),
+        Step::Prepare => prepare(state, event, others),
         Step::Deshield => deshield(state, event, others),
         Step::Bid => bid(state, event),
         Step::Reshield => reshield(state, event, others),
@@ -244,15 +302,24 @@ fn unexpected(state: &FlowState, event: Event) -> SdkError {
     ))
 }
 
-/// Refuses an action that spends `account` while another of `others` has a spend of it in flight.
-fn guard(state: &FlowState, account: AccountId, others: &[FlowState]) -> Result<(), SdkError> {
+/// `state` with `flight` in flight, unless one of `others` has a spend in flight of a private
+/// account `flight` spends.
+fn launch(state: FlowState, flight: Flight, others: &[FlowState]) -> Result<FlowState, SdkError> {
+    let wanted = state.spends(flight);
     let busy = others.iter().any(|other| {
-        other.one_time.account != state.one_time.account && other.pending_spend() == Some(account)
+        other.one_time.account != state.one_time.account
+            && other
+                .pending_spends()
+                .iter()
+                .any(|account| wanted.contains(account))
     });
     if busy {
         return Err(SdkError::PrivateSpendPending);
     }
-    Ok(())
+    Ok(FlowState {
+        in_flight: Some(flight),
+        ..state
+    })
 }
 
 fn done(state: FlowState, event: Event) -> Result<(FlowState, Action), SdkError> {
@@ -261,7 +328,8 @@ fn done(state: FlowState, event: Event) -> Result<(FlowState, Action), SdkError>
             let completed = state.completed()?;
             Ok((state, Action::AlreadyDone(completed)))
         }
-        Event::Landed(_)
+        Event::TargetHolds(_)
+        | Event::Landed(_)
         | Event::NotLanded(_)
         | Event::BidSettled(_)
         | Event::Holdings { .. }
@@ -269,25 +337,74 @@ fn done(state: FlowState, event: Event) -> Result<(FlowState, Action), SdkError>
     }
 }
 
+/// Nothing has moved yet: the target is read, opened if it holds nothing, and refused if it holds
+/// another token.
+fn prepare(
+    state: FlowState,
+    event: Event,
+    others: &[FlowState],
+) -> Result<(FlowState, Action), SdkError> {
+    let ready = |state: FlowState| {
+        let state = FlowState {
+            step: Step::Deshield,
+            in_flight: None,
+            ..state
+        };
+        send_deshield(state, others)
+    };
+    match (event, state.in_flight) {
+        (Event::Resume, Some(flight)) => Ok((state, Action::Confirm(flight))),
+        (Event::Resume, None) => Ok((state, Action::ReadTarget)),
+        (Event::TargetHolds(Some(held)), None) if held == state.bid.collateral_def => ready(state),
+        (Event::TargetHolds(Some(_)), None) => Err(SdkError::TargetHoldsAnotherToken),
+        (Event::TargetHolds(None), None) => {
+            let state = launch(state, Flight::OpenTarget, others)?;
+            Ok((state, Action::OpenTarget))
+        }
+        (Event::Landed(Flight::OpenTarget), Some(Flight::OpenTarget)) => ready(state),
+        (Event::NotLanded(Flight::OpenTarget), Some(Flight::OpenTarget)) => {
+            let state = FlowState {
+                in_flight: None,
+                ..state
+            };
+            Ok((state, Action::ReadTarget))
+        }
+        (
+            Event::TargetHolds(_)
+            | Event::Landed(_)
+            | Event::NotLanded(_)
+            | Event::BidSettled(_)
+            | Event::Holdings { .. }
+            | Event::Abandon,
+            _,
+        ) => Err(unexpected(&state, event)),
+    }
+}
+
 fn send_deshield(state: FlowState, others: &[FlowState]) -> Result<(FlowState, Action), SdkError> {
     let next = DESHIELD_ORDER
         .into_iter()
         .find(|asset| !state.deshielded.contains(asset));
-    let Some(asset) = next else {
-        let args = state.bid;
-        let state = FlowState {
-            step: Step::Bid,
-            in_flight: Some(Flight::Bid),
-            ..state
-        };
-        return Ok((state, Action::Bid(args)));
-    };
-    guard(&state, state.from.keys.account(), others)?;
-    let state = FlowState {
-        in_flight: Some(Flight::Deshield(asset)),
-        ..state
-    };
-    Ok((state, Action::Deshield(asset)))
+    match next {
+        // `F` has the money for its fees and must be a holding before it is paid the stablecoin.
+        Some(Asset::Stable) if !state.opened => {
+            let state = launch(state, Flight::OpenHolding, others)?;
+            Ok((state, Action::OpenHolding))
+        }
+        Some(asset) => {
+            let state = launch(state, Flight::Deshield(asset), others)?;
+            Ok((state, Action::Deshield(asset)))
+        }
+        None => {
+            let args = state.bid;
+            let state = FlowState {
+                step: Step::Bid,
+                in_flight: Some(Flight::Bid),
+                ..state
+            };
+            Ok((state, Action::Bid(args)))
+        }
+    }
 }
 
 fn deshield(
@@ -318,7 +435,17 @@ fn deshield(
             send_deshield(state, others)
         }
         Event::Landed(Flight::Deshield(_)) => Err(SdkError::PrivateSpendPending),
-        Event::NotLanded(flight @ Flight::Deshield(_)) if state.in_flight == Some(flight) => {
+        Event::Landed(Flight::OpenHolding) if state.in_flight == Some(Flight::OpenHolding) => {
+            let state = FlowState {
+                opened: true,
+                in_flight: None,
+                ..state
+            };
+            send_deshield(state, others)
+        }
+        Event::NotLanded(flight @ (Flight::Deshield(_) | Flight::OpenHolding))
+            if state.in_flight == Some(flight) =>
+        {
             let state = FlowState {
                 in_flight: None,
                 ..state
@@ -334,7 +461,8 @@ fn deshield(
             };
             Ok((state, Action::ReadHoldings))
         }
-        Event::Landed(Flight::Bid | Flight::Reshield(_))
+        Event::TargetHolds(_)
+        | Event::Landed(_)
         | Event::NotLanded(_)
         | Event::BidSettled(_)
         | Event::Holdings { .. } => Err(unexpected(&state, event)),
@@ -361,7 +489,8 @@ fn bid(state: FlowState, event: Event) -> Result<(FlowState, Action), SdkError> 
         Event::NotLanded(Flight::Bid) if state.in_flight == Some(Flight::Bid) => {
             BidOutcome::Refused { code: None }
         }
-        Event::Landed(_)
+        Event::TargetHolds(_)
+        | Event::Landed(_)
         | Event::NotLanded(_)
         | Event::BidSettled(_)
         | Event::Holdings { .. }
@@ -396,17 +525,19 @@ fn reshield(
             None => Ok((state, Action::ReadHoldings)),
         },
         Event::Holdings { held, entropy } if state.in_flight.is_none() => {
+            let held = settled_claims(&state, held);
             // What is left of a round that stopped: a reshield reported not landed whose asset is
-            // gone from `F` landed after all, and gets its receipt; the rest is drawn again.
+            // gone landed after all, and gets its receipt; the rest is drawn again.
             let mut receipts = state.receipts.clone();
             receipts.extend(
                 state
                     .round
                     .iter()
                     .filter(|order| held.of(order.asset) == 0)
-                    .map(|order| receipt(state.token, &state.target, order)),
+                    .map(|order| receipt(&state.from, &state.target, order)),
             );
             let state = FlowState {
+                outcome: late_fill(&state, &held),
                 receipts,
                 round: Vec::new(),
                 ..state
@@ -421,12 +552,8 @@ fn reshield(
                 let completed = done.completed()?;
                 return Ok((done, Action::Finish(FlowResult::Complete(completed))));
             }
-            // The native balance waits for a read with no token left: the token reshields' fees
-            // come out of it.
-            let tokens = Held { native: 0, ..held };
-            let drawn = if tokens.is_empty() { held } else { tokens };
-            let round =
-                draw_reshields(&drawn, state.stable_def, state.bid.collateral_def, &entropy);
+            let payout = (state.bid.collateral_def, state.payout_opening());
+            let round = draw_reshields(&held, state.stable_def, payout, &entropy);
             refuse_reused(&state, &round, others)?;
             send_reshield(
                 FlowState {
@@ -447,7 +574,7 @@ fn reshield(
             receipts.extend(
                 landed
                     .iter()
-                    .map(|order| receipt(state.token, &state.target, order)),
+                    .map(|order| receipt(&state.from, &state.target, order)),
             );
             let state = FlowState {
                 held: state.held.with(asset, 0),
@@ -466,7 +593,8 @@ fn reshield(
             let pending = FlowResult::ReshieldPending(Box::new(state.clone()));
             Ok((state, Action::Finish(pending)))
         }
-        Event::Landed(_)
+        Event::TargetHolds(_)
+        | Event::Landed(_)
         | Event::NotLanded(_)
         | Event::BidSettled(_)
         | Event::Holdings { .. }
@@ -474,21 +602,52 @@ fn reshield(
     }
 }
 
-/// Refuses a round that draws an owner alias already stored by `state` or one of `others`: the
-/// read's random bytes were used before.
+/// `held` without a payout this flow already claimed: the publication log keeps a claimed
+/// message, so a caller that reads only the log reports it again.
+fn settled_claims(state: &FlowState, held: Held) -> Held {
+    let claimed = state
+        .receipts
+        .iter()
+        .any(|receipt| receipt.asset == Asset::Collateral);
+    if claimed {
+        held.with(Asset::Collateral, 0)
+    } else {
+        held
+    }
+}
+
+/// The outcome, corrected if the bid was reported as never landed and its payout is there: it
+/// landed after the report.
+const fn late_fill(state: &FlowState, held: &Held) -> Option<BidOutcome> {
+    match state.outcome {
+        Some(BidOutcome::Refused { code: None }) if held.collateral > 0 => {
+            Some(BidOutcome::Filled {
+                paid: state.funding.stable.saturating_sub(held.stable),
+                received: held.collateral,
+            })
+        }
+        outcome => outcome,
+    }
+}
+
+/// Refuses a round that draws an alias already stored by `state` or one of `others`: the read's
+/// random bytes were used before. The collateral's alias was drawn at the start and stays.
 fn refuse_reused(
     state: &FlowState,
     round: &[Reshield],
     others: &[FlowState],
 ) -> Result<(), SdkError> {
     let stored = |flow: &FlowState, alias: &[u8; 32]| {
-        flow.round.iter().any(|order| order.owner_alias == *alias)
-            || flow.receipts.iter().any(|r| r.owner_alias == *alias)
+        flow.round.iter().any(|order| order.alias == *alias)
+            || flow.receipts.iter().any(|r| r.alias == *alias)
     };
-    let reused = round.iter().any(|order| {
+    let fresh = round
+        .iter()
+        .filter(|order| order.asset != Asset::Collateral);
+    let reused = fresh.into_iter().any(|order| {
         std::iter::once(state)
             .chain(others)
-            .any(|flow| stored(flow, &order.owner_alias))
+            .any(|flow| stored(flow, &order.alias))
     });
     if reused {
         return Err(SdkError::EntropyReused("a read of the one-time account"));
@@ -501,13 +660,7 @@ fn send_reshield(state: FlowState, others: &[FlowState]) -> Result<(FlowState, A
     let Some(asset) = state.round.first().map(|order| order.asset) else {
         return Ok((state, Action::ReadHoldings));
     };
-    if asset == Asset::Native {
-        guard(&state, state.target.account(), others)?;
-    }
-    let state = FlowState {
-        in_flight: Some(Flight::Reshield(asset)),
-        ..state
-    };
+    let state = launch(state, Flight::Reshield(asset), others)?;
     Ok((state, Action::Reshield(asset)))
 }
 
@@ -519,20 +672,21 @@ struct Wire {
     step: Step,
     bid: BidWire,
     outcome: Option<BidOutcome>,
-    from: PrivateHolder,
+    from: PrivateKeys,
     target: PrivateKeys,
     token: AccountId,
     stable_def: AccountId,
     funding: Funding,
-    deshield_seed: [u8; 32],
+    seed: [u8; 32],
     deshielded: Vec<Asset>,
+    opened: bool,
     in_flight: Option<Flight>,
     held: Held,
     round: Vec<Reshield>,
     receipts: Vec<Receipt>,
 }
 
-/// [`BidArgs`] without its bidder and its collateral recipient, which are both `F`.
+/// [`BidArgs`] without its bidder, `F`, and its collateral recipient, which the seed gives.
 #[derive(BorshSerialize, BorshDeserialize)]
 struct BidWire {
     collateral_def: AccountId,
@@ -564,8 +718,9 @@ impl From<&FlowState> for Wire {
             token: state.token,
             stable_def: state.stable_def,
             funding: state.funding,
-            deshield_seed: state.deshield_seed,
+            seed: state.seed,
             deshielded: state.deshielded.clone(),
+            opened: state.opened,
             in_flight: state.in_flight,
             held: state.held,
             round: state.round.clone(),
@@ -579,7 +734,10 @@ impl From<Wire> for FlowState {
         let one_time = OneTime::from_secret(PublicAccountSecret::new(wire.key));
         let bid = BidArgs {
             bidder: one_time.account,
-            collateral_to: one_time.account,
+            collateral_to: wire
+                .target
+                .account()
+                .blinded(&payout_alias(&wire.seed, wire.bid.collateral_def)),
             collateral_def: wire.bid.collateral_def,
             position: wire.bid.position,
             nonce: wire.bid.nonce,
@@ -597,8 +755,9 @@ impl From<Wire> for FlowState {
             token: wire.token,
             stable_def: wire.stable_def,
             funding: wire.funding,
-            deshield_seed: wire.deshield_seed,
+            seed: wire.seed,
             deshielded: wire.deshielded,
+            opened: wire.opened,
             in_flight: wire.in_flight,
             held: wire.held,
             round: wire.round,

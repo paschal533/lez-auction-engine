@@ -26,7 +26,7 @@ Every decision (pricing, fills, rounding, the auction state machine) lives in `a
 
 **A Basecamp app that runs the whole story.** [`apps/auctions`](apps/auctions) is a `ui_qml` app over its own [core module](modules/auction_engine), with screens for live auctions, positions at risk, settled auctions, system auctions and developer tools. A scripted run drives it through [172 steps](apps/auctions/tests/story.mjs) in Basecamp, from a liquidation to a debt auction and the host freeze, and compares its figures with the CLI ([record](docs/architecture/basecamp-app.md)). It installs as `.lgx` packages in a Basecamp profile. The app and the CLI run on the v0.2.4 engine and have not moved to 0.4 yet.
 
-**Private bids.** The 0.4 SDK moves funds from a private account to a one-time public account, bids from it, and returns everything to the private account ([`sdk::private`](v04/sdk/src/private), ADR-087). An observer can't see which private owner funded the bid or who holds the collateral afterwards. Amounts and timing stay public ([privacy](docs/PRIVACY.md)). It has only run with development-mode proofs. It was built on our earlier token: the engine moved to the Logos token in PR #28 and the private bid has not been moved yet, so its recorded runs are on the engine before that change and CI skips its live stage for now.
+**Private bids.** The 0.4 SDK moves funds from a private account to a one-time public account, bids from it, and has the engine pay the collateral straight to a second private account ([`sdk::private`](v04/sdk/src/private), ADR-093). What the bid did not spend goes back to the first one. An observer can't see which private owner funded the bid or who holds the collateral afterwards. Amounts and timing stay public ([privacy](docs/PRIVACY.md)). It runs on the Logos token, like the engine. The whole flow has run on a standalone sequencer, with development-mode proofs and once with real ones, and not on hosted CI on this token yet.
 
 **Fairer, safer liquidations on the 0.4 engine:**
 
@@ -182,7 +182,7 @@ The design note for the 0.4 engine, with the full instruction-by-instruction map
 - **Formal verification.** Eight Kani proofs are written and none has been run.
 - **The core module, CLI and Basecamp app on 0.4.** They still use `lez_core` 0.4.1 and the v0.2.4 engine.
 - **More of the 0.4 engine on the public testnet.** The surplus and debt auctions and the features in the table above have only run on standalone 0.4 sequencers, and the program addresses of the public run are not in this repository yet.
-- **Private liquidation and settlement.** Only the bid has a private path. It has no real proof and no measured proving time, and it is not in the CLI or the app.
+- **Private liquidation and settlement.** Only the bid has a private path. It has run with real proofs once, on a local sequencer, where each proof took 10 to 20 minutes on four cores. It is not in the CLI or the app.
 - **Two collateral types and many auctions at once on 0.4.** Both are tested on v0.2.4 only, with one instance per collateral type.
 - **An existing protocol token on 0.4.** The 0.4 engine creates its own at `Init`. RFP-014 also asks for an existing mintable token, which v0.2.4 accepts.
 - **A way to replace the admin.** The 0.4 engine has none.
@@ -193,11 +193,11 @@ The design note for the 0.4 engine, with the full instruction-by-instruction map
 
 These follow the [RFP-014](https://github.com/logos-co/rfp/blob/master/RFPs/RFP-014-liquidation-auction-engine.md) text, roughly in order.
 
-1. Run the port to the Logos 0.4 stablecoin on a sequencer, move the private bid to it, and offer the liquidation hooks upstream.
+1. Run the port to the Logos 0.4 stablecoin on a sequencer, with the private bid on it, and offer the liquidation hooks upstream.
 2. Test the collateral price with the real averaging oracle in `lez-programs`, and read it through the LEZ oracle data standard on every host. On the Logos stablecoin it is already read that way. The protocol token's reference price can be read that way on every host, and one test runs it against the real averaging oracle.
 3. Run the surplus auction, the debt auction and the risk features on the public testnet, and record the program addresses.
 4. Generate the SPEL IDL, then move the core module, the CLI and the Basecamp app to 0.4. The CLI should sit on the core module.
-5. Add private paths for liquidation and settlement, or document why one can't be direct and what it reveals. Measure real proving times.
+5. Add private paths for liquidation and settlement, or document why one can't be direct and what it reveals. Make the private bid's proofs faster, or prove them on stronger hardware.
 6. Test two collateral types and many concurrent auctions on 0.4, and add the missing re-entry test.
 7. Build the liquidator bot on the core module.
 8. Publish the core module and the app in a module catalogue.
@@ -209,7 +209,7 @@ These follow the [RFP-014](https://github.com/logos-co/rfp/blob/master/RFPs/RFP-
 |---|---|
 | **0.4 engine** (`v04/`, LEZ v0.4.1) | Liquidation, bids, leftover claims, surplus and debt auctions, `settle_debt`, `check_solvency` with the host freeze, and the admin setters. Runs on the Logos token program (PR #28). The sequencer runs use our own oracle and a mock host that implements the F7 host interface; the in-process tests in `v04/upstream_host_tests` run it against the Logos 0.4 stablecoin with our four patches. |
 | **0.4 SDK** (`v04/sdk`) | A plan per instruction, simulate then send with a fitted gas limit, block-level confirmation and a scanner. |
-| **Private bid** (`v04`, merged to `main` in PR #18) | Private token holdings (ADR-086) and an SDK flow: deshield from the bidder's private holdings to a one-time public account, an ordinary public bid from that account, then reshield everything it holds (ADR-087). Its live `private` stage has run locally and on hosted CI, with dev-mode proofs, on the engine before PR #28. It is not yet moved to the Logos token, so that stage does not pass on `main` today and CI skips it. Amounts and timing stay public ([PRIVACY.md](docs/PRIVACY.md)). |
+| **Private bid** (`v04`) | An SDK flow on the Logos token: deshield from the bidder's private account to a one-time public account, an ordinary public bid from that account whose collateral the engine pays to a private alias, a private claim, then the rest goes back (ADR-093). The whole flow has run on a standalone sequencer, with development-mode proofs and once with real ones, and not on hosted CI on this token yet. Amounts and timing stay public ([PRIVACY.md](docs/PRIVACY.md)). |
 | **v0.2.4 engine** (root workspace) | The `auction_engine` program (17 instructions) and three hooks for the upstream stablecoin, exported as a patch series. Ran on the public v0.2.4 legacy testnet on 2026-10-17. |
 | **CLI** (`cli/`) | `auction-cli`, on the v0.2.4 engine. |
 | **Basecamp app** (`apps/auctions`, `modules/auction_engine`) | A `ui_qml` app and its core module, on the v0.2.4 engine. A scripted run drives the whole demo as 172 UI steps. |
@@ -229,9 +229,8 @@ All commands run from the repository root, on Linux or WSL Ubuntu, with Rust fro
 **0.4 engine: end to end on a standalone LEZ v0.4.1 sequencer**
 
 ```bash
-v04/scripts/e2e.sh        # stages: up, deploy, slice, system, tier2, down (private is separate and needs its port)
+v04/scripts/e2e.sh        # stages: up, deploy, slice, system, tier2, private, down
                           # the private stage proves in risc0 dev mode unless E2E_PROOFS=real
-                          # it does not pass since PR #28: the private bid is not yet on the Logos token
 ```
 
 **v0.2.4 engine: one-command demo**
@@ -258,7 +257,7 @@ Counted from the source by `scripts/count-tests.py`, one row per area. CI fails 
 <!-- test-counts:begin -->
 | Area | Tests |
 |---|---:|
-| 0.4 engine (v04/) | 981 |
+| 0.4 engine (v04/) | 1025 |
 | v0.2.4 programs | 851 |
 | Shared crates | 344 |
 | CLI | 85 |
@@ -266,7 +265,7 @@ Counted from the source by `scripts/count-tests.py`, one row per area. CI fails 
 | Basecamp QML | 162 |
 | Core module C++ | 51 |
 | Python tooling | 118 |
-| **Total** | 2600 |
+| **Total** | 2644 |
 <!-- test-counts:end -->
 
 424 of the tests in the v0.2.4 row came with the Logos code we vendored (stablecoin, token and oracle, commit `2c0beed`).
@@ -279,7 +278,7 @@ Counts include `#[ignore]`d tests, which named CI jobs run. The eight Kani harne
 |---|---|
 | Where the engine stands on each item of the current RFP-014 text (December 2026) | [docs/rfp-014-status.md](docs/rfp-014-status.md) |
 | Every requirement of the October 2026 text mapped to a test, document or CI job | [REQUIREMENTS.md](REQUIREMENTS.md), checked in CI by `scripts/check-requirements.py` |
-| 0.4 engine on hosted CI, LEZ v0.4.1 | `v04` run 46934293572 and `v04-e2e` run 46934293721 (82 minutes, `RISC0_DEV_MODE=0`), both on `main` at `e2923e3`. The private bid (PR #18) failed its first hosted runs; PR #19 fixed them, and on `main` at `0696bad` the hosted runs are green: `v04` run 48506480167 and `v04-e2e` run 48506480214. From then until 2026-12-22 the hosted job ran every stage on a dev-mode sequencer. It now runs the public stages at `RISC0_DEV_MODE=0`, and they passed on the Logos token on 2026-12-23 (`v04-e2e` run 51304387624, with the mock host). The tests against the Logos stablecoin pass in the `upstream-host` job (run 51177148284). The private bid's steps (dev mode) are switched off until it is moved to the Logos token |
+| 0.4 engine on hosted CI, LEZ v0.4.1 | `v04` run 46934293572 and `v04-e2e` run 46934293721 (82 minutes, `RISC0_DEV_MODE=0`), both on `main` at `e2923e3`. The private bid (PR #18) failed its first hosted runs; PR #19 fixed them, and on `main` at `0696bad` the hosted runs are green: `v04` run 48506480167 and `v04-e2e` run 48506480214. From then until 2026-12-22 the hosted job ran every stage on a dev-mode sequencer. It now runs the public stages at `RISC0_DEV_MODE=0`, and they passed on the Logos token on 2026-12-23 (`v04-e2e` run 51304387624, with the mock host). The tests against the Logos stablecoin pass in the `upstream-host` job (run 51177148284). The private bid's steps (a second sequencer, in dev mode) are switched on again with ADR-093 and have not run on hosted CI on the Logos token yet |
 | Public testnet run (v0.4, 2026-12-19) | One collateral auction settled ([testnet-v04.md](docs/architecture/testnet-v04.md)) |
 | v0.2.4 engine on hosted CI | Program tests, IDL drift, hook patches, cycle gate, coverage gate, reproducible guests, the end-to-end demo and a real proof of `settle_debt` ([ci.md](docs/architecture/ci.md), [real-proofs.md](docs/architecture/real-proofs.md)) |
 | Public testnet run (v0.2.4 legacy, 2026-10-17) | [testnet-legacy.md](docs/architecture/testnet-legacy.md) |
@@ -297,7 +296,7 @@ What the engines build against today, and what happens if a dependency is late o
 |---|---|---|---|
 | Price feed | 0.4: our oracle actor with a relay publisher (`v04/programs/oracle_core`), and on the Logos stablecoin the oracle that stablecoin names, read with the standard `ReadPrice` (ADR-092). The protocol token's reference price can come from either kind of oracle. v0.2.4: the vendored `twap_oracle` core from lez-programs `64c01210` (`programs/UPSTREAM.md`) | The engine validates every reading (age, zero price, confidence, band around the reference price) and pauses the collateral type on a bad feed, with no fallback (ADR-005); another feed program needs only a new reader | `v04/engine_core/src/feed.rs` and the guest's `engine/observe.rs`; on v0.2.4 `programs/auction_engine/src/feed.rs` and `observe.rs` |
 | Host CDP | 0.4: a mock host that implements the F7 interface at host interface v3 (`v04/programs/mock_host_core`; `LiquidatePosition` carries `max_debt` and `min_remainder`, so it can seize part of a position, and `max_debt = u128::MAX` reproduces v2; safety is judged in collateral per coin, [hooks.md](docs/architecture/hooks.md)), and the Logos 0.4 stablecoin at pin `1bcbaa2` with our four patches (`patches/stablecoin-v04`), because upstream has no liquidation instruction yet. v0.2.4: the vendored stablecoin, lez-programs `64c01210`, with our three hooks | Re-pin the upstream commit, replay the four patches (`v04/scripts/fetch-patched-stablecoin.sh`, a CI job) and offer them upstream; the mock stays for the engine's own tests | The F7 host messages (`v04/programs/mock_host_core/src/lib.rs`); on v0.2.4 the hook patch series `patches/stablecoin/` ([hooks.md](docs/architecture/hooks.md)) |
-| Collateral and stable token programs | 0.4: the Logos token program (ADR-091). Our earlier token port (`v04/programs/token_core`, ADR-062) is kept only for the private bid until it moves. v0.2.4: the vendored token program, lez-programs `64c01210` | Re-pin and re-run the suites; on v0.2.4 the engine checks every definition it is given (`WrongDefinition`, `ProtocolTokenMismatch`); on 0.4 the definitions come from the config and a host that disagrees is refused (`HostMismatch`, `v04/engine_core/src/check.rs`) | `v04/programs/token_core/src/lib.rs`; on v0.2.4 `token_program_id` in the engine config |
+| Collateral and stable token programs | 0.4: the Logos token program (ADR-091). Our earlier token port (`v04/programs/token_core`, ADR-062) is no longer used by the engine or the private bid; its own tests still run. v0.2.4: the vendored token program, lez-programs `64c01210` | Re-pin and re-run the suites; on v0.2.4 the engine checks every definition it is given (`WrongDefinition`, `ProtocolTokenMismatch`); on 0.4 the definitions come from the config and a host that disagrees is refused (`HostMismatch`, `v04/engine_core/src/check.rs`) | `v04/programs/token_core/src/lib.rs`; on v0.2.4 `token_program_id` in the engine config |
 | Admin authority (RFP-001) | Not pinned: no RFP-001 implementation is used. The engine admin and the host admin are user keys held by the operator ([THREAT_MODEL.md](THREAT_MODEL.md)) | Adopt the RFP-001 authority when it lands. Today a PDA or multisig host admin cannot call `set_liquidation_engine` (top-level only, ADR-026) | 0.4: the signer proxy `(admin, E)` in front of the config (design note §3); v0.2.4: the `admin` signer of the engine's admin instructions |
 | Freeze authority (RFP-002) | Not pinned: no RFP-002 implementation is used. The host's existing freeze authority (a user key) unfreezes; the engine only freezes, through `engine_freeze_new_debt` | Route the freeze through the RFP-002 authority when it lands; the engine never unfreezes, so only that one call changes | The host freeze hook: `engine_freeze_new_debt` (v0.2.4), `EngineFreezeNewDebt` (0.4) |
 | Runtime (LEZ) | 0.4: LEZ `v0.4.1` (`v04/Cargo.toml`), Rust 1.98.1, risc0 3.1.0. v0.2.4: LEZ `v0.2.4` (tag in the root `Cargo.toml`; commit `47eba256` in `scripts/submission-hashes.sh`), Rust 1.94.0, risc0 3.0.5 | Re-pin the tag and re-run `v04.yml` and `v04-e2e.yml` | The `v04/` workspace pins LEZ in `v04/Cargo.toml` (the `*_core` crates repeat the tag); `auction_core` and `auction_engine_params`, shared with v0.2.4, do not depend on LEZ |

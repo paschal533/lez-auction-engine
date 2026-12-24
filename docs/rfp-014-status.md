@@ -18,7 +18,7 @@ older October text to tests and stays as the evidence index.
 | 06 Averaged or confidence-adjusted prices, stale feeds pause one type | Partly | On the mock host the engine keeps its own average. On the Logos stablecoin it uses that stablecoin's averaged oracle and its own average is off (ADR-089). The tests there use a small test oracle for the collateral price, not the real averaging one. One test does use the real one, for the protocol token's price. That stablecoin judges safety from its redemption price only, so after a collateral crash a position can be under water at the market price and still not be liquidatable. The engine does not handle that yet. One 0.4 instance holds one collateral type, so isolation between types means separate instances. |
 | 07 One block, many auctions | Partly | Every 0.4 instruction fits the gas cap ([v04/CYCLES.md](../v04/CYCLES.md)). The load test with several auctions exists on v0.2.4 only. |
 | 08 Mini-app for liquidators and bidders | Partly | The Basecamp app covers this on v0.2.4. It has not moved to 0.4. |
-| 09 Each operation from a public or private account | Partly | The bid had a private path on our earlier token, with development-mode proofs. It has not moved to the Logos token. Liquidation and settlement have none. Positions stay on public owner accounts, as RFP-013 decides, so liquidation can always reach them. |
+| 09 Each operation from a public or private account | Partly | The bid has a private path on the Logos token (ADR-093), run with development-mode proofs and once with real ones on a local sequencer. Liquidation and settlement have none. Positions stay on public owner accounts, as RFP-013 decides, so liquidation can always reach them. |
 | 10 A test for every item | Partly | Every item marked done above has tests. |
 | 11 Independent audit | Not started | The [October review](security/redteam-2026-10.md) was internal and covered v0.2.4. |
 | 12 Liquidator bot on the core module | Not started | The 0.4 SDK can find auctions, but not positions at risk. |
@@ -35,7 +35,7 @@ older October text to tests and stays as the evidence index.
 | 06 Compute use documented | Done | [v04/CYCLES.md](../v04/CYCLES.md), [CYCLES.md](../CYCLES.md) |
 | 07 Deployed and tested on the current testnet | Partly | One collateral auction settled on 19 December 2026, with our own token and oracle and a mock host, before the engine moved to the Logos token ([record](architecture/testnet-v04.md)). |
 | 08 Other components on the current release | Partly | The engine is on LEZ v0.4.1. The app and module still use `lez_core` 0.4.1. |
-| 09 End-to-end tests with `RISC0_DEV_MODE=0` in CI | Partly | The public stages run that way on the Logos token with the mock host (`v04-e2e` run 51304387624). Public transactions carry no proof, so no real proof of the 0.4 engine has been made yet. The private bid is skipped until it moves to the Logos token. |
+| 09 End-to-end tests with `RISC0_DEV_MODE=0` in CI | Partly | The public stages run that way on the Logos token with the mock host (`v04-e2e` run 51304387624). Public transactions carry no proof, so that run made none. The private bid ran once with real proofs on a local sequencer (2026-12-24), not in CI. The private bid's stage runs on a second sequencer in dev mode. |
 | 10 CI green on the default branch | See the badges | |
 | 11 README with addresses and steps | Partly | The program addresses of the 0.4 testnet run are not published yet. |
 | 12 Core module docs | Partly | For v0.2.4. |

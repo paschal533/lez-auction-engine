@@ -2443,7 +2443,7 @@ All with dev-mode proofs, in-process (`RISC0_DEV_MODE=1`): the circuit and the g
 - Not yet shown: a real proof and its proving time; a live sequencer (fee pricing, tips, refunds, the classifier, whether the one-time account ends empty once refunds exist, and the wallet rescan finding the reshielded notes).
 
 **Status**
-Accepted 2026-12-07 (Plan 14). Closes D13-1. Amends ADR-079 and ADR-083.
+Accepted 2026-12-07 (Plan 14). Closes D13-1. Amends ADR-079 and ADR-083. Its steps, fees and receipts are amended by ADR-093 (upstream's token).
 
 ---
 
@@ -2713,5 +2713,57 @@ This list is the record of 2026-12-21, before the rulings. Where it speaks of ac
 
 **Status**
 Proposed 2026-12-21 (Plan 16, T5 step 5). On 2026-12-22 the owner ruled on D1 (CI patches the pin itself), D2 and M2 (an engine-admin action accepts the stablecoin's new oracle) and D4 (measure first); all three were merged to `main` in PR #28. The owner also set D4's budget that day. On 2026-12-23 the owner ruled on D3 (the stablecoin converts), D5 (refuse, as built), D6 (keep the market price, as built) and D7 (Logos's format too). Still awaiting the owner: whether this ADR is accepted. Builds on ADR-089 and ADR-091.
+
+---
+
+## ADR-093: The Private Bid on Upstream's Token: the Engine Pays a Private Alias, and Every Proof Pays Its Own Fee (Amends ADR-087 and ADR-089)
+
+**Context**
+ADR-091 moved the engine to upstream's token and left the private bid behind: it was built on our own token's private holdings (ADR-086), which upstream's token does not have. ADR-089 expected the port to need one account per asset, each private target initialised first, and two transactions per reshielded asset. On 2026-12-23 the owner decided to make the port before the RFP-014 bid is submitted.
+
+Upstream's token has no private code at all. A holding is the token's state on an account, one definition per account, and LEZ lets a private account hold actor state like a public one. So the question was what the chain allows, not what the token offers. The predictions and the list of what could go wrong were written before anything ran.
+
+**Options**
+- (A) Port ADR-087 as ADR-089 described it: the collateral is paid to `F`, then reshielded in two transactions, a public payment and a claim.
+- (B) Have the engine pay the collateral straight to an alias of the bidder's private account. LEZ v0.4.1 lets a public transaction pay a private address that has a recovery binding: the credit is published and its owner claims it later. Chosen.
+- (C) One private transaction that bids, with no one-time account. It works in a dev-mode test (`a_private_account_bids_in_one_transaction`), but the bid carries a time claim, and the slack is at most five minutes while a real proof takes 10 to 20 minutes on the machine used here. Not chosen now. It becomes possible when a proof is faster than the slack.
+
+**Decision**
+(B). Neither the engine nor the token changes. No image id moves.
+- **Two private accounts.** `P` holds the stablecoin and the native money, `Q` the collateral. The SDK refuses one key set for both (`TargetIsSource`).
+- **The target is read before anything moves.** The engine cannot see what a private account holds. A payout to a `Q` that holds another token could never be claimed, so the flow asks `Q`'s owner first, opens `Q` if it holds nothing, and refuses it if it holds another token (`TargetHoldsAnotherToken`).
+- **The alias is bound by the stablecoin deshield.** The transaction that gives `F` its stablecoin also registers the alias the bid will name. So `F` never has funds to bid with while the collateral has nowhere to go.
+- **The alias is not declared in the bid.** `plan_private_bid` is `plan_bid` without that one actor. Declared, the payment would be delivered to a public actor that does not exist and the token would refuse it. Undeclared, it is published. If the alias has no binding, settlement refuses the whole bid.
+- **Only the auction's own payment is claimed.** Anyone can pay a bound alias. `sdk::private::payout` accepts the collateral, from the auction's vault, to the flow's alias, and nothing else.
+- **`P` pays for every proof, inside the proof.** `F` pays only for its own two public transactions, opening its stablecoin holding and the bid. ADR-087 had `F` pay for the token reshields, which left dust sent to `F` stuck once its money had gone home. It can now always be swept.
+- **One transaction per reshield.** ADR-089 expected two. The credit to `P`'s alias is promoted into the proof, so the payment and its receipt are one transaction.
+- **A receipt is no longer needed to spend.** What came back sits on the bidder's own accounts. The key sets are enough, and losing the saved state after the bid does not lose the collateral.
+- **The auction is chosen last.** `FlowState::aim` changes the auction, the limits and the time claim until the bid is sent, never the collateral, the bidder or the payee. Three proofs come before the bid and each takes minutes, so a flow that had to know its auction at the start would reach it late. The live example funds `F` first and liquidates the position afterwards.
+- **The live prover pads like the wallet.** Seven private actions and 512-byte notes, as LEZ's wallet sends. Without this a claim would stand out by its size and by an empty filler note.
+- **What an old flow becomes.** The saved state has a new tag (`PRVBID03`). A flow saved by the earlier version does not decode.
+
+**What is lost or not better than before**
+- Opening `Q` shows the collateral's definition and an alias. Do it long before a bid.
+- Everything ADR-087 lists as public stays public: amounts, times, `F`, what it paid. The payout's alias is public too.
+- The deshield is still two transactions, and now `F` opens its holding between them. PA2 is still not met as worded.
+- A sequencer serves the publication log but not which messages were claimed. The live prover remembers its own claims only, and it reads the log from the start each time it looks.
+- An in-proof fee is fixed before the proof is made. If base fees rise while a slow proof is made, the sequencer refuses the transaction and it must be proved again. Nothing moves.
+- Someone who uses `Q` for another token in another wallet between the read and the bid loses the payout. The flow trusts the notes it is given.
+
+**Evidence**
+- Dev-mode proofs, in-process (`RISC0_DEV_MODE=1`: the circuit and the guests execute and settlement runs, no real proof is made):
+  - `v04/harness/tests/private_upstream_token.rs` (15 tests): the token initialised, deshielded, reshielded and claimed by a private account; refused with nothing moved for a recipient with no holding or with another token; a payment that waits at an alias for an account that holds another token cannot be claimed; an alias is bound once; a stranger cannot claim; two proofs of one account do not both settle.
+  - `v04/harness/tests/private_bid_engine.rs` (5 tests): the engine pays an alias and the owner claims it; an unbound alias refuses the bid; the one-transaction bid, and the same bid sent too late.
+  - `v04/sdk/tests/private_bid` (22 tests): the five tests ignored since ADR-091 run again on this flow. New: a stop before and after every transaction of the flow; dust; a stranger's payment; a late bid; the loss of the saved state; a second claim; an unbound alias; a flow funded before its auction was known.
+  - `v04/sdk/tests/private_plans` (31 tests, no chain): the plans, the state machine, and that nothing printed links `F` to the bidder. Thirteen deliberate breakages of the SDK's code were each caught by them.
+- Circuit sizes, executor statistics and not proving times: opening a holding and the claim 2,097,152 cycles in 2 segments, the stablecoin deshield 1,114,112 in 2, a reshield 1,048,576 in 1. Padding did not move the claim's.
+- Real proofs (`RISC0_DEV_MODE=0`), all accepted by a verifier with dev mode off:
+  - In-process, `v04/harness/tests/real_private_proofs.rs`, run by hand on 2026-12-23 on a four-core machine that was also compiling: opening a private holding proved in 1,085 s and a reshield in 1,392 s, about 225 KB each. Its second test, `real_bind_and_claim`, has not been run.
+  - The whole flow, `E2E_PROOFS=real v04/scripts/e2e.sh up`, `deploy`, `private`, on 2026-12-24 on the same machine: nine proofs in 2 h 12 min for the stage, 10 to 20 minutes each. The bid landed in the block after the liquidation, paid 100,000 and 51,043 of collateral was claimed privately. The peak was about 9 GB of memory. This run used the engine as it was before the ADR-092 rulings.
+- A standalone LEZ v0.4.1 sequencer in dev mode, `v04/scripts/e2e.sh up`, `deploy`, `private`, on 2026-12-24 on a Linux machine with four cores: the bid paid 100,000 and 51,043 of collateral was paid to the alias and claimed; `F` ended empty; each of the six proofs of the flow paid its fee inside itself, about 5.8 to 6.0 million native units at the base fees of `networks/local.json`, of which about 0.65 to 0.69 million was the surplus kept as a tip; a rescan of the wallet from genesis found both private accounts. The first run stopped before the bid because the example's keeper had no collateral holding, a mistake in the example's setup.
+- Not run: anything of this on a public testnet or on hosted CI, the flow against the patched stablecoin (the bench uses the mock host).
+
+**Status**
+Decided by the owner on 2026-12-23 (port before the bid is submitted). Closes Plan 16 step 7. Amends ADR-087 (the steps, the fees, the receipts) and ADR-089 (two transactions per asset is one). ADR-086's private holdings stay in our own token, which the engine no longer uses.
 
 ---

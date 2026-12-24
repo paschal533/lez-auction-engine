@@ -36,7 +36,7 @@ impl Room {
 pub enum ChunkLimit {
     /// The whole position (no chunking, or the "alone" rule).
     Unlimited,
-    /// At most this much normalized debt.
+    /// At most this much debt, in the unit the host's `max_debt` has.
     Debt(u128),
 }
 
@@ -53,11 +53,10 @@ pub struct NoRoom;
 ///   smaller than one unit of debt), is no chunk: with nothing reserved the whole position goes
 ///   and the "alone" rule decides (R11-4), else [`NoRoom`]. The engine therefore never sends
 ///   `max_debt = 0`, which the host refuses.
-/// - Units: the result is sized in normalized debt, as the host's `max_debt` is, but the room is
-///   nominal, so it assumes the host's accumulator is 1. On a host with a stability fee
-///   (accumulator above 1) the seized nominal target is larger by the accumulator, so a binding
-///   room is exceeded (alone) or the quote refuses with 6033 (not alone). A known limit of the
-///   mock-host interface (ADR-078, Trade-offs).
+/// - Units: the room is nominal, so the result is a nominal debt, fees included. The Logos
+///   stablecoin takes `max_debt` in that unit and converts it after its accrual (ADR-092, D3).
+///   The mock host takes it as normalized debt, which is the same while its accumulator is 1, as
+///   it always is there (ADR-078, Trade-offs).
 ///
 /// # Errors
 /// [`NoRoom`] as above.

@@ -1111,7 +1111,8 @@ What moved, and why:
   `ObserveFeed`, 7,132 on `Liquidate`, which also carries the value to the config). The mock kind never uses the
   value: the cost was the room for it. `PendingObserve` and `LiqCtx` gained an `Option<HostSeen>` (80 bytes in
   memory), and every move of a collateral state or of the message through the guest copied it.
-- **Boxing it recovered that and a little more.** The field is now `Option<Box<HostSeen>>`: one pointer in memory,
+- **Boxing it recovered that and a little more.** (On 2026-12-23 decision D3 took the field out of `LiqCtx` and cut `HostSeen`
+  to the stablecoin's definition; the test named here is now `what_the_host_told_is_a_presence_byte_and_32_bytes`.) The field is now `Option<Box<HostSeen>>`: one pointer in memory,
   the same bytes on the wire (`what_the_host_told_is_a_presence_byte_and_64_bytes`, `engine_core`, passes on both
   forms). No check and no message changed. Measured on `cycles_tier2` alone before the clock check was added:
   `ObserveFeed` 238,233 to 233,751 (-4,482), partial `Bid` 507,293 to 503,094 (-4,199), final `Bid` 642,857 to
@@ -1136,6 +1137,9 @@ now `TakeDebt (bucket on)`, 12,305: it rose by 2,350 over step 5 (2,507 of it in
 touch it, because it makes no observation.
 
 ### The upstream kind: whole transactions, no budget
+
+> **Superseded in part on 2026-12-23.** The rows on the upstream kind in this section are from before the stablecoin
+> took over the conversion of the seizure limits (ADR-092, D3). The current rows are in the last section of this file.
 
 These rows are **whole transactions against the real patched stablecoin**: the engine's guest plus the
 stablecoin's guest, upstream's token, the clock and the price source. They are not comparable with the engine-only
@@ -1197,6 +1201,9 @@ What the rows show:
 - The image ids of this build are in the step's notes (`.superpowers/plans/2026-12-21-t5-step5-notes.md`).
 
 ## The upstream kind over longer gaps, and its budget (ADR-092 decision D4, 2026-12-22)
+
+> **Superseded in part on 2026-12-23.** The rows on the upstream kind in this section are from before the stablecoin
+> took over the conversion of the seizure limits (ADR-092, D3). The current rows are in the last section of this file.
 
 The owner ruled on D4 on 2026-12-22: measure gaps of 3, 7 and 30 days first, then set a budget. This section is the
 measurement and the budget that followed. **The owner picked the proposed numbers the same day: 2,600,000 for
@@ -1278,3 +1285,46 @@ The first two rows are the rows of 2026-12-21 measured again on this tree: `Liqu
 - A redemption rate below one (the engine then projects the redemption price to the claim plus the slack, a
   different bit pattern); rates other than the clamp and the top of the fee band.
 - Anything on a sequencer, any real proof, upstream's TWAP oracle as the price source.
+
+## The upstream kind after the stablecoin converts the seizure limits (ADR-092 decision D3, 2026-12-23)
+
+The engine used to project the stablecoin's fee accumulator at every observation, only to convert the two limits of a
+seizure. Since D3's change the stablecoin converts them after its own accrual, and the engine projects the redemption
+price alone. Whole transactions against the real patched stablecoin, dev mode, in-process, simulated on the chain
+(`v04/upstream_host_tests/tests/cycles_upstream.rs`, five tests, run on 2026-12-23 on this tree). The scenarios, the
+probe price source and the collateral type are those of the two sections above.
+
+| Transaction | Scenario | Before | Now | Change | Share of the gas cap |
+|---|---|---|---|---|---|
+| Init | fresh config against the stablecoin | 451,146 | 440,063 | -2.5 % | 4.4 % |
+| SetCollateral | first collateral type; observes | 436,476 | 423,800 | -2.9 % | 4.2 % |
+| ObserveFeed | no time since the last accrual | 260,393 | 247,614 | -4.9 % | 2.5 % |
+| ObserveFeed | 1 day, 3 days, 6.2 days, 7 days or 30 days | 623,964 to 706,565 | 249,273 | -60 % to -65 % | 2.5 % |
+| ObserveFeed | costliest gaps, redemption rate above one | 1,409,386 | 838,535 | -40.5 % | 8.4 % |
+| Liquidate | nothing accrued, no fee mint | 1,040,773 | 1,019,580 | -2.0 % | 10.2 % |
+| Liquidate | 1 day of fees | 1,531,188 | 1,106,929 | -27.7 % | 11.1 % |
+| Liquidate | 3 days of fees | 1,576,800 | 1,111,202 | -29.5 % | 11.1 % |
+| Liquidate | `2^29 - 1` ms (6.2 days) of fees | 1,573,166 | 1,138,498 | -27.6 % | 11.4 % |
+| Liquidate | 7 or 30 days of fees | 1,489,975 | 1,106,943 | -25.7 % | 11.1 % |
+| **Liquidate** | **costliest gaps, redemption rate above one** | **2,425,378** | **1,847,624** | **-23.8 %** | **18.5 %** |
+| Bid (partial) | after a day-long liquidation, same clock time | 719,866 | 510,655 | -29.1 % | 5.1 % |
+| Bid (final) | completes that auction | 851,467 | 641,985 | -24.6 % | 6.4 % |
+| Bid (final, books a shortfall) | no fee, no time elapsed | 666,593 | 653,568 | -2.0 % | 6.5 % |
+| ClaimLeftover | the owner claims after the final bid | 123,443 | 123,208 | -0.2 % | 1.2 % |
+| CheckSolvency | nothing to do | 257,647 | 257,091 | -0.2 % | 2.6 % |
+| CheckSolvency (Freeze) | freezes new debt at the stablecoin | 338,997 | 338,359 | -0.2 % | 3.4 % |
+
+"Before" is `main` at `d6f7da3`: the figures of 2026-12-22 for `Liquidate`, and a run on 2026-12-23 on the same machine as
+"Now" for the rest. In the costliest case both the last accrual and the last rate update are now `2^29 - 1` ms old. Before,
+the accrual was 8,192 ms younger, which was the worst for an engine that compounded both.
+
+- **Elapsed time costs the engine nothing any more while the redemption rate is one.** The five `ObserveFeed` rows with a
+  gap are the same figure. What still varies in `Liquidate` is the stablecoin's own accrual and mint.
+- **The costliest case still compounds three times**: the redemption price in the engine and again in the stablecoin, and
+  the fee accumulator in the stablecoin. The engine must know the redemption price to price the collateral. Each of the
+  three takes 57 steps there, the most the rule of 2026-12-22 allows.
+- **The budgets are the owner's and were not changed**: 2,600,000 for `Liquidate` and 1,500,000 for `ObserveFeed`. They
+  were set on the old rows, so they now leave 752,376 and 661,465 of room, which is loose for a regression gate.
+- The mock kind's budgets were not changed and all hold.
+- **Not measured here:** a bid at the costliest gaps, a system auction with a standard reference price (`ref_scale` 2,
+  decision D7), the real averaging oracle as the collateral's price source, a sequencer, a real proof.

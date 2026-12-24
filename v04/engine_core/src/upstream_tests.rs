@@ -4,19 +4,23 @@
 
 use auction_core::{
     error::PauseReason,
-    math::{mul_div_ceil, mul_div_floor},
     price::{FeedParams, OracleScale, validate_feed},
     units::RAY,
 };
-use proptest::prelude::*;
+use risk_core::{EngineExtArgs, REF_SCALE_STANDARD};
 use sha2::{Digest as _, Sha256};
 
 use super::*;
 use crate::{
-    state::fixtures::{actor, id},
+    ext::ConfigExt,
+    state::{
+        ConfigState,
+        fixtures::{actor, config, id},
+    },
+    system::ref_price,
     upstream_math::{
-        MAX_COMPOUNDING_WINDOW_MS, compound_rate, confidence_to_ray, inverse_q64_to_ray,
-        max_normalized, min_remainder_normalized, project, q64_to_ray,
+        MAX_COMPOUNDING_WINDOW_MS, compound_rate, confidence_to_ray, inverse_q64_to_ray, project,
+        q64_to_ray,
     },
 };
 
@@ -411,37 +415,6 @@ fn an_overflow_is_a_math_error_never_a_panic() {
         Err(EngineError::Math),
         "two to the power of seven days"
     );
-    assert_eq!(
-        min_remainder_normalized(u128::MAX, RAY / 2),
-        Err(EngineError::Math)
-    );
-    assert_eq!(min_remainder_normalized(1, 0), Err(EngineError::Math));
-    assert_eq!(max_normalized(1, 0), Err(EngineError::Math));
-}
-
-#[test]
-fn the_seizure_limits_convert_to_normalized_debt() {
-    assert_eq!(max_normalized(u128::MAX, RAY * 3), Ok(u128::MAX));
-    assert_eq!(max_normalized(1_000, RAY), Ok(1_000));
-    assert_eq!(max_normalized(1_000, RAY * 3 / 2), Ok(666), "rounded down");
-    assert_eq!(
-        max_normalized(1, RAY + 1),
-        Err(EngineError::CapacityExhausted),
-        "the host refuses a limit of zero"
-    );
-    assert_eq!(max_normalized(0, RAY), Err(EngineError::CapacityExhausted));
-    assert_eq!(
-        max_normalized(u128::MAX - 1, RAY / 2),
-        Ok(u128::MAX),
-        "more than any position holds"
-    );
-    assert_eq!(min_remainder_normalized(1_000, RAY), Ok(1_000));
-    assert_eq!(
-        min_remainder_normalized(1_000, RAY * 3 / 2),
-        Ok(667),
-        "rounded up"
-    );
-    assert_eq!(min_remainder_normalized(0, RAY * 3 / 2), Ok(0));
 }
 
 #[test]
@@ -459,12 +432,6 @@ fn the_host_view_is_the_engine_head_at_the_claim() {
         project(RAY / 2, RAY + 18, 20, now_ms)
     );
     assert!(view.redemption_ray > RAY / 2, "projected, not the anchor");
-    assert_eq!(view.accumulator_lo_ray, RAY + 15, "the stored accumulator");
-    assert_eq!(
-        Ok(view.accumulator_hi_ray),
-        project(RAY + 15, RAY + 8, 16, now_ms + slack_ms)
-    );
-    assert!(view.accumulator_hi_ray > view.accumulator_lo_ray);
 }
 
 #[test]
@@ -474,25 +441,6 @@ fn the_host_view_of_a_still_engine_is_its_stored_values() {
     head.redemption.redemption_rate_per_millisecond = RAY;
     let view = host_view(&head, u64::MAX, u64::MAX).expect("fits");
     assert_eq!(view.redemption_ray, RAY / 2);
-    assert_eq!(view.accumulator_lo_ray, RAY + 15);
-    assert_eq!(view.accumulator_hi_ray, RAY + 15);
-}
-
-/// Upstream refuses a stability fee below one (`stablecoin/src/checks.rs`,
-/// `assert_stability_fee_in_band`), so its accumulator never falls. The bounds do not lean on
-/// that: were the fee below one, the stored value would be the most and the projection the least.
-#[test]
-fn a_falling_accumulator_lowers_the_lower_bound_and_keeps_the_upper() {
-    let mut head = head();
-    head.parameters.stability_fee_per_millisecond = RAY - RAY / 1_000_000;
-    let (now_ms, slack_ms) = (1_000_u64, 50_u64);
-    let view = host_view(&head, now_ms, slack_ms).expect("fits");
-    assert_eq!(view.accumulator_hi_ray, RAY + 15, "the stored accumulator");
-    assert_eq!(
-        Ok(view.accumulator_lo_ray),
-        project(RAY + 15, RAY - RAY / 1_000_000, 16, now_ms + slack_ms)
-    );
-    assert!(view.accumulator_lo_ray < view.accumulator_hi_ray);
 }
 
 /// The stablecoin projects its redemption price to its own clock read, anywhere from the claim
@@ -525,42 +473,117 @@ fn a_host_view_that_does_not_fit_is_a_math_error() {
     assert_eq!(host_view(&head, 1_000, 0), Err(EngineError::Math));
 }
 
-proptest! {
-    /// F4: the nominal debt of the limit, at the accumulator and rounded up as the host rounds
-    /// it, never exceeds the chunk.
-    #[test]
-    fn the_normalized_limit_never_exceeds_the_chunk(
-        chunk in 1_u128..u128::MAX,
-        accumulator in RAY..RAY * 1_000,
-    ) {
-        match max_normalized(chunk, accumulator) {
-            Ok(limit) => {
-                prop_assert!(limit > 0);
-                let nominal = mul_div_ceil(limit, accumulator, RAY).expect("at most the chunk");
-                prop_assert!(nominal <= chunk);
-                // And it is the largest such limit.
-                let next = mul_div_ceil(limit.saturating_add(1), accumulator, RAY);
-                prop_assert!(!matches!(next, Ok(nominal) if nominal <= chunk));
-            }
-            Err(err) => {
-                prop_assert_eq!(err, EngineError::CapacityExhausted);
-                prop_assert!(chunk < accumulator.div_ceil(RAY));
-            }
-        }
-    }
+/// The protocol token's definition in the reference tests.
+const PROTOCOL: u8 = 6;
 
-    /// F4: a remainder of at least the limit is, at the accumulator and rounded down, at least
-    /// the floor.
-    #[test]
-    fn the_normalized_remainder_is_never_under_the_floor(
-        floor in 0_u128..u128::MAX / 2,
-        accumulator in RAY..RAY * 1_000,
-    ) {
-        let limit = min_remainder_normalized(floor, accumulator).expect("fits");
-        let nominal = mul_div_floor(limit, accumulator, RAY).expect("fits");
-        prop_assert!(nominal >= floor);
-        prop_assert!(limit <= floor);
+/// A system context whose reference oracle answers the standard price read (D7): admin price
+/// 2 RAY, stablecoin definition `STABLE`, protocol token `PROTOCOL`.
+fn standard_ctx() -> SystemCtx {
+    let c = ConfigState {
+        stablecoin_definition_id: id(STABLE),
+        protocol_token: Some(id(PROTOCOL)),
+        protocol_token_ref_price: 2 * RAY,
+        protocol_token_oracle: Some(actor(30, 31)),
+        ref_oracle_max_age_ms: 1_000,
+        slack_ms: 0,
+        ext: ConfigExt::new(EngineExtArgs {
+            ref_scale: REF_SCALE_STANDARD,
+            ..EngineExtArgs::legacy()
+        }),
+        ..config()
+    };
+    SystemCtx::from_config(id(40), &c)
+}
+
+/// The price the engine uses at `now_ms` for a reply of `quote_asset` per `base`.
+fn standard_price(base: u8, quote_asset: u8, price: u128, confidence: u128, now_ms: u64) -> u128 {
+    let ctx = standard_ctx();
+    let reply = price_reply_bytes(base, quote_asset, price, confidence);
+    ref_price(&ctx, Some(reference(&ctx, &reply)), now_ms)
+}
+
+/// D7: a standard price of the protocol token overrides the admin price whichever way round its
+/// pair is, inside the same 20 % clamp as our own oracle's.
+#[test]
+fn a_standard_reference_price_is_read_either_way_round_and_clamped() {
+    let q64 = 1_u128 << 64;
+    let direct = |price| standard_price(PROTOCOL, STABLE, price, 0, 77);
+    let inverse = |price| standard_price(STABLE, PROTOCOL, price, 0, 77);
+    assert_eq!(direct(q64 * 9 / 4), 9 * RAY / 4, "2.25 coins per token");
+    assert_eq!(inverse(q64 / 2), 2 * RAY, "half a token per coin");
+    assert_eq!(inverse(q64 * 5 / 8), 16 * RAY / 10, "1.6 coins per token");
+    assert_eq!(direct(q64 * 3), 24 * RAY / 10, "clamped to +20 %");
+    assert_eq!(direct(q64 * 5 / 4), 16 * RAY / 10, "clamped to -20 %");
+}
+
+/// D7: everything a feed can get wrong prices at the admin price, and nothing panics.
+#[test]
+fn a_standard_reference_price_that_cannot_be_trusted_is_the_admin_price() {
+    let q64 = 1_u128 << 64;
+    let good = q64 * 9 / 4;
+    let trillion = 1_000_000_000_000;
+    for (what, price) in [
+        (
+            "another token",
+            standard_price(COLLATERAL, STABLE, good, 0, 77),
+        ),
+        (
+            "another coin",
+            standard_price(PROTOCOL, COLLATERAL, good, 0, 77),
+        ),
+        (
+            "the token against itself",
+            standard_price(PROTOCOL, PROTOCOL, good, 0, 77),
+        ),
+        (
+            "twelve decimals too many",
+            standard_price(PROTOCOL, STABLE, good * trillion, 0, 77),
+        ),
+        (
+            "twelve decimals too few",
+            standard_price(PROTOCOL, STABLE, good / trillion, 0, 77),
+        ),
+        ("zero", standard_price(PROTOCOL, STABLE, 0, 0, 77)),
+        (
+            "zero, the other way round",
+            standard_price(STABLE, PROTOCOL, 0, 0, 77),
+        ),
+        (
+            "the largest number",
+            standard_price(PROTOCOL, STABLE, u128::MAX, 0, 77),
+        ),
+        (
+            "the largest inverse",
+            standard_price(STABLE, PROTOCOL, 1, 0, 77),
+        ),
+        (
+            "a confidence of half the price",
+            standard_price(PROTOCOL, STABLE, good, good / 2, 77),
+        ),
+        (
+            "too old",
+            standard_price(PROTOCOL, STABLE, good, 0, 77 + 1_001),
+        ),
+    ] {
+        assert_eq!(price, 2 * RAY, "{what}");
     }
+    assert_eq!(
+        standard_price(PROTOCOL, STABLE, good, 0, 77 + 1_000),
+        9 * RAY / 4
+    );
+
+    let ctx = standard_ctx();
+    let reply = price_reply_bytes(PROTOCOL, STABLE, good, 0);
+    let long = [&reply[..], &[0]].concat();
+    let (_, short) = reply.split_last().expect("a reply has bytes");
+    for bytes in [&[][..], &[0; 8], short, &long] {
+        assert_eq!(reference(&ctx, bytes), RefReading::Undecodable);
+    }
+    let without = SystemCtx {
+        protocol_token: None,
+        ..standard_ctx()
+    };
+    assert_eq!(reference(&without, &reply), RefReading::Undecodable);
 }
 
 /// The clock upstream's stablecoin reads is the chain's one clock actor

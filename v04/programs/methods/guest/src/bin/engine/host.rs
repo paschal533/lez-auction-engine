@@ -10,16 +10,18 @@
 //!   decoded with the engine's messages.
 //! - The price oracle: its read ([`read_price`]) and the reading in its reply ([`reading`],
 //!   [`is_price`]).
-//! - The reference oracle of the protocol token's price, our own oracle whatever the host's
-//!   kind: [`read_reference`] and [`reference`].
+//! - The reference oracle of the protocol token's price, whatever the host's kind: our own
+//!   oracle, or one that answers the standard price read, as the config's `ref_scale` says
+//!   (decision D7): [`read_reference`] and [`reference`].
 
 use auction_engine_params::EngineError;
 use borsh::BorshDeserialize;
 use engine_core::{
     check::fail,
-    host::{HostKind, HostSeen, HostView, NO_ACCUMULATOR_RAY},
+    host::{HostKind, HostSeen, HostView},
     state::OracleReadingRec,
-    upstream, upstream_math,
+    system_state::{RefReading, SystemCtx},
+    upstream,
 };
 use lee_core::{
     account::{AccountId, Actor},
@@ -27,6 +29,7 @@ use lee_core::{
 };
 use mock_host_core::{HostMsg, Params};
 use oracle_core::{OracleMsg, OracleState};
+use risk_core::REF_SCALE_STANDARD;
 
 /// What one seizure asks of the host: the position, the collateral holding the seized part is
 /// paid to, the actor the report goes to, the most debt to take and the least debt a position
@@ -66,18 +69,19 @@ pub fn read_price(kind: HostKind, oracle: Actor) -> SyncMessage {
     }
 }
 
-/// A read of the reference oracle `oracle`; the reply is read by [`reference`].
-pub fn read_reference(oracle: Actor) -> SyncMessage {
-    SyncMessage::new(oracle, &OracleMsg::ReadState)
+/// A read of the reference oracle `oracle` in the format `ctx` names; the reply is read by
+/// [`reference`].
+pub fn read_reference(ctx: &SystemCtx, oracle: Actor) -> SyncMessage {
+    match ctx.ext.ref_scale {
+        REF_SCALE_STANDARD => raw(oracle, upstream::READ_PRICE.to_vec()),
+        _ => SyncMessage::new(oracle, &OracleMsg::ReadState),
+    }
 }
 
-/// The seizure `s`, which the host accepts only from its bound engine actor. The mock host
-/// takes it at `host`, in debt units. Upstream's stablecoin takes it at the position's own
-/// actor `(position, host's program)`, in normalized debt: the limits are converted with the
-/// accumulator bounds `seen` in this observation, each to the side that keeps the engine's own
-/// limit whatever the accumulator is within them (decision D3): the most debt with the upper
-/// bound, the least remainder with the lower.
-pub fn seize(kind: HostKind, host: Actor, s: &Seizure, seen: Option<&HostSeen>) -> SyncMessage {
+/// The seizure `s`, which the host accepts only from its bound engine actor, its limits in debt
+/// units on every kind. The mock host takes it at `host`; upstream's stablecoin takes it at the
+/// position's own actor `(position, host's program)`.
+pub fn seize(kind: HostKind, host: Actor, s: &Seizure) -> SyncMessage {
     match kind {
         HostKind::Mock => {
             let msg = HostMsg::LiquidatePosition {
@@ -90,15 +94,9 @@ pub fn seize(kind: HostKind, host: Actor, s: &Seizure, seen: Option<&HostSeen>) 
             SyncMessage::new(host, &msg)
         }
         HostKind::UpstreamStablecoin => {
-            let seen = seen.unwrap_or_else(|| fail(EngineError::HostMismatch));
-            let max_debt = upstream_math::max_normalized(s.max_debt, seen.accumulator_hi_ray)
-                .unwrap_or_else(|e| fail(e));
-            let min_remainder =
-                upstream_math::min_remainder_normalized(s.min_remainder, seen.accumulator_lo_ray)
-                    .unwrap_or_else(|e| fail(e));
             let position = Actor::new(s.position, host.program_account_id);
             let request =
-                upstream::liquidate_position(s.custody, s.reply_to, max_debt, min_remainder);
+                upstream::liquidate_position(s.custody, s.reply_to, s.max_debt, s.min_remainder);
             raw(position, request)
         }
     }
@@ -146,15 +144,12 @@ fn upstream_view(input: &ReceiveInput, claim: Claim) -> HostView {
     upstream::host_view(&head, claim.now_ms, claim.slack_ms).unwrap_or_else(|e| fail(e))
 }
 
-/// What an observation keeps of `view` for the price reply and the seizure, on a kind that
-/// needs it.
+/// What an observation keeps of `view` for the price reply, on a kind that needs it.
 pub fn seen(kind: HostKind, view: &HostView) -> Option<Box<HostSeen>> {
     match kind {
         HostKind::Mock => None,
         HostKind::UpstreamStablecoin => Some(Box::new(HostSeen {
             stable_def: view.stable_def,
-            accumulator_lo_ray: view.accumulator_lo_ray,
-            accumulator_hi_ray: view.accumulator_hi_ray,
         })),
     }
 }
@@ -171,8 +166,6 @@ fn mock_view(input: &ReceiveInput) -> HostView {
         oracle: params.oracle,
         redemption_ray: params.redemption_price_ray,
         min_cr_ray: params.min_cr_ray,
-        accumulator_lo_ray: NO_ACCUMULATOR_RAY,
-        accumulator_hi_ray: NO_ACCUMULATOR_RAY,
     }
 }
 
@@ -189,7 +182,7 @@ pub fn reading(
 ) -> OracleReadingRec {
     let err = EngineError::OracleMismatch;
     match kind {
-        HostKind::Mock => reference(input).unwrap_or_else(|| fail(err)),
+        HostKind::Mock => own_oracle(input).unwrap_or_else(|| fail(err)),
         HostKind::UpstreamStablecoin => {
             let seen = seen.unwrap_or_else(|| fail(EngineError::HostMismatch));
             let price = upstream::OraclePrice::decode(&input.message).unwrap_or_else(|| fail(err));
@@ -201,13 +194,22 @@ pub fn reading(
 /// Whether `input` is a reply to [`read_price`] that holds a price.
 pub fn is_price(kind: HostKind, input: &ReceiveInput) -> bool {
     match kind {
-        HostKind::Mock => reference(input).is_some(),
+        HostKind::Mock => own_oracle(input).is_some(),
         HostKind::UpstreamStablecoin => upstream::OraclePrice::decode(&input.message).is_some(),
     }
 }
 
-/// The reading in the reference oracle's reply to [`read_reference`], if it holds one.
-pub fn reference(input: &ReceiveInput) -> Option<OracleReadingRec> {
+/// The reading in the reference oracle's reply to [`read_reference`]; anything but a price of the
+/// protocol token in the format asked for is `Undecodable`.
+pub fn reference(ctx: &SystemCtx, input: &ReceiveInput) -> RefReading {
+    match ctx.ext.ref_scale {
+        REF_SCALE_STANDARD => upstream::reference(ctx, &input.message),
+        _ => own_oracle(input).map_or(RefReading::Undecodable, RefReading::Valid),
+    }
+}
+
+/// The reading in our own oracle's `StateReply`, if it holds one.
+fn own_oracle(input: &ReceiveInput) -> Option<OracleReadingRec> {
     let reply = StateReply::try_from_slice(&input.message).ok()?;
     let oracle = OracleState::decode(reply.state.as_ref())?;
     Some(OracleReadingRec {

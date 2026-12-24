@@ -14,7 +14,7 @@ Subject: [PATCH 4/4] feat(stablecoin): ReadState, any stablecoin actor replies
  create mode 100644 programs/stablecoin/src/read_state.rs
 
 diff --git a/artifacts/stablecoin-idl.json b/artifacts/stablecoin-idl.json
-index 2a60b55..fe85467 100644
+index 1133f7b..7615fc0 100644
 --- a/artifacts/stablecoin-idl.json
 +++ b/artifacts/stablecoin-idl.json
 @@ -318,6 +318,11 @@
@@ -30,10 +30,10 @@ index 2a60b55..fe85467 100644
    ],
    "state_types": [
 diff --git a/programs/integration_tests/tests/stablecoin/liquidation.rs b/programs/integration_tests/tests/stablecoin/liquidation.rs
-index 1c616e7..7929823 100755
+index c9c0a02..bbde838 100755
 --- a/programs/integration_tests/tests/stablecoin/liquidation.rs
 +++ b/programs/integration_tests/tests/stablecoin/liquidation.rs
-@@ -195,3 +195,18 @@ fn the_bound_liquidation_engine_freezes_new_debt_and_cannot_be_impersonated() {
+@@ -203,3 +203,18 @@ fn the_bound_liquidation_engine_freezes_new_debt_and_cannot_be_impersonated() {
      unfreeze(&mut scene.world);
      assert!(!engine(&scene.world).parameters.is_frozen);
  }
@@ -53,7 +53,7 @@ index 1c616e7..7929823 100755
 +    assert_eq!(liquidator_inbox(&scene.world), reply);
 +}
 diff --git a/programs/stablecoin/core/src/lib.rs b/programs/stablecoin/core/src/lib.rs
-index de70890..5afeada 100644
+index 3634ffe..a5b9f98 100644
 --- a/programs/stablecoin/core/src/lib.rs
 +++ b/programs/stablecoin/core/src/lib.rs
 @@ -218,6 +218,10 @@ pub enum Message {

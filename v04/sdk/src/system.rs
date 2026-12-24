@@ -15,7 +15,10 @@
 //!   the new vault's initialisation asks it; a refused start declares only what runs before the
 //!   refusal);
 //! - the bound host on `CheckSolvency` whenever the config can freeze (no protocol token, or
-//!   `freeze_on_bad_debt`).
+//!   `freeze_on_bad_debt`);
+//! - what a successful start touches, on `StartSurplus` and `StartDebt` whenever the reference
+//!   oracle answers the standard price read (`ref_scale` 2): it computes its price on chain, so a
+//!   plan cannot tell whether that price lets the auction start.
 //!
 //! So a 1-unit donation to the buffer cannot revert a pending `CheckSolvency` or `StartDebt` (the
 //! griefing fix of ruling R-8b). One race remains: the definition is keyed on `unbacked_debt` at
@@ -26,7 +29,7 @@
 //! A declared actor the run does not reach costs nothing: it does not execute. Everything else is
 //! exact. Where it depends on state the attacker cannot steer cheaply (a transfer back only from a
 //! non-empty vault, the accounting only if `SetEngineParams` changes a locked field, a start's
-//! auction only if the start succeeds), the plan reads `source` and runs the engine's own pure
+//! auction only if the start succeeds at a price the plan can read), the plan reads `source` and runs the engine's own pure
 //! computation (`engine_core::system`) at the claimed time; a plan whose state then changes fails
 //! its pre-send simulation rather than being sent. An op the computation refuses declares only
 //! what runs before the refusal (and the may-touch actors), so the simulation reports the
@@ -57,7 +60,7 @@ use engine_core::{
 };
 use lee::{AccountId, Actor, PublicAccountEvidence};
 use oracle_core::OracleState;
-use risk_core::EngineExtArgs;
+use risk_core::{EngineExtArgs, REF_SCALE_STANDARD};
 use upstream_token_core::TokenState;
 
 use crate::{
@@ -252,7 +255,7 @@ pub fn plan_settle_debt(
 /// debited the lot), the clock, the reference oracle (if configured); then, if the start
 /// succeeds, the stablecoin definition (the new vault's initialisation asks it, and an implicit
 /// settle's burn lowers its supply), the new auction and its vault (initialised, then credited
-/// the lot).
+/// the lot). With a reference oracle read by the standard price read those are always declared.
 ///
 /// # Errors
 /// As [`plan_settle_debt`].
@@ -273,7 +276,7 @@ pub fn plan_start_surplus(
         now_ms,
         nonce,
     );
-    if started.is_ok() {
+    if started.is_ok() || reading.priced_on_chain() {
         actors.extend([
             d.holding(d.stable_def),
             d.surplus(nonce),
@@ -351,7 +354,8 @@ pub fn plan_close_surplus(
 
 /// `StartDebt` at the config, permissionless: config, accounting, the buffer (read), the clock,
 /// the reference oracle (if configured), the stablecoin definition (if the implicit settle may
-/// burn); then, if the start succeeds, the new auction.
+/// burn); then, if the start succeeds, the new auction (always declared with a reference oracle
+/// read by the standard price read).
 ///
 /// # Errors
 /// As [`plan_settle_debt`].
@@ -373,7 +377,7 @@ pub fn plan_start_debt(
         now_ms,
         nonce,
     );
-    if started.is_ok() {
+    if started.is_ok() || reading.priced_on_chain() {
         actors.push(d.debt(nonce));
     }
     let msg = EngineMsg::StartDebt {
@@ -503,8 +507,13 @@ fn ref_oracle_evidence(
 }
 
 /// The reference oracle's reading as the accounting takes it: `Undecodable` unless `oracle`
-/// holds an oracle state.
-fn ref_reading(source: &impl StateSource, oracle: Actor) -> RefReading {
+/// holds our own oracle's state. An oracle that answers the standard price read
+/// (`ref_scale` [`REF_SCALE_STANDARD`]) computes its reply on chain, so a plan has only the admin
+/// price there, and the starts do not rely on it ([`SystemReading::priced_on_chain`]).
+fn ref_reading(source: &impl StateSource, ctx: &SystemCtx, oracle: Actor) -> RefReading {
+    if ctx.ext.ref_scale == REF_SCALE_STANDARD {
+        return RefReading::Undecodable;
+    }
     source
         .actor_state(oracle)
         .and_then(|bytes| OracleState::decode(&bytes))
@@ -541,7 +550,9 @@ impl SystemReading {
             .and_then(|bytes| AccountingState::decode(&bytes))
             .ok_or_else(|| SdkError::MissingState("no engine accounting".into()))?;
         let buffer = balance(source, d.buffer(), d.stable_def)?;
-        let reference = ctx.ref_oracle.map(|oracle| ref_reading(source, oracle));
+        let reference = ctx
+            .ref_oracle
+            .map(|oracle| ref_reading(source, &ctx, oracle));
         let evidence = if timed {
             let supplied = d.ref_oracle_evidence.as_ref();
             ref_oracle_evidence(source, ctx.ref_oracle, supplied)?
@@ -562,6 +573,12 @@ impl SystemReading {
     /// The reference price the accounting computes at `now_ms`.
     fn reference(&self, now_ms: u64) -> u128 {
         ref_price(&self.ctx, self.reference, now_ms)
+    }
+
+    /// Whether the price comes from an oracle that computes it on chain (the standard price
+    /// read), so that whether a start succeeds is known only there.
+    fn priced_on_chain(&self) -> bool {
+        self.ctx.ref_oracle.is_some() && self.ctx.ext.ref_scale == REF_SCALE_STANDARD
     }
 
     /// The stablecoin definition while the accounting carries unbacked debt: an implicit settle

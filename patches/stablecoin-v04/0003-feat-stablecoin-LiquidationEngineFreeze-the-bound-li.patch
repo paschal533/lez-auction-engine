@@ -16,7 +16,7 @@ Idempotent. Only the freeze authority unfreezes.
  7 files changed, 137 insertions(+), 1 deletion(-)
 
 diff --git a/artifacts/stablecoin-idl.json b/artifacts/stablecoin-idl.json
-index c6e7665..2a60b55 100644
+index 2e23254..1133f7b 100644
 --- a/artifacts/stablecoin-idl.json
 +++ b/artifacts/stablecoin-idl.json
 @@ -313,6 +313,11 @@
@@ -59,10 +59,10 @@ index e4791a0..5d96b5c 100644
 +    )
 +}
 diff --git a/programs/integration_tests/tests/stablecoin/liquidation.rs b/programs/integration_tests/tests/stablecoin/liquidation.rs
-index da3796b..1c616e7 100755
+index b44ab5c..c9c0a02 100755
 --- a/programs/integration_tests/tests/stablecoin/liquidation.rs
 +++ b/programs/integration_tests/tests/stablecoin/liquidation.rs
-@@ -179,3 +179,19 @@ fn a_frozen_protocol_still_liquidates() {
+@@ -187,3 +187,19 @@ fn a_frozen_protocol_still_liquidates() {
          .expect("the position is seized while frozen");
      assert_eq!(holding_balance(&scene.world, scene.custody), COLLATERAL);
  }
@@ -83,7 +83,7 @@ index da3796b..1c616e7 100755
 +    assert!(!engine(&scene.world).parameters.is_frozen);
 +}
 diff --git a/programs/stablecoin/core/src/lib.rs b/programs/stablecoin/core/src/lib.rs
-index 6af1f50..de70890 100644
+index 072912e..3634ffe 100644
 --- a/programs/stablecoin/core/src/lib.rs
 +++ b/programs/stablecoin/core/src/lib.rs
 @@ -214,6 +214,10 @@ pub enum Message {
@@ -110,7 +110,7 @@ index c56e04a..4c9b768 100644
  }
  
 diff --git a/programs/stablecoin/src/liquidate.rs b/programs/stablecoin/src/liquidate.rs
-index c833703..17abe0e 100755
+index 47f1b7c..31b0ac3 100755
 --- a/programs/stablecoin/src/liquidate.rs
 +++ b/programs/stablecoin/src/liquidate.rs
 @@ -19,6 +19,7 @@ use stablecoin_core::{
@@ -119,9 +119,9 @@ index c833703..17abe0e 100755
      debt_limits::meets_debt_floor,
 +    event::{FrozenChanged, StablecoinEvent as _},
      liquidation::{
-         nominal_debt_rounded_up, seize_parts, seized_report, SeizeOrder, SeizeParts, SeizeRequest,
-     },
-@@ -233,5 +234,26 @@ pub(crate) fn seized(input: &ReceiveInput, order: SeizeOrder) -> Response {
+         nominal_debt_rounded_up, normalized_limits, seize_parts, seized_report, SeizeOrder,
+         SeizeParts, SeizeRequest,
+@@ -238,5 +239,26 @@ pub(crate) fn seized(input: &ReceiveInput, order: SeizeOrder) -> Response {
      })
  }
  
@@ -149,7 +149,7 @@ index c833703..17abe0e 100755
  #[cfg(test)]
  mod tests;
 diff --git a/programs/stablecoin/src/liquidate/tests.rs b/programs/stablecoin/src/liquidate/tests.rs
-index 111a50b..9887d11 100644
+index feb1e38..c4693ba 100644
 --- a/programs/stablecoin/src/liquidate/tests.rs
 +++ b/programs/stablecoin/src/liquidate/tests.rs
 @@ -1,4 +1,8 @@
@@ -162,7 +162,7 @@ index 111a50b..9887d11 100644
  
  use super::*;
  use crate::test_utils::*;
-@@ -443,3 +447,68 @@ fn the_surplus_mint_goes_before_the_order() {
+@@ -467,3 +471,68 @@ fn the_surplus_mint_goes_before_the_order() {
      assert_eq!(response.sync_messages[0].to, token(definition_id()));
      assert_eq!(response.sync_messages[1].to, stablecoin(OWNER));
  }

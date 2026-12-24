@@ -8,7 +8,7 @@ the auction engine's hooks to the upstream LEZ 0.4 stablecoin (ADR-089). Spike S
 |---|---|
 | `UPSTREAM` | The pin: repository, branch and full commit id. Read by the check, never sourced. |
 | `0001-*.patch` | Hook 1: `SetLiquidationEngine`. The admin binds the one actor allowed to seize, stored as the last field of `Engine`. An actor of the stablecoin's own program is refused. |
-| `0002-*.patch` | Hook 2: `LiquidatePosition { custody, reply_to_account_id, reply_to_program_id, max_debt, min_remainder }`, sent to the position's actor by the bound actor. The position asks the engine; the engine checks the caller, reads the clock, accrues, refuses a position that is still collateralized at the projected redemption price, and orders the part; the position transfers the collateral to `custody` and sends the report (index 5, then position, owner, collateral, normalized debt, nominal debt rounded up). `max_debt` and `min_remainder` are normalized debt. A remainder under `minimum_debt_amount` is taken too. Allowed while frozen. |
+| `0002-*.patch` | Hook 2: `LiquidatePosition { custody, reply_to_account_id, reply_to_program_id, max_debt, min_remainder }`, sent to the position's actor by the bound actor. The position asks the engine; the engine checks the caller, reads the clock, accrues, refuses a position that is still collateralized at the projected redemption price, and orders the part; the position transfers the collateral to `custody` and sends the report (index 5, then position, owner, collateral, normalized debt, nominal debt rounded up). `max_debt` and `min_remainder` are debt with the fees included, converted at the accrued accumulator (`normalized_limits`), like the amounts of repay and generate. A remainder under `minimum_debt_amount` is taken too. Allowed while frozen. |
 | `0003-*.patch` | Hook 3: `LiquidationEngineFreeze`, sent to the engine actor by the bound actor. Sets `is_frozen`; only the freeze authority unfreezes. |
 | `0004-*.patch` | Hook 4: `ReadState` at any stablecoin actor replies LEZ's `StateReply` to the sender. |
 
@@ -27,6 +27,14 @@ What the series does not do: nothing on chain makes the liquidation engine pay f
 `total_normalized_debt` falls and the collateral moves on the strength of the admin's binding alone, so a wrongly
 bound or faulty liquidation engine can take collateral and erase debt. The accrual uses the 128-bit accumulator,
 as upstream's repay and generate do; a liquidation would fail where they fail.
+
+Until 2026-12-23 the two limits of hook 2 were normalized debt and the engine converted them. The message bytes did
+not change, so an engine and a stablecoin from different sides of that date do not fail, they use the wrong unit.
+Build both from one checkout (ADR-092, decision D3).
+
+Run on 2026-12-23 after that change, on the refolded series (dev mode, in-process): `stablecoin_core` 102 and
+`stablecoin_program` 334 unit tests, the 8 liquidation integration tests on the real guests, and the engine's own crate
+against it (`v04/upstream_host_tests`, 77 tests). The rest below was run on the series before the change.
 
 Run on 2026-12-20, in a scratch clone at the pin with all four applied (dev mode, in-process, no chain):
 

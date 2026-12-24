@@ -26,7 +26,6 @@ use engine_core::{
     actors::collateral_actor,
     check::{clock_reply_holds, expect_from, expect_root, fail},
     feed, gate,
-    host::HostSeen,
     msg::{ClockMsg, EngineMsg},
     state::{BidRequestRec, CollateralState, ObserveThen, PendingObserve},
 };
@@ -225,7 +224,6 @@ pub fn proceed(input: &ReceiveInput, coll: CollateralState) -> Response {
         r_ray,
         min_cr_ray,
         now_ms,
-        host_seen: pending.host_seen,
     };
     let response = Response::set_state(seen.observed.encode());
     match pending.then {
@@ -248,7 +246,6 @@ struct Seen {
     r_ray: u128,
     min_cr_ray: u128,
     now_ms: u64,
-    host_seen: Option<Box<HostSeen>>,
 }
 
 /// `Bid`'s continuation: the bid price (`gate::bid_pricing`: live, or the D4 fallback on an
@@ -289,7 +286,6 @@ fn liquidate_then(
         price_ray,
         collateral: Box::new(seen.observed.for_quote()),
         min_cr_ray: seen.min_cr_ray,
-        host_seen: seen.host_seen.clone(),
     };
     response.send_sync(config, &ctx)
 }

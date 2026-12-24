@@ -95,7 +95,6 @@ fn internal_variant_indices_are_fixed() {
             price_ray: 5,
             collateral: Box::new(coll()),
             min_cr_ray: 6,
-            host_seen: None,
         },
         EngineMsg::Bump { position, nonce },
         EngineMsg::Open {
@@ -564,7 +563,6 @@ fn min_cr_ray_is_the_last_field_of_liq_ctx_and_open() {
         price_ray: 5,
         collateral: Box::new(coll()),
         min_cr_ray,
-        host_seen: None,
     };
     let open = EngineMsg::Open {
         position: id(1),
@@ -580,12 +578,9 @@ fn min_cr_ray_is_the_last_field_of_liq_ctx_and_open() {
         global_reserved: 11,
         min_cr_ray,
     };
-    // `LiqCtx` ends with the ratio and then what the host told beside it (Plan 16 step 5),
-    // absent on the mock: one zero byte. `Open` ends with the ratio.
-    for (msg, after) in [(liq_ctx, &[0_u8][..]), (open, &[][..])] {
+    for msg in [liq_ctx, open] {
         let bytes = borsh::to_vec(&msg).expect("encodes");
-        let tail = [&min_cr_ray.to_le_bytes()[..], after].concat();
-        assert!(bytes.ends_with(&tail), "{msg:?}");
+        assert!(bytes.ends_with(&min_cr_ray.to_le_bytes()), "{msg:?}");
         assert_eq!(EngineMsg::try_from_slice(&bytes).expect("decodes"), msg);
     }
 }

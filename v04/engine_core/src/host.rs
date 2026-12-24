@@ -1,6 +1,5 @@
 //! What the engine takes from its host, whichever program the host is.
 
-use auction_core::units::RAY;
 use auction_engine_params::EngineError;
 use borsh::{BorshDeserialize, BorshSerialize};
 use lee_core::account::{AccountId, Actor};
@@ -80,18 +79,12 @@ impl HostKind {
 }
 
 /// What an observation keeps of the host's reply, beside the redemption price and the minimum
-/// ratio, on a host kind whose later steps need it (upstream's stablecoin; `None` on the mock):
-/// the stablecoin definition, which tells which way round the price's pair is, and the bounds of
-/// the debt accumulator a seizure's limits are converted with.
+/// ratio, on a host kind whose price reply needs it (upstream's stablecoin; `None` on the mock):
+/// the stablecoin definition, which tells which way round the price's pair is.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, BorshSerialize, BorshDeserialize)]
 pub struct HostSeen {
     pub stable_def: AccountId,
-    pub accumulator_lo_ray: u128,
-    pub accumulator_hi_ray: u128,
 }
-
-/// The debt accumulator of a host that has none: one, in RAY.
-pub const NO_ACCUMULATOR_RAY: u128 = RAY;
 
 /// The host's state as the engine reads it: the three values `Init` checks against the config
 /// (ADR-065), the collateral definition (ruling R-F2), the oracle the host judges health by
@@ -106,11 +99,6 @@ pub struct HostView {
     pub redemption_ray: u128,
     /// The host's minimum collateral ratio, RAY.
     pub min_cr_ray: u128,
-    /// The least the host's debt accumulator can be when it seizes, RAY (one on a host that has
-    /// none).
-    pub accumulator_lo_ray: u128,
-    /// The most the host's debt accumulator can be when it seizes, RAY.
-    pub accumulator_hi_ray: u128,
 }
 
 #[cfg(test)]
@@ -165,26 +153,17 @@ mod tests {
         }
     }
 
-    /// What an observation keeps of the host's reply travels as one presence byte and then
-    /// the definition and the two bounds, 65 bytes, at the end of the pending observation
-    /// and of `LiqCtx`; absent it is the one byte 0. The in-memory form of the field (boxed
-    /// or inline) is not part of the layout.
+    /// What an observation keeps of the host's reply travels as one presence byte and then the
+    /// definition, 33 bytes, at the end of the pending observation; absent it is the one byte 0.
+    /// The in-memory form of the field (boxed or inline) is not part of the layout.
     #[test]
-    fn what_the_host_told_is_a_presence_byte_and_64_bytes() {
-        use crate::{
-            msg::EngineMsg,
-            state::{ObserveThen, PendingObserve, fixtures::coll},
-        };
+    fn what_the_host_told_is_a_presence_byte_and_32_bytes() {
+        use crate::state::{ObserveThen, PendingObserve};
         let seen = HostSeen {
             stable_def: AccountId::new([7; 32]),
-            accumulator_lo_ray: 0x0102_0304_0506_0708_090a_0b0c_0d0e_0f10,
-            accumulator_hi_ray: 0x1112_1314_1516_1718_191a_1b1c_1d1e_1f20,
         };
         let mut tail = vec![1];
         tail.extend([7; 32]);
-        tail.extend(seen.accumulator_lo_ray.to_le_bytes());
-        tail.extend(seen.accumulator_hi_ray.to_le_bytes());
-        assert_eq!(tail.len(), 65);
         let pending = |host_seen| PendingObserve {
             now_ms: 1,
             redemption_ray: Some(2),
@@ -194,37 +173,19 @@ mod tests {
             clock_ok: true,
             host_seen,
         };
-        let liq_ctx = |host_seen| EngineMsg::LiqCtx {
-            position: AccountId::new([1; 32]),
-            nonce: 2,
-            keeper: AccountId::new([3; 32]),
-            now_ms: 4,
-            price_ray: 5,
-            collateral: Box::new(coll()),
-            min_cr_ray: 6,
-            host_seen,
-        };
         let with = borsh::to_vec(&pending(Some(seen.into()))).expect("encodes");
         let without = borsh::to_vec(&pending(None)).expect("encodes");
         assert!(with.ends_with(&tail));
-        assert_eq!(with.len(), without.len() + 64);
+        assert_eq!(with.len(), without.len() + 32);
         assert_eq!(without.last(), Some(&0));
         assert_eq!(
             borsh::from_slice::<PendingObserve>(&with).ok(),
             Some(pending(Some(seen.into())))
         );
-        let with = borsh::to_vec(&liq_ctx(Some(seen.into()))).expect("encodes");
-        let without = borsh::to_vec(&liq_ctx(None)).expect("encodes");
-        assert!(with.ends_with(&tail));
-        assert_eq!(with.len(), without.len() + 64);
-        assert_eq!(without.last(), Some(&0));
-        assert_eq!(
-            borsh::from_slice::<EngineMsg>(&with).ok(),
-            Some(liq_ctx(Some(seen.into())))
-        );
     }
 
-    /// The engine's bounds on what the stablecoin will see hold only if both read one clock:
+    /// The engine's bound on the redemption price the stablecoin will use holds only if both read
+    /// one clock:
     /// a config of upstream's kind names the chain's clock actor or is refused. The mock kind
     /// takes any clock, as before.
     #[test]

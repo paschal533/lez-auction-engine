@@ -12,7 +12,12 @@ use lee_core::{
     program::SystemProgramName,
 };
 
-use crate::{host::HostView, state::OracleReadingRec, upstream_math};
+use crate::{
+    host::HostView,
+    state::OracleReadingRec,
+    system_state::{RefReading, SystemCtx},
+    upstream_math,
+};
 
 /// Borsh index of the stablecoin's `Message::LiquidatePosition`.
 pub const LIQUIDATE_POSITION_INDEX: u8 = 22;
@@ -45,7 +50,7 @@ const ENGINE_STATE_INDEX: u8 = 0;
 
 /// The stablecoin's `Message::LiquidatePosition`, sent to the position's own actor: the
 /// collateral holding the seized part is paid to, the actor the report goes to, and the two
-/// limits in normalized debt.
+/// limits in debt with the fees included (the stablecoin converts them after its accrual).
 #[must_use]
 pub fn liquidate_position(
     custody: AccountId,
@@ -144,22 +149,17 @@ impl OraclePrice {
 
 /// What the engine takes from the stablecoin's engine state for a claim `now_ms` the clock
 /// holds within `slack_ms`. The stablecoin reads the clock itself, later in the same
-/// transaction, at a time from `now_ms` to `now_ms + slack_ms`; both of its lazily compounded
-/// values are monotone over that window, so each bound is one of the window's two ends:
-///
-/// - the redemption price (ADR-089) is the least the stablecoin can project: at `now_ms` while
-///   its rate is one or more, at `now_ms + slack_ms` while it is below one. The price band is
-///   then never above the stablecoin's own, so collateral is never sold for less;
-/// - the fee accumulator's bounds for a seizure are the stored value and its projection to
-///   `now_ms + slack_ms`, whichever way round. Upstream refuses a fee below one
-///   (`assert_stability_fee_in_band`), so the stored value is the lower one in practice.
+/// transaction, at a time from `now_ms` to `now_ms + slack_ms`; its redemption price is monotone
+/// over that window, and the engine takes the least it can project (ADR-089): at `now_ms` while
+/// its rate is one or more, at `now_ms + slack_ms` while it is below one. The price band is then
+/// never above the stablecoin's own, so collateral is never sold for less.
 ///
 /// `Init` claims no time and reads only the three ids and the oracle: it passes `(0, 0)`.
 ///
 /// # Errors
 /// [`EngineError::Math`] if a projection does not fit.
 pub fn host_view(head: &EngineHead, now_ms: u64, slack_ms: u64) -> Result<HostView, EngineError> {
-    let (parameters, fee, redemption) = (&head.parameters, &head.fee, &head.redemption);
+    let (parameters, redemption) = (&head.parameters, &head.redemption);
     let latest_ms = now_ms.saturating_add(slack_ms);
     let rate = redemption.redemption_rate_per_millisecond;
     let redemption_ray = upstream_math::project(
@@ -167,13 +167,6 @@ pub fn host_view(head: &EngineHead, now_ms: u64, slack_ms: u64) -> Result<HostVi
         rate,
         redemption.last_updated_at,
         if rate < RAY { latest_ms } else { now_ms },
-    )?;
-    let stored = fee.accumulated_rate_at_last_accrual;
-    let latest = upstream_math::project(
-        stored,
-        parameters.stability_fee_per_millisecond,
-        fee.last_accrued_at,
-        latest_ms,
     )?;
     Ok(HostView {
         stable_def: parameters.stablecoin_definition_id,
@@ -185,8 +178,6 @@ pub fn host_view(head: &EngineHead, now_ms: u64, slack_ms: u64) -> Result<HostVi
         ),
         redemption_ray,
         min_cr_ray: parameters.minimum_collateralization_ratio,
-        accumulator_lo_ray: stored.min(latest),
-        accumulator_hi_ray: stored.max(latest),
     })
 }
 
@@ -224,6 +215,20 @@ pub fn reading(
         ),
         timestamp_ms: price.timestamp,
     })
+}
+
+/// The reference oracle's reply to the standard price read, as the protocol token's price: RAY,
+/// stablecoin per protocol token, whichever way round the reply names that pair. Anything else (a
+/// reply that is not a price, another pair, a config without a protocol token) is
+/// [`RefReading::Undecodable`], so the operation prices at the admin price and never fails on the
+/// oracle's word. Zero and too large a price are readings the feed check refuses, as in
+/// [`reading`].
+#[must_use]
+pub fn reference(ctx: &SystemCtx, reply: &[u8]) -> RefReading {
+    ctx.protocol_token
+        .zip(OraclePrice::decode(reply))
+        .and_then(|(token, price)| reading(&price, token, ctx.stable_def).ok())
+        .map_or(RefReading::Undecodable, RefReading::Valid)
 }
 
 #[cfg(test)]

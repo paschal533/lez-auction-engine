@@ -1,11 +1,10 @@
 //! The arithmetic of upstream's stablecoin (lez-programs, ADR-089) that the engine must repeat
 //! to turn the host's numbers into its own: an oracle quote (`Q64.64`) as a RAY price in either
-//! direction, a lazily compounded value projected to a time, and the seizure limits in
-//! normalized debt. Upstream's fixed-point one is RAY. Nothing here panics: a value that does
-//! not fit is [`EngineError::Math`].
+//! direction, and a lazily compounded value projected to a time. Upstream's fixed-point one is
+//! RAY. Nothing here panics: a value that does not fit is [`EngineError::Math`].
 
 use auction_core::{
-    math::{MathError, mul_div_ceil, mul_div_floor},
+    math::{mul_div_ceil, mul_div_floor},
     units::RAY,
 };
 use auction_engine_params::EngineError;
@@ -86,37 +85,4 @@ pub fn project(
         .min(MAX_COMPOUNDING_WINDOW_MS);
     let factor = compound_rate(rate_ray, elapsed)?;
     mul_div_floor(anchor_ray, factor, RAY).map_err(|_| EngineError::Math)
-}
-
-/// The most normalized debt a seizure may take so that its nominal debt, at an accumulator of at
-/// most `accumulator_hi_ray` and rounded up, is at most `max_debt`: `max_debt x RAY /
-/// accumulator`, rounded down. `u128::MAX` ("the whole position") stays `u128::MAX`.
-///
-/// # Errors
-/// [`EngineError::CapacityExhausted`] if not even one unit fits (the host refuses a limit of
-/// zero); [`EngineError::Math`] for a zero accumulator.
-pub fn max_normalized(max_debt: u128, accumulator_hi_ray: u128) -> Result<u128, EngineError> {
-    if max_debt == u128::MAX {
-        return Ok(u128::MAX);
-    }
-    match mul_div_floor(max_debt, RAY, accumulator_hi_ray) {
-        Ok(0) => Err(EngineError::CapacityExhausted),
-        Ok(limit) => Ok(limit),
-        // Every normalized debt a position can hold is then within `max_debt`.
-        Err(MathError::Overflow) => Ok(u128::MAX),
-        Err(MathError::DivByZero) => Err(EngineError::Math),
-    }
-}
-
-/// The least normalized debt a position may keep so that its nominal debt, at an accumulator of
-/// at least `accumulator_lo_ray`, is at least `debt_floor`: `debt_floor x RAY / accumulator`,
-/// rounded up.
-///
-/// # Errors
-/// [`EngineError::Math`] for a zero accumulator, or if the result does not fit.
-pub fn min_remainder_normalized(
-    debt_floor: u128,
-    accumulator_lo_ray: u128,
-) -> Result<u128, EngineError> {
-    mul_div_ceil(debt_floor, RAY, accumulator_lo_ray).map_err(|_| EngineError::Math)
 }

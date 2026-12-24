@@ -20,7 +20,7 @@ pub struct SystemCtx {
     pub token: AccountId,
     pub stable_def: AccountId,
     pub protocol_token: Option<AccountId>,
-    /// The reference oracle (a minimal-oracle actor, RAY scale), if one is configured.
+    /// The reference oracle, if one is configured, read in the format `ext.ref_scale` names.
     pub ref_oracle: Option<Actor>,
     /// The admin reference price of the protocol token, RAY.
     pub ref_price_ray: u128,
@@ -70,8 +70,8 @@ pub enum SystemOp {
     CheckSolvency,
 }
 
-/// The reference oracle's reply: a decoded oracle state, or anything else (an empty or foreign
-/// state), which prices at the admin price (v0.2.4's `OutOfRange` fallback).
+/// The reference oracle's reply: a price in the format asked for, or anything else (an empty or
+/// foreign state, a price of another pair), which prices at the admin price (v0.2.4's `OutOfRange` fallback).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, BorshSerialize, BorshDeserialize)]
 pub enum RefReading {
     Valid(OracleReadingRec),
@@ -79,7 +79,7 @@ pub enum RefReading {
 }
 
 /// A system operation in flight at the accounting actor: set by `System`, filled by the buffer's
-/// (and the reference oracle's) `StateReply`, consumed and cleared by `Proceed`, so `None` in
+/// (and the reference oracle's) reply, consumed and cleared by `Proceed`, so `None` in
 /// every committed state.
 #[derive(Debug, Clone, PartialEq, Eq, BorshSerialize, BorshDeserialize)]
 pub struct SystemPending {

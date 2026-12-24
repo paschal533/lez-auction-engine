@@ -30,8 +30,12 @@ pub const LOOSEN_DELAY_MAX_MS: u64 = 604_800_000;
 
 /// The sanity window's lower edge may not pass 100 %, its upper edge may not fall below it.
 const SANITY_PAR_BPS: u32 = 10_000;
-/// Highest `ref_scale`: the reference oracle is read at scale 0 or 1.
-const REF_SCALE_MAX: u8 = 1;
+/// The `ref_scale` of a reference oracle that answers LEZ's standard price read (`ReadPrice`,
+/// ADR-092 decision D7) instead of our own oracle's state. Its reply names its pair and is
+/// `Q64.64`, so the scale and the direction come from the standard, not from the admin.
+pub const REF_SCALE_STANDARD: u8 = 2;
+/// Highest `ref_scale`: our own oracle at scale 0 or 1, or the standard price read.
+const REF_SCALE_MAX: u8 = REF_SCALE_STANDARD;
 
 /// Engine-wide reference-oracle and relist parameters.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -45,6 +49,8 @@ pub struct EngineExtArgs {
     pub debt_relist_delay_ms: u64,
     pub ref_sanity_lo_bps: u32,
     pub ref_sanity_hi_bps: u32,
+    /// How the reference oracle is read: our own oracle's number as RAY (0) or `Q64.64` (1), or
+    /// the standard price read ([`REF_SCALE_STANDARD`]).
     pub ref_scale: u8,
     /// The mint bucket's capacity (spec 3.7), protocol-token units; 0 = no cap.
     pub mint_bucket_cap: u128,
@@ -174,7 +180,7 @@ mod tests {
                 "ref_sanity_hi_bps {v}"
             );
         }
-        for v in [0, 1] {
+        for v in [0, 1, REF_SCALE_STANDARD] {
             assert_eq!(
                 field(EngineExtArgs { ref_scale: v, ..b }),
                 Ok(()),
@@ -271,7 +277,7 @@ mod tests {
                 "{v}"
             );
         }
-        assert_eq!(field(EngineExtArgs { ref_scale: 2, ..b }), Err("ref_scale"));
+        assert_eq!(field(EngineExtArgs { ref_scale: 3, ..b }), Err("ref_scale"));
         assert_eq!(
             field(EngineExtArgs {
                 mint_bucket_cap: MAX_MINT_HARD_CAP + 1,
@@ -301,7 +307,7 @@ mod tests {
         assert_eq!(
             field(EngineExtArgs {
                 ref_conf_bps: 1_001,
-                ref_scale: 2,
+                ref_scale: 3,
                 ..b
             }),
             Err("ref_conf_bps")

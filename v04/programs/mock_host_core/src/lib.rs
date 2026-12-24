@@ -79,9 +79,10 @@ pub enum HostMsg {
         position: AccountId,
         custody: AccountId,
         reply_to: Actor,
-        /// The most normalized debt to seize; nonzero. `u128::MAX` seizes the whole position.
+        /// The most debt to seize, fees included; nonzero. `u128::MAX` seizes the whole position.
+        /// This host has no fee, so its debt is the same number either way.
         max_debt: u128,
-        /// The smallest normalized debt the position may keep: a remainder below it is seized
+        /// The least debt, fees included, the position may keep: a remainder below it is seized
         /// too, so a seizure never leaves dust.
         min_remainder: u128,
     },

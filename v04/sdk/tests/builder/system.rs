@@ -559,3 +559,84 @@ fn unfunded_reference_oracle_is_admitted_and_prices_at_the_admin_price() {
     assert_eq!(w.surplus_state(0).ref_ray, 2 * RAY, "the admin price");
     assert_eq!(w.chain.raw_state(oracle), None, "still no oracle state");
 }
+
+/// The `price_probe` guest's state: always answer the standard price read with this price of the
+/// protocol token, `price_q64` stablecoin per token at `T`.
+struct StandardPrice(Vec<u8>);
+
+impl StandardPrice {
+    fn new(w: &World, price_q64: u128) -> Self {
+        const FIXED: u8 = 1;
+        let token = w.protocol_def();
+        let state = [
+            &[FIXED][..],
+            token.value(),
+            w.stable_def.value(),
+            &price_q64.to_le_bytes(),
+            &T.to_le_bytes(),
+            &[9; 32],
+            &0_u128.to_le_bytes(),
+        ];
+        Self(state.concat())
+    }
+}
+
+impl borsh::BorshSerialize for StandardPrice {
+    fn serialize<W: borsh::io::Write>(&self, writer: &mut W) -> borsh::io::Result<()> {
+        writer.write_all(&self.0)
+    }
+}
+
+/// An oracle that answers the standard price read (`ref_scale` 2, ADR-092 decision D7) computes
+/// its price on chain, so a plan cannot tell whether a start succeeds. Here the admin's price
+/// alone would mint over the cap and refuse the debt auction, and the oracle's price, within the
+/// clamp, lets it start: the plan declares the auction all the same, and applies.
+#[test]
+fn a_start_priced_by_a_standard_oracle_declares_its_auction() {
+    let defaults = token_params();
+    // At the admin's price of 2: `debt_lot / 2`, less the initial discount.
+    let bps = 10_000 - u128::from(defaults.debt_initial_discount_bps);
+    let at_admin = defaults.debt_lot / 2 * bps / 10_000;
+    let params = EngineParamsArgs {
+        ref_oracle_enabled: true,
+        max_mint_per_auction: at_admin - 1,
+        ..defaults
+    };
+    let mut w = World::bare();
+    let (feed_key, account) = w.chain.key("feed");
+    w.chain.fund(account, 1);
+    let feed = Actor::new(account, w.chain.program("price_probe"));
+    let ext = risk_core::EngineExtArgs {
+        ref_scale: risk_core::REF_SCALE_STANDARD,
+        ..risk_core::EngineExtArgs::legacy()
+    };
+    let (args, risk) = (World::collateral_args(), risk_core::RiskArgs::legacy());
+    w.init_system_with_ext(params, Some(feed), args, risk, ext);
+    w.set_now_ms(T);
+    assert_eq!(w.book_shortfall(), U);
+    let d = deployment(&w);
+
+    let store = |w: &mut World, price_q64| {
+        let price = StandardPrice::new(w, price_q64);
+        w.chain
+            .send(feed, &[feed], &[&feed_key], &price)
+            .expect("the feed publishes");
+    };
+    let one = 1_u128 << 64;
+    let plan = |w: &World| plan_start_debt(&InProcess(&w.chain), &d, 0, T).expect("start plan");
+    store(&mut w, 2 * one);
+    let refused = simulate(&w, &plan(&w));
+    assert!(
+        matches!(&refused, Err(SdkError::WouldRevert(reason)) if reason.contains("6055")),
+        "at the admin's price the start is refused by the engine: {refused:?}"
+    );
+    store(&mut w, 9 * one / 4);
+    let start = plan(&w);
+    assert!(start.actors.contains(&d.debt(0)));
+    let burn = [burn_definition(&d)];
+    run_may(&mut w, "start_debt (standard price)", &start, &[], &burn);
+
+    let surplus = plan_start_surplus(&InProcess(&w.chain), &d, 0, T).expect("start plan");
+    assert!(surplus.actors.contains(&d.surplus(0)));
+    assert!(surplus.actors.contains(&d.surplus_vault(0)));
+}

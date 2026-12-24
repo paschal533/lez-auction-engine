@@ -14,12 +14,12 @@
 //! 2. `System` at `Acc` ([`on_system`]), only from `(k, E)` with `receiver ==
 //!    accounting_actor(E, k)` and `ctx.config == k`: writes a [`SystemPending`], sends `ReadState`
 //!    to the buffer `(pda(E, BUFFER), T)`, the config's stablecoin holding since `Init`,
-//!    `ReadState` to the reference oracle (every op but `SettleDebt`, when configured), and
-//!    `Proceed` to itself.
+//!    the reference oracle's read in the format the config names (`host::read_reference`; every
+//!    op but `SettleDebt`, when configured), and `Proceed` to itself.
 //! 3. [`on_reply`] takes each reading from exactly the actor asked, once; a second reply fails
 //!    `WrongAccount("pending")`. The buffer's reply must be a holding of the config's stablecoin
 //!    (`WrongAccount("buffer")` otherwise; an empty state reads as 0); a reference reply that is
-//!    not an oracle state is `RefReading::Undecodable` (admin price, never a panic).
+//!    not a price of the protocol token is `RefReading::Undecodable` (admin price, never a panic).
 //! 4. [`proceed`] needs every reading, clears the scratch and runs the op: `SettleDebt` burns
 //!    `min(amount, buffer, unbacked - debt_on_auction)` from the buffer under its `BUFFER` seed;
 //!    `StartSurplus` (its nonce checked before the reads) starts a surplus auction
@@ -39,7 +39,6 @@ use engine_core::{
     solvency::SolvencyDecision,
     state::{AccountingState, ConfigState},
     system::{check_solvency_op, debt_precheck, ref_price},
-    system_state::RefReading,
 };
 use lee_core::{
     account::{AccountId, Actor},
@@ -163,18 +162,19 @@ pub fn on_system(input: &ReceiveInput, op: SystemOp, now_ms: u64, ctx: SystemCtx
         buffer: None,
         reference: None,
     };
-    let oracle = pending
+    let read = pending
         .ctx
         .ref_oracle
-        .filter(|_| pending.awaits_reference());
+        .filter(|_| pending.awaits_reference())
+        .map(|oracle| host::read_reference(&pending.ctx, oracle));
     let buffer = buffer_reader(engine(input), &pending.ctx);
     let next = AccountingState {
         pending: Some(pending),
         ..acc
     };
     let mut response = Response::set_state(next.encode()).send(token::read(buffer));
-    if let Some(oracle) = oracle {
-        response = response.send(host::read_reference(oracle));
+    if let Some(read) = read {
+        response = response.send(read);
     }
     response.send_sync(input.receiver, &EngineMsg::Proceed)
 }
@@ -212,7 +212,7 @@ pub fn on_reply(input: &ReceiveInput) -> Option<Response> {
         let err = EngineError::WrongAccount("buffer");
         pending.buffer = Some(token::balance(input, pending.ctx.stable_def, err));
     } else if Some(from) == reference && pending.reference.is_none() {
-        pending.reference = Some(reference_reading(input));
+        pending.reference = Some(host::reference(&pending.ctx, input));
     } else if from == buffer || Some(from) == reference {
         fail(EngineError::WrongAccount("pending"));
     } else {
@@ -223,11 +223,6 @@ pub fn on_reply(input: &ReceiveInput) -> Option<Response> {
         ..acc
     };
     Some(Response::set_state(next.encode()))
-}
-
-/// The reference oracle's reading; anything but an oracle state is `Undecodable`.
-fn reference_reading(input: &ReceiveInput) -> RefReading {
-    host::reference(input).map_or(RefReading::Undecodable, RefReading::Valid)
 }
 
 /// The sentinel at the accounting (the caller checked it came from the actor itself): every

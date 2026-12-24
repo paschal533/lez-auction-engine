@@ -1013,7 +1013,7 @@ Each `Liquidate` row is 31 executions (30 before); the high-price partial `Bid` 
 ### Our token's rows (`cycles.rs`): not on the engine's path any more
 
 `token_transfer_fits_its_budget` and `private_token_rows_are_reported` still deploy our own token program alone
-(`harness::private_tokens`), which the engine no longer uses. They are kept for the private-holdings work.
+(`harness::private_tokens`), which the engine no longer uses. They are kept for our own token's private holdings (ADR-086).
 
 | Instruction | Executions | Cycles 2026-12-08 | Cycles now | Budget | Headroom |
 |---|---|---|---|---|---|
@@ -1034,7 +1034,7 @@ a fresh recipient is 16,051, 2 segments, 2,097,152 total cycles, 1,612,615 user 
   the earlier sections are for the engine on our token.
 - Upstream's token on its own: no row measures a bare `Transfer`, `Burn`, `Mint` or `InitializeHolding` of it here
   (spike S14 has one figure for two transfers).
-- A private bid: it is not ported to upstream's token on this branch.
+- A private bid: it was not ported to upstream's token when this section was written; its circuit sizes are in ADR-093.
 - The image ids of this build are not recorded in this section.
 
 ## The host kind and upstream's stablecoin (Plan 16 step 5, 2026-12-21)

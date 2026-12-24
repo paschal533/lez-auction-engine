@@ -1,27 +1,29 @@
 //! The driver: does what the SDK's state machine asks and reports what happened, nothing else.
-//! A deshield or a reshield is planned by the SDK, priced (an in-proof fee is measured first and
-//! the plan made again with its amount), proved and sent by the live prover; the bid is the
-//! SDK's `plan_bid` from `F`, with a fresh time claim, signed and paid by `F`; a read of `F`'s
-//! holdings is a read of the chain, with fresh random bytes. The encoded state is written to the
-//! state file before every send, and again when the flow stops on an error.
+//! Every privacy-preserving transaction is planned by the SDK, priced (measured first, and planned
+//! again with the amount its in-proof fee needs), proved and sent by the live prover. `F`'s two
+//! public transactions, opening its stablecoin holding and the bid (`plan_private_bid`, with a
+//! fresh time claim), are signed and paid by `F`. A read of what is left reads `F`'s balances and
+//! the payout waiting for the target, with fresh random bytes. The encoded state is written to
+//! the state file before every send, and again when the flow stops on an error.
 //!
-//! The state machine asks again for a deshield that did not land and starts a new reshield round
-//! at every read that finds anything on `F`; bounding both is the caller's job. This driver stops
-//! after [`DESHIELD_ATTEMPTS`] sends of one deshield and after [`RESHIELD_ROUNDS`] rounds.
+//! The state machine asks again for a transaction before the bid that did not land and starts a
+//! new round at every read that finds anything left; bounding both is the caller's job. This
+//! driver stops after [`ATTEMPTS`] sends of one transaction and after [`RESHIELD_ROUNDS`] rounds.
 //!
 //! It does not resume: the prover's notes live in this process only, and a resumed flow asks to
 //! confirm the transaction in flight ([`Action::Confirm`]), which this driver refuses. The state
 //! file is a backup of `F`'s key and the receipts, not a way to continue.
 
-use std::{collections::HashMap, error::Error, fs, io::Write as _, path::PathBuf, slice};
+use std::{collections::HashMap, error::Error, fs, io::Write as _, path::PathBuf};
 
 use common::{HashType, transaction::LeeTransaction};
-use lee::{Actor, signature::PublicAccountSecret};
+use lee::signature::PublicAccountSecret;
 use sdk::{
-    BidArgs, Deployment, SdkError, confirm, plan_bid,
+    BidArgs, Deployment, Plan, SdkError, Sent, confirm,
     private::{
-        Action, Asset, BidOutcome, Completed, Event, Flight, FlowResult, FlowState, Held, InboxFee,
-        PrivatePlan, Target, advance, plan_deshield, plan_reshield,
+        Action, BidOutcome, Completed, Event, Flight, FlowResult, FlowState, Held, InboxFee,
+        PrivatePlan, advance, payout, plan_deshield, plan_open_holding, plan_open_target,
+        plan_private_bid, plan_reshield,
     },
     send_signed,
     session::{
@@ -31,29 +33,14 @@ use sdk::{
 };
 use sequencer_service_rpc::RpcClient as _;
 
-/// How many times the driver sends one deshield before it stops. A deshield that is included and
-/// reverts is reported not landed and asked for again, and each attempt pays its in-proof fee.
-pub const DESHIELD_ATTEMPTS: u32 = 3;
-/// How many reshield rounds the driver runs before it stops. Every read that finds anything on
-/// `F` starts one, whoever sent it there; a normal flow needs two (the tokens, then the native
-/// balance).
+/// How many times the driver sends one of the flow's transactions before it stops. One that is
+/// included and reverts is reported not landed and asked for again, and each attempt pays its fee.
+pub const ATTEMPTS: u32 = 3;
+/// How many reshield rounds the driver runs before it stops. Every read that finds anything left
+/// starts one, whoever sent it there; a normal flow needs one.
 pub const RESHIELD_ROUNDS: u32 = 4;
 
 type Failure = Box<dyn Error + Send + Sync>;
-
-/// The balance of `holding`, a per-definition holding of our own token, which the private path
-/// still speaks (Plan 16 step 7; `Live::balance` reads upstream's token): zero while it has no
-/// state.
-async fn our_balance(live: &Live, holding: Actor) -> Res<u128> {
-    Ok(match live.raw_state(holding).await? {
-        None => 0,
-        Some(bytes) => {
-            token_core::Holding::decode(&bytes)
-                .ok_or("not a token holding")?
-                .balance
-        }
-    })
-}
 
 /// 32 bytes from the operating system's randomness.
 pub fn fresh() -> [u8; 32] {
@@ -63,28 +50,28 @@ pub fn fresh() -> [u8; 32] {
 /// The driver's bound on the retries the state machine leaves to its caller.
 #[derive(Debug, Default)]
 pub struct Limits {
-    deshields: HashMap<Asset, u32>,
+    sends: HashMap<Flight, u32>,
     rounds: u32,
 }
 
 impl Limits {
-    /// Counts one more send of the deshield of `asset`.
+    /// Counts one more send of `flight`.
     ///
     /// # Errors
-    /// If it was already sent [`DESHIELD_ATTEMPTS`] times.
-    pub fn deshield(&mut self, asset: Asset) -> Res<()> {
-        let sent = self.deshields.get(&asset).copied().unwrap_or(0);
-        if sent >= DESHIELD_ATTEMPTS {
+    /// If it was already sent [`ATTEMPTS`] times.
+    pub fn send(&mut self, flight: Flight) -> Res<()> {
+        let sent = self.sends.get(&flight).copied().unwrap_or(0);
+        if sent >= ATTEMPTS {
             return Err(format!(
-                "the {asset:?} deshield did not land in {DESHIELD_ATTEMPTS} attempts, each paying its fee; stopping"
+                "the {flight:?} did not land in {ATTEMPTS} attempts, each paying its fee; stopping"
             )
             .into());
         }
-        self.deshields.insert(asset, sent.saturating_add(1));
+        self.sends.insert(flight, sent.saturating_add(1));
         Ok(())
     }
 
-    /// Counts a read of `F` that found `held`: one that finds anything starts a reshield round.
+    /// Counts a read that found `held`: one that finds anything starts a reshield round.
     ///
     /// # Errors
     /// If it would start a round after [`RESHIELD_ROUNDS`].
@@ -94,7 +81,7 @@ impl Limits {
         }
         if self.rounds >= RESHIELD_ROUNDS {
             return Err(format!(
-                "F still holds {held:?} after {RESHIELD_ROUNDS} reshield rounds; stopping"
+                "{held:?} is still left after {RESHIELD_ROUNDS} reshield rounds; stopping"
             )
             .into());
         }
@@ -103,7 +90,7 @@ impl Limits {
     }
 }
 
-/// The public bid as it landed: its hash, its `max_fee`, and what `F` held just before it was
+/// The public bid as it landed: its hash, its `max_fee`, and what was left just before it was
 /// sent and just after it landed. [`check_bid`] checks it once the flow has finished.
 pub struct BidSent {
     pub hash: [u8; 32],
@@ -114,7 +101,7 @@ pub struct BidSent {
 
 /// The bid's checks, run after the flow so that a failure cannot stop it with the bid's funds on
 /// `F`: the fee payer the chain recorded is `F`, `F`'s native balance paid a fee within the bid's
-/// `max_fee`, the bid did not raise `F`'s stablecoin nor lower its collateral. Returns the fee.
+/// `max_fee`, the bid did not raise `F`'s stablecoin, and a payout waits for the target. Returns the fee.
 ///
 /// # Errors
 /// If a check fails, or the sequencer does.
@@ -130,8 +117,8 @@ pub async fn check_bid(live: &Live, bid: &BidSent, f: lee::AccountId) -> Res<u12
     if bid.after.stable > bid.before.stable {
         return Err("the bid raised F's stablecoin".into());
     }
-    if bid.after.collateral < bid.before.collateral {
-        return Err("the bid lowered F's collateral".into());
+    if bid.before.collateral != 0 || bid.after.collateral == 0 {
+        return Err("the bid left no payout for the target".into());
     }
     bid.before
         .native
@@ -143,13 +130,13 @@ pub async fn check_bid(live: &Live, bid: &BidSent, f: lee::AccountId) -> Res<u12
 /// Every transaction the flow sent, in order.
 #[derive(Default)]
 pub struct Journal {
-    pub deshields: Vec<(Asset, PrivateSent)>,
+    pub proofs: Vec<(Flight, PrivateSent)>,
+    /// `F` opening its stablecoin holding.
+    pub opened: Option<Sent>,
     pub bid: Option<BidSent>,
-    pub reshields: Vec<(Asset, PrivateSent)>,
 }
 
 pub struct Driver<'a> {
-    pub live: &'a Live,
     pub d: &'a Deployment,
     pub prover: &'a mut Prover,
     pub state: FlowState,
@@ -169,16 +156,34 @@ fn inbox(amount: u128) -> InboxFee {
     }
 }
 
+/// What became of a public transaction of `F`.
+enum Public {
+    /// In this block.
+    Landed(Sent, u64),
+    /// Refused in simulation, for this reason.
+    NotSent(String),
+    /// Included and reverted, for this reason.
+    Reverted(String),
+}
+
+fn print_public(label: &str, sent: &Sent, block: u64) {
+    println!(
+        "{label:<26} tx {} block {block:>4} cycles {:>9} gas_limit {:>9} max_fee {:>9}",
+        HashType(sent.hash),
+        sent.cycles,
+        sent.gas_limit,
+        sent.max_fee,
+    );
+}
+
 impl<'a> Driver<'a> {
     pub fn new(
-        live: &'a Live,
         d: &'a Deployment,
         prover: &'a mut Prover,
         (state, next): (FlowState, Action),
         state_file: PathBuf,
     ) -> Self {
         Self {
-            live,
             d,
             prover,
             state,
@@ -192,11 +197,37 @@ impl<'a> Driver<'a> {
 
     /// Runs the flow until it finishes; it must complete. Any failure goes through
     /// [`Driver::stopped`].
-    pub async fn run(&mut self) -> Res<Completed> {
-        match self.steps().await {
+    pub async fn run(&mut self, live: &Live) -> Res<Completed> {
+        match self.steps(live).await {
             Ok(completed) => Ok(completed),
             Err(err) => Err(self.stopped(err)),
         }
+    }
+
+    /// Runs the flow up to the bid, which waits for [`Driver::aim`] and [`Driver::run`]. Any failure
+    /// goes through [`Driver::stopped`].
+    pub async fn fund(&mut self, live: &Live) -> Res<()> {
+        while !matches!(self.next, Action::Bid(_)) {
+            if let Err(err) = self.step(live).await {
+                return Err(self.stopped(err));
+            }
+            if matches!(self.next, Action::Finish(_) | Action::AlreadyDone(_)) {
+                return Err(self.stopped("the flow finished before its bid".into()));
+            }
+        }
+        Ok(())
+    }
+
+    /// Chooses the auction the funded flow bids on. A failure goes through [`Driver::stopped`].
+    pub fn aim(&mut self, bid: BidArgs) -> Res<()> {
+        self.state = match self.state.aim(bid) {
+            Ok(state) => state,
+            Err(err) => return Err(self.stopped(err.into())),
+        };
+        if matches!(self.next, Action::Bid(_)) {
+            self.next = Action::Bid(self.state.bid);
+        }
+        Ok(())
     }
 
     /// `err`, naming the state file once one has been written: the latest state is saved first,
@@ -220,44 +251,59 @@ impl<'a> Driver<'a> {
         .into()
     }
 
-    async fn steps(&mut self) -> Res<Completed> {
+    async fn steps(&mut self, live: &Live) -> Res<Completed> {
         loop {
-            let event = match self.next.clone() {
-                Action::Deshield(asset) => {
-                    self.limits.deshield(asset)?;
-                    self.save()?;
-                    self.deshield(asset).await?
-                }
-                Action::Bid(args) => {
-                    self.save()?;
-                    self.bid(args).await?
-                }
-                Action::ReadHoldings => {
-                    let held = self.held().await?;
-                    self.limits.read(&held)?;
-                    Event::Holdings {
-                        held,
-                        entropy: fresh(),
-                    }
-                }
-                Action::Reshield(asset) => {
-                    self.save()?;
-                    self.reshield(asset).await?
-                }
+            match self.next.clone() {
                 Action::Finish(FlowResult::Complete(completed))
                 | Action::AlreadyDone(completed) => return Ok(completed),
                 Action::Finish(FlowResult::ReshieldPending(_)) => {
                     return Err("a reshield did not land".into());
                 }
-                // Asked only on a resume, which this driver cannot do (see the module doc).
-                Action::Confirm(flight) => {
-                    return Err(format!("the flow asks to confirm {flight:?}").into());
-                }
-            };
-            let (state, next) = advance(&self.state, event, &[])?;
-            self.state = state;
-            self.next = next;
+                Action::ReadTarget
+                | Action::OpenTarget
+                | Action::OpenHolding
+                | Action::Deshield(_)
+                | Action::Bid(_)
+                | Action::Confirm(_)
+                | Action::ReadHoldings
+                | Action::Reshield(_) => self.step(live).await?,
+            }
         }
+    }
+
+    /// Does the next action and tells the flow what happened.
+    async fn step(&mut self, live: &Live) -> Res<()> {
+        let event = match self.next.clone() {
+            Action::ReadTarget => {
+                let target = self.state.target.account();
+                let held = self.prover.notes().holding(target, self.d.token)?;
+                Event::TargetHolds(held.map(|held| held.definition_id))
+            }
+            Action::OpenTarget => self.send_private(live, Flight::OpenTarget).await?,
+            Action::Deshield(asset) => self.send_private(live, Flight::Deshield(asset)).await?,
+            Action::Reshield(asset) => self.send_private(live, Flight::Reshield(asset)).await?,
+            Action::OpenHolding => self.open_holding(live).await?,
+            Action::Bid(args) => self.bid(live, args).await?,
+            Action::ReadHoldings => {
+                let held = self.held(live).await?;
+                self.limits.read(&held)?;
+                Event::Holdings {
+                    held,
+                    entropy: fresh(),
+                }
+            }
+            // Asked only on a resume, which this driver cannot do (see the module doc).
+            Action::Confirm(flight) => {
+                return Err(format!("the flow asks to confirm {flight:?}").into());
+            }
+            Action::Finish(_) | Action::AlreadyDone(_) => {
+                return Err("the flow has finished".into());
+            }
+        };
+        let (state, next) = advance(&self.state, event, &[])?;
+        self.state = state;
+        self.next = next;
+        Ok(())
     }
 
     /// Writes the encoded state to the state file. The first save creates the file and refuses
@@ -290,154 +336,138 @@ impl<'a> Driver<'a> {
         }
     }
 
-    /// What `F` holds now, read from the chain.
-    pub async fn held(&self) -> Res<Held> {
+    /// What is left now, read from the chain: `F`'s stablecoin and native balance, and the payout
+    /// that waits for the target.
+    pub async fn held(&self, live: &Live) -> Res<Held> {
         let f = self.state.one_time.account;
-        let (d, live) = (self.d, self.live);
+        let d = self.d;
+        let waiting = self
+            .prover
+            .unclaimed(&live.client, self.state.bid.collateral_to)
+            .await?;
         Ok(Held {
-            stable: our_balance(live, d.holding_of(f, d.stable_def)).await?,
-            collateral: our_balance(live, d.holding_of(f, self.state.bid.collateral_def)).await?,
+            stable: live.balance(d.holding(f), d.stable_def).await?,
+            collateral: waiting
+                .iter()
+                .filter_map(|waiting| payout(d, &self.state, &waiting.body))
+                .fold(0, u128::saturating_add),
             native: live.client.get_account_balance(f).await?,
         })
     }
 
-    async fn deshield(&mut self, asset: Asset) -> Res<Event> {
-        let measured = plan_deshield(self.d, &self.state, inbox(0), inbox(0))?;
-        let unpriced = measured.of(asset).ok_or("no deshield of that asset")?;
-        let (client, wallet) = (&self.live.client, self.live.wallet());
+    /// The SDK's plan of `flight`, paying `fee` inside its proof.
+    fn plan(&self, flight: Flight, fee: u128) -> Res<PrivatePlan> {
+        let (d, state) = (self.d, &self.state);
+        Ok(match flight {
+            Flight::OpenTarget => plan_open_target(d, state, inbox(fee))?,
+            Flight::Deshield(asset) => plan_deshield(d, state, inbox(fee), inbox(fee))?
+                .of(asset)
+                .ok_or("no deshield of that asset")?
+                .clone(),
+            Flight::Reshield(asset) => plan_reshield(d, state, asset, inbox(fee))?,
+            Flight::OpenHolding | Flight::Bid => {
+                return Err(format!("the {flight:?} is a public transaction").into());
+            }
+        })
+    }
+
+    /// Prices, proves and sends `flight`; reports whether it landed.
+    async fn send_private(&mut self, live: &Live, flight: Flight) -> Res<Event> {
+        self.limits.send(flight)?;
+        self.save()?;
+        let unpriced = self.plan(flight, 0)?;
+        let key = self.state.one_time.key().clone();
+        let signer = (!unpriced.signers.is_empty()).then_some(&key);
+        let (client, wallet) = (&live.client, live.wallet());
         let amount = self
             .prover
-            .price_in_proof(client, wallet, unpriced, None)
+            .price_in_proof(client, wallet, &unpriced, signer)
             .await?;
-        let plans = plan_deshield(self.d, &self.state, inbox(amount), inbox(amount))?;
-        let plan = plans.of(asset).ok_or("no deshield of that asset")?.clone();
-        let flight = Flight::Deshield(asset);
-        let sent = self.send_private(flight, &plan, None).await?;
-        Ok(sent.map_or(Event::NotLanded(flight), |sent| {
-            self.journal.deshields.push((asset, sent));
-            Event::Landed(flight)
-        }))
-    }
-
-    async fn reshield(&mut self, asset: Asset) -> Res<Event> {
-        let order = self
-            .state
-            .reshield(asset)
-            .ok_or("the round stores no reshield of that asset")?
-            .clone();
-        let target = Target::Private(self.state.target.clone());
-        let one_time = self.state.one_time.clone();
-        let key = one_time.key().clone();
-        let amount = match asset {
-            Asset::Native => {
-                let measured = plan_reshield(
-                    self.d,
-                    &one_time,
-                    &target,
-                    slice::from_ref(&order),
-                    inbox(0),
-                )?;
-                let [unpriced] = measured.as_slice() else {
-                    return Err("one reshield plan per reshield".into());
-                };
-                let (client, wallet) = (&self.live.client, self.live.wallet());
-                self.prover
-                    .price_in_proof(client, wallet, unpriced, Some(&key))
-                    .await?
-            }
-            // A token reshield's fee is declared by `F`, outside the proof.
-            Asset::Stable | Asset::Collateral => 0,
-        };
-        let plans = plan_reshield(
-            self.d,
-            &one_time,
-            &target,
-            slice::from_ref(&order),
-            inbox(amount),
-        )?;
-        let [plan] = plans.as_slice() else {
-            return Err("one reshield plan per reshield".into());
-        };
-        let flight = Flight::Reshield(asset);
-        let sent = self.send_private(flight, plan, Some(&key)).await?;
-        Ok(sent.map_or(Event::NotLanded(flight), |sent| {
-            self.journal.reshields.push((asset, sent));
-            Event::Landed(flight)
-        }))
-    }
-
-    /// Proves and sends `plan`; `None` if it was included and reverted.
-    async fn send_private(
-        &mut self,
-        flight: Flight,
-        plan: &PrivatePlan,
-        signer: Option<&PublicAccountSecret>,
-    ) -> Res<Option<PrivateSent>> {
-        let (client, wallet) = (&self.live.client, self.live.wallet());
-        match self.prover.send(client, wallet, plan, signer).await {
+        let plan = self.plan(flight, amount)?;
+        match self.prover.send(client, wallet, &plan, signer).await {
             Ok(sent) => {
                 crate::print_private(&format!("{flight:?}"), &sent);
-                Ok(Some(sent))
+                self.journal.proofs.push((flight, sent));
+                Ok(Event::Landed(flight))
             }
             Err(SdkError::Reverted(reason)) => {
                 println!("{flight:?} reverted: {reason}");
-                Ok(None)
+                Ok(Event::NotLanded(flight))
             }
             Err(err) => Err(format!("{flight:?}: {err}").into()),
         }
     }
 
+    /// Simulates, sends and confirms a public transaction of `F`, signed and paid by `F`.
+    async fn send_public(&self, live: &Live, plan: &Plan) -> Res<Public> {
+        let f = self.state.one_time.account;
+        if plan.signers != [f] {
+            return Err("a public transaction signed by another account than F".into());
+        }
+        let (timeout, depth) = (inclusion_timeout()?, confirm_depth()?);
+        let key = self.state.one_time.key();
+        let (client, wallet) = (&live.client, live.wallet());
+        let sent = match send_signed(client, wallet, plan, f, &[key]).await {
+            Ok(sent) => sent,
+            Err(SdkError::WouldRevert(reason)) => return Ok(Public::NotSent(reason)),
+            Err(err) => return Err(err.into()),
+        };
+        match confirm(client, sent.hash, POLL, timeout, depth).await {
+            Ok(block) => Ok(Public::Landed(sent, block)),
+            Err(SdkError::Reverted(reason)) => Ok(Public::Reverted(reason)),
+            Err(err) => Err(err.into()),
+        }
+    }
+
+    async fn open_holding(&mut self, live: &Live) -> Res<Event> {
+        let flight = Flight::OpenHolding;
+        self.limits.send(flight)?;
+        self.save()?;
+        let plan = plan_open_holding(self.d, &self.state)?;
+        Ok(match self.send_public(live, &plan).await? {
+            Public::Landed(sent, block) => {
+                print_public("OpenHolding", &sent, block);
+                self.journal.opened = Some(sent);
+                Event::Landed(flight)
+            }
+            Public::NotSent(reason) | Public::Reverted(reason) => {
+                println!("F's stablecoin holding is not opened: {reason}");
+                Event::NotLanded(flight)
+            }
+        })
+    }
+
     /// The public bid from `F`, with a fresh time claim, signed and paid by `F`. Its outcome is
     /// what the chain did: filled (from `F`'s balances before and after), reverted, or refused in
     /// simulation and not sent.
-    async fn bid(&mut self, args: BidArgs) -> Res<Event> {
-        let f = self.state.one_time.account;
+    async fn bid(&mut self, live: &Live, args: BidArgs) -> Res<Event> {
+        self.save()?;
         let args = BidArgs {
-            now_ms: self.live.claim_ms().await?,
+            now_ms: live.claim_ms().await?,
             ..args
         };
-        if args.bidder != f {
+        if args.bidder != self.state.one_time.account {
             return Err("the flow bids from another account than F".into());
         }
-        let plan = plan_bid(self.d, &args)?;
-        if plan.signers != [f] {
-            return Err("the bid is signed by another account than F".into());
-        }
-        let timeout = inclusion_timeout()?;
-        let depth = confirm_depth()?;
-        let key = self.state.one_time.key().clone();
-        let before = self.held().await?;
-        let (client, wallet) = (&self.live.client, self.live.wallet());
-        let sent = match send_signed(client, wallet, &plan, f, &[&key]).await {
-            Ok(sent) => sent,
-            Err(SdkError::WouldRevert(reason)) => {
+        let plan = plan_private_bid(self.d, &args)?;
+        let before = self.held(live).await?;
+        let (sent, block) = match self.send_public(live, &plan).await? {
+            Public::Landed(sent, block) => (sent, block),
+            Public::NotSent(reason) => {
                 println!("bid refused in simulation, not sent: {reason}");
                 return Ok(Event::NotLanded(Flight::Bid));
             }
-            Err(err) => return Err(format!("the bid: {err}").into()),
-        };
-        let landed = confirm(client, sent.hash, POLL, timeout, depth).await;
-        let block = match landed {
-            Ok(block) => block,
-            Err(SdkError::Reverted(reason)) => {
+            Public::Reverted(reason) => {
                 println!("bid reverted: {reason}");
                 return Ok(Event::BidSettled(BidOutcome::Refused {
                     code: error_code(&reason),
                 }));
             }
-            Err(err) => return Err(format!("the bid: {err}").into()),
         };
         // The bid landed: its outcome is reported now, and its checks (`check_bid`) run after
         // the flow, so that none of them can stop the flow with the funds on `F`.
-        let after = self.held().await?;
-        println!(
-            "{:<26} tx {} block {block:>4} cycles {:>9} gas_limit {:>9} max_fee {:>9}",
-            "Bid",
-            HashType(sent.hash),
-            sent.cycles,
-            sent.gas_limit,
-            sent.max_fee,
-        );
+        let after = self.held(live).await?;
+        print_public("Bid", &sent, block);
         self.journal.bid = Some(BidSent {
             hash: sent.hash,
             max_fee: sent.max_fee,
@@ -452,9 +482,9 @@ impl<'a> Driver<'a> {
 
 #[cfg(test)]
 mod tests {
-    use sdk::private::{Asset, Held};
+    use sdk::private::{Asset, Flight, Held};
 
-    use super::{DESHIELD_ATTEMPTS, Limits, RESHIELD_ROUNDS};
+    use super::{ATTEMPTS, Limits, RESHIELD_ROUNDS};
 
     const SOMETHING: Held = Held {
         stable: 1,
@@ -463,23 +493,27 @@ mod tests {
     };
 
     #[test]
-    fn a_deshield_is_sent_at_most_the_capped_number_of_times() {
+    fn a_transaction_is_sent_at_most_the_capped_number_of_times() {
         let mut limits = Limits::default();
-        for _ in 0..DESHIELD_ATTEMPTS {
-            limits.deshield(Asset::Native).expect("within the cap");
+        for _ in 0..ATTEMPTS {
+            limits
+                .send(Flight::Deshield(Asset::Native))
+                .expect("within the cap");
         }
-        assert!(limits.deshield(Asset::Native).is_err());
+        assert!(limits.send(Flight::Deshield(Asset::Native)).is_err());
     }
 
     #[test]
-    fn each_deshield_has_its_own_cap() {
+    fn each_transaction_has_its_own_cap() {
         let mut limits = Limits::default();
-        for _ in 0..DESHIELD_ATTEMPTS {
-            limits.deshield(Asset::Native).expect("within the cap");
+        for _ in 0..ATTEMPTS {
+            limits
+                .send(Flight::Deshield(Asset::Native))
+                .expect("within the cap");
         }
         limits
-            .deshield(Asset::Stable)
-            .expect("the other asset is not capped yet");
+            .send(Flight::Deshield(Asset::Stable))
+            .expect("the other transaction is not capped yet");
     }
 
     #[test]

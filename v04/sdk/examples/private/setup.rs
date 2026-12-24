@@ -1,9 +1,11 @@
 //! What the private bid needs before it starts: the engine on the session's fixtures, a funded
-//! holder whose stablecoin and native money are shielded into the bidder's key set (its private
-//! account `P` and its holding `H`), and an owner's position liquidated as auction 0.
+//! holder whose native money and stablecoin are shielded into the bidder's private account `P`,
+//! and an owner's position liquidated as auction 0.
 //!
-//! The holder is a public account that pays its own shield fees; the shields are proved and sent
-//! by the SDK's live prover like every other private transaction of the stage.
+//! The holder is a public account that pays its own shield fees. Between its two shields `P`
+//! makes itself a stablecoin holding, which upstream's token wants before it can be paid. All
+//! three are proved and sent by the SDK's live prover like every other private transaction of the
+//! stage.
 
 use auction_engine_params::args::{CollateralArgs, EngineParamsArgs};
 use engine_core::actors::{config_actor, record_actor};
@@ -12,13 +14,18 @@ use lee::{AccountId, Actor, native_token};
 use mock_host_core::is_unsafe;
 use sdk::{
     Deployment, InitArgs, LiquidateArgs,
-    private::{Asset, PrivateAccount, PrivateFee, PrivatePlan},
+    private::{
+        Asset, Entry, InboxFee, PrivateAccount, PrivateFee, PrivateKeys, PrivatePlan, Role,
+        plan_open_private,
+    },
     session::{
         Live, MIN_CR_RAY, RAY, Res, Setup, Signer, clock, plan,
-        private::{PrivateSent, Prover},
+        private::{PrivateSent, Prover, fee_inbox},
     },
 };
-use token_core::{TokenMsg, holding_seed};
+use upstream_token_core::Message;
+
+use crate::flow::fresh;
 
 /// The engine config's salt.
 const SALT: u64 = 1;
@@ -29,7 +36,7 @@ pub const DEBT: u128 = 600_000;
 const HOLDER_FUNDS: u128 = 1_000_000;
 pub const SHIELDED: u128 = 300_000;
 /// The native money the payer gives the holder, and what the holder shields of it: enough for
-/// the deshields' in-proof fees, `F`'s fees and the native reshield's fee, at the base fees of
+/// every proof's fee and `F`'s, at the base fees of
 /// `networks/local.json` (a few million each).
 const HOLDER_NATIVE: u128 = 1_200_000_000;
 pub const SHIELDED_NATIVE: u128 = 1_000_000_000;
@@ -105,7 +112,9 @@ pub async fn liquidate(
                 .count
         }
     };
+    // The keeper's own account is the collateral holding its reward is paid to.
     let keeper = live.signer("keeper");
+    s.ensure_holding(live, &keeper, s.collateral_def).await?;
     let host_actors = s.seized_actors(owner.account);
     let liquidate_at = |now_ms| {
         let args = LiquidateArgs {
@@ -122,17 +131,46 @@ pub async fn liquidate(
     Ok(nonce)
 }
 
-/// The holder: its own position mints it stablecoin, the payer gives it native money, and it
-/// shields [`SHIELDED_NATIVE`] into `P` and [`SHIELDED`] stablecoin into `P`'s holding `H`.
-/// Returns the two shields.
+/// A shield from `holder`: `message` at its actor `from`, whose credit reaches `p` at `to` inside
+/// the proof, signed and paid by the holder.
+fn shield_plan(
+    asset: Asset,
+    holder: AccountId,
+    p: AccountId,
+    (from, to): (Actor, Actor),
+    message: Vec<u8>,
+) -> PrivatePlan {
+    PrivatePlan {
+        asset,
+        entry: Entry::Call { to: from, message },
+        public: vec![from],
+        signer_marks: vec![from],
+        signers: vec![holder],
+        evidence: Vec::new(),
+        admitted: None,
+        private: vec![PrivateAccount {
+            account: p,
+            role: Role::IsPaid,
+            openings: Vec::new(),
+        }],
+        presented: Vec::new(),
+        promoted: vec![to],
+        bound: Vec::new(),
+        fee: PrivateFee::Declared { payer: holder },
+    }
+}
+
+/// The holder's own account is minted stablecoin by a position of its own and gets native money
+/// from the payer; it shields [`SHIELDED_NATIVE`] and [`SHIELDED`] stablecoin into `P`, which
+/// opens its stablecoin holding in between. Returns the three transactions.
 pub async fn shield(
     live: &mut Live,
     s: &Setup,
     d: &Deployment,
-    prover: &mut Prover,
-) -> Res<[PrivateSent; 2]> {
+    (prover, keys): (&mut Prover, &PrivateKeys),
+) -> Res<[PrivateSent; 3]> {
     let holder = live.signer("holder");
-    s.open_position(live, &holder, HOLDER_FUNDS, HOLDER_FUNDS)
+    s.fund_stable(live, &holder, "holder/position", HOLDER_FUNDS)
         .await?;
     let (payer, to) = (
         Actor::native_balance(live.payer),
@@ -147,84 +185,49 @@ pub async fn shield(
     live.run_moving("native: fund holder", &pl, HOLDER_NATIVE)
         .await?;
 
-    let p = prover.keys().account();
-    let native = Actor::native_balance(holder.account);
-    let native_shield = PrivatePlan {
-        asset: Asset::Native,
-        root: native,
-        message: borsh::to_vec(&native_token::Message::Transfer {
-            to: p,
-            amount: SHIELDED_NATIVE,
-        })?,
-        public: vec![native],
-        signer_marks: vec![native],
-        signers: vec![holder.account],
-        evidence: Vec::new(),
-        admitted: None,
-        private: vec![PrivateAccount::Regular {
-            account: p,
-            signer_programs: Vec::new(),
-            openings: Vec::new(),
-        }],
-        presented: Vec::new(),
-        promoted: vec![Actor::native_balance(p)],
-        fee: PrivateFee::Declared {
-            payer: holder.account,
-        },
-    };
+    let p = keys.account();
+    let message = borsh::to_vec(&native_token::Message::Transfer {
+        to: p,
+        amount: SHIELDED_NATIVE,
+    })?;
+    let actors = (to, Actor::native_balance(p));
+    let native = shield_plan(Asset::Native, holder.account, p, actors, message);
+    let (client, wallet) = (live.client.clone(), live.wallet());
     let native_sent = prover
-        .send(
-            &live.client,
-            live.wallet(),
-            &native_shield,
-            Some(&holder.key),
-        )
+        .send(&client, wallet, &native, Some(&holder.key))
         .await
         .map_err(|err| format!("the native shield: {err}"))?;
 
-    let (token, sdef) = (d.token, d.stable_def);
-    let h = prover.keys().holding(token, p, sdef);
-    let proxy = Actor::new(holder.account, token);
-    let from = d.holding_of(holder.account, sdef);
-    let token_shield = PrivatePlan {
-        asset: Asset::Stable,
-        root: proxy,
-        message: borsh::to_vec(&TokenMsg::TransferHeld {
-            definition: sdef,
-            from_holding: from.account_id,
-            to: p,
-            to_holding: h,
-            amount: SHIELDED,
-        })?,
-        public: vec![proxy, from],
-        signer_marks: vec![proxy],
-        signers: vec![holder.account],
-        evidence: Vec::new(),
-        admitted: None,
-        private: vec![PrivateAccount::Holding {
-            address: h,
-            holder: p,
-            binding: (token, holding_seed(p, sdef)),
-            openings: Vec::new(),
-        }],
-        presented: Vec::new(),
-        promoted: Vec::new(),
-        fee: PrivateFee::Declared {
-            payer: holder.account,
-        },
+    let seed = fresh();
+    let open = |amount| {
+        let fee = InboxFee {
+            inbox: fee_inbox(),
+            amount,
+        };
+        plan_open_private(d, (keys, d.stable_def), keys, &seed, fee)
     };
-    let token_sent = prover
-        .send(
-            &live.client,
-            live.wallet(),
-            &token_shield,
-            Some(&holder.key),
-        )
+    let amount = prover
+        .price_in_proof(&client, wallet, &open(0)?, None)
+        .await?;
+    let opened = prover
+        .send(&client, wallet, &open(amount)?, None)
+        .await
+        .map_err(|err| format!("opening P's stablecoin holding: {err}"))?;
+
+    let message = borsh::to_vec(&Message::Transfer {
+        to: p,
+        amount: SHIELDED,
+    })?;
+    let actors = (d.holding(holder.account), d.holding(p));
+    let stable = shield_plan(Asset::Stable, holder.account, p, actors, message);
+    let stable_sent = prover
+        .send(&client, wallet, &stable, Some(&holder.key))
         .await
         .map_err(|err| format!("the stablecoin shield: {err}"))?;
-    let shielded = prover.notes().holding(h, token)?.map(|held| held.balance);
-    if prover.notes().native(p)? != SHIELDED_NATIVE || shielded != Some(SHIELDED) {
-        return Err("the shields did not leave what they moved in the key set's notes".into());
+    let shielded = prover.notes().holding(p, d.token)?.map(|held| held.balance);
+    let native_left = SHIELDED_NATIVE.checked_sub(amount);
+    if Some(prover.notes().native(p)?) != native_left || shielded != Some(SHIELDED) {
+        return Err("the shields did not leave what they moved in P's note".into());
     }
-    Ok([native_sent, token_sent])
+    Ok([native_sent, opened, stable_sent])
 }

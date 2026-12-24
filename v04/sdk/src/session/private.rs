@@ -1,13 +1,12 @@
 //! The live half of the private bid ([`crate::private`]) for the examples: the bidder's secret key
-//! set, the notes its proofs leave, the fee inbox, and proving, pricing, signing, sending and
-//! confirming a [`PrivatePlan`] on a standalone sequencer. The plan is taken as it is (root,
-//! message, public actors, signer marks, private accounts and their openings, presentations,
-//! promotions, evidence and fee). The driver adds only what a plan leaves to the prover: for a
-//! declared fee, its gas limit and `max_fee`; for an in-proof fee, `refund_to: None` and a tip of
-//! 0; a fresh random seed in each private witness; and the signers' nonces and zone signature.
-//!
-//! Our token's private holdings: not valid against the engine on upstream's token until Plan 16
-//! step 7 (see [`crate::private`]).
+//! sets, the notes their proofs leave, the payments waiting for them, the fee inbox, and proving,
+//! pricing, signing, sending and confirming a [`PrivatePlan`] on a standalone sequencer. The plan
+//! is taken as it is (entry, public actors, signer marks, private accounts with their roles and
+//! openings, presentations, promotions, bindings, evidence and fee). The driver adds only what a
+//! plan leaves to the prover: for a declared fee, its gas limit and `max_fee`; for an in-proof fee,
+//! `refund_to: None` and a tip of 0; a fresh random seed in each private witness and binding; the
+//! position and path of a claimed message; the wallet's padding (`padding`); and the signers'
+//! nonces and zone signature.
 //!
 //! Proofs: `lee::execute_and_prove` over a catalog of the programs the plan touches, loaded from
 //! the chain (the deployed guests, so a private holding's binding names the deployed token
@@ -20,12 +19,17 @@
 //! `(PRIVATE_VERIFY_GAS + public cycles) * base_fee_exec + charged bytes * base_fee_stor` at the
 //! including block, and its surplus, with no refund target and no recovery binding of the payer,
 //! is kept as tip: [`Prover::price_in_proof`] measures the plan unproven and prices it at the next
-//! block's ceiling with the SDK's gas margin, and the caller plans again with that amount. A plan
+//! block's ceiling with the SDK's gas margin, and the caller plans again with that amount. The
+//! amount is fixed before the proof is made, so base fees that rise while a slow proof is made can
+//! leave it too low: the sequencer then refuses it unsent and nothing has moved. A plan
 //! whose fee a public signer declares names a gas limit of `PRIVATE_VERIFY_GAS` plus the fitted
 //! public cycles and a `max_fee` priced like a public send; settlement refunds the payer what is
 //! not used, in the same transaction.
 //!
-//! Secrets: [`PrivateSecrets`] spend and read the key set's accounts, [`Notes`] hold their latest
+//! Claims: a sequencer serves the publication log but not the nullifier set, so which payments were
+//! already claimed is known here only for this process's own claims ([`Prover::unclaimed`]).
+//!
+//! Secrets: [`PrivateSecrets`] spend and read a key set's account, [`Notes`] hold their latest
 //! states. Neither prints anything in `Debug`, and the errors this module writes name no private
 //! account; errors from LEZ and the sequencer are passed through as they come, so a caller that
 //! logs errors must treat them as possibly naming one.
@@ -36,14 +40,19 @@
 //! is [`SdkError::MissingState`], not [`SdkError::Reverted`], since the notes are then stale.
 
 mod notes;
+mod padding;
 mod tx;
 
-use std::time::Duration;
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    time::Duration,
+};
 
 use common::{HashType, transaction::LeeTransaction};
 use lee::{
     AccountId, Actor, Authority, FeeDeclaration, MessageBody, ProvingInput, PublicExecutionContext,
-    PublicationMode, RootCall, SenderPresentation, SharedSecretKey, Simulation, TransactionEntry,
+    Publication, PublicationMode, RecipientEncryption, RootCall, SenderPresentation,
+    SharedSecretKey, Simulation, TransactionEntry,
     error::LeeError,
     execute_and_prove, execute_unproven,
     privacy_preserving_transaction::circuit::{Dependency, ProgramCatalog, ProgramKind, Proof},
@@ -51,13 +60,15 @@ use lee::{
     simulate_privacy_preserving_transaction,
 };
 use lee_core::{
-    AuthorizationSecretKey, FeeTransfer, MembershipProof, NullifierPublicKey, NullifierSecretKey,
-    PrivacyPreservingCircuitOutput,
+    AuthorizationSecretKey, CommitmentSetDigest, EphemeralSecretKey, FeeTransfer, MembershipProof,
+    MessageWitness, NullifierPublicKey, NullifierSecretKey, PrivacyPreservingCircuitOutput,
+    PrivateAccountKind, Recipient,
     encryption::{EphemeralPublicKey, ViewingPublicKey},
     native_token::NATIVE_TOKEN_PROGRAM_ID,
     program::{PdaSeed, SystemProgramName},
 };
 use sequencer_service_rpc::{FeeStateQuote, RpcClient as _, SequencerClient};
+use wallet::CIPHERTEXT_PAD_SIZE;
 use wallet::program_facades::program_loader::ProgramLoader;
 
 pub use notes::Notes;
@@ -66,7 +77,7 @@ use super::{confirm_depth, inclusion_timeout};
 use crate::{
     SdkError, confirm, fit_gas,
     live::{Wallet, max_fee},
-    private::{PrivateFee, PrivateKeys, PrivatePlan},
+    private::{Entry, PrivateFee, PrivateKeys, PrivatePlan, Role},
 };
 use tx::{assemble, charged_bytes, inbox_credits, signing, zone};
 
@@ -162,11 +173,29 @@ pub struct PrivateSent {
     pub charged: Option<FeeFigures>,
 }
 
-/// Proves and sends the plans of one key set, and keeps the notes its proofs leave.
-#[derive(Debug, Clone)]
+/// A payment published in the clear for a private account, by its position in the publication log.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Waiting {
+    pub position: u64,
+    pub body: MessageBody,
+}
+
+/// Proves and sends the plans of some key sets, and keeps the notes their proofs leave.
+#[derive(Clone)]
 pub struct Prover {
-    secrets: PrivateSecrets,
+    secrets: BTreeMap<AccountId, PrivateSecrets>,
     notes: Notes,
+    /// The positions of the payments this prover claimed.
+    claimed: BTreeSet<u64>,
+}
+
+impl std::fmt::Debug for Prover {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Prover")
+            .field("key_sets", &self.secrets.len())
+            .field("notes", &self.notes)
+            .finish_non_exhaustive()
+    }
 }
 
 /// A plan turned into the circuit's input.
@@ -174,28 +203,80 @@ struct Prepared {
     input: ProvingInput,
     simulation: Simulation,
     catalog: ProgramCatalog,
-    addresses: Vec<AccountId>,
+    /// The position of the payment it claims.
+    claims: Option<u64>,
 }
 
 impl Prover {
     #[must_use]
-    pub fn new(secrets: PrivateSecrets) -> Self {
+    pub fn new(key_sets: impl IntoIterator<Item = PrivateSecrets>) -> Self {
         Self {
-            secrets,
+            secrets: key_sets
+                .into_iter()
+                .map(|secrets| (secrets.keys().account(), secrets))
+                .collect(),
             notes: Notes::default(),
+            claimed: BTreeSet::new(),
         }
     }
 
-    /// The public halves of the key set.
-    #[must_use]
-    pub fn keys(&self) -> PrivateKeys {
-        self.secrets.keys()
-    }
-
-    /// The notes the key set's settled proofs left.
+    /// The notes the key sets' settled proofs left.
     #[must_use]
     pub const fn notes(&self) -> &Notes {
         &self.notes
+    }
+
+    /// The payments published in the clear for `address` that this prover has not claimed, oldest
+    /// first.
+    ///
+    /// # Errors
+    /// [`SdkError::Rpc`] if the sequencer fails.
+    pub async fn unclaimed(
+        &self,
+        client: &SequencerClient,
+        address: AccountId,
+    ) -> Result<Vec<Waiting>, SdkError> {
+        const PAGE: u32 = 256;
+        let mut found = Vec::new();
+        let mut from = 0;
+        loop {
+            let page = client
+                .get_publications(from, PAGE)
+                .await
+                .map_err(|err| SdkError::Rpc(format!("getPublications: {err}")))?;
+            let Some((last, _)) = page.publications.last() else {
+                return Ok(found);
+            };
+            from = last.saturating_add(1);
+            found.extend(
+                page.publications.into_iter().filter_map(
+                    |(position, publication)| match publication {
+                        Publication::Clear(body)
+                            if body.to.account_id == address
+                                && !self.claimed.contains(&position) =>
+                        {
+                            Some(Waiting { position, body })
+                        }
+                        Publication::Clear(_) | Publication::Sealed(_) => None,
+                    },
+                ),
+            );
+        }
+    }
+
+    /// The key set of the private account `account`.
+    fn secrets(&self, account: AccountId) -> Result<&PrivateSecrets, SdkError> {
+        self.secrets.get(&account).ok_or_else(|| {
+            SdkError::MissingState("a private account no key set given holds".to_owned())
+        })
+    }
+
+    /// The accounts `plan` witnesses, with their key sets.
+    fn holders(&self, plan: &PrivatePlan) -> Result<Vec<(AccountId, &PrivateSecrets)>, SdkError> {
+        plan.private
+            .iter()
+            .map(|part| Ok((part.account, self.secrets(part.account)?)))
+            .collect()
     }
 
     /// The amount an in-proof fee of `plan` should carry: the plan measured unproven (paying 0)
@@ -258,7 +339,7 @@ impl Prover {
     /// untouched);
     /// [`SdkError::Unconfirmed`], with its hash, if it was sent and whether it is in a block is not
     /// known (it may still land: confirm it, do not send it again); [`SdkError::MissingState`] for
-    /// a note the key set cannot read, or a revert whose fee fallback cannot be taken in.
+    /// a note the key sets cannot read, or a revert whose fee fallback cannot be taken in.
     pub async fn send(
         &mut self,
         client: &SequencerClient,
@@ -278,7 +359,7 @@ impl Prover {
             input,
             simulation,
             catalog,
-            addresses,
+            claims,
         } = prepared;
         let (output, proof) = execute_and_prove(
             input,
@@ -316,10 +397,13 @@ impl Prover {
         let block = match settled(hash, confirm(client, hash, POLL, timeout, depth).await)? {
             Settled::Landed(block) => block,
             Settled::Reverted(reason) => {
-                return Err(self.reverted(client, &output, &addresses, reason).await);
+                return Err(self.reverted(client, &output, plan, reason).await);
             }
         };
-        self.notes.record(&output, &self.secrets, &addresses)?;
+        self.claimed.extend(claims);
+        let mut notes = self.notes.clone();
+        notes.record(&output, &self.holders(plan)?)?;
+        self.notes = notes;
         let fetched = client
             .get_transaction_receipt(HashType(hash))
             .await
@@ -353,7 +437,7 @@ impl Prover {
         &mut self,
         client: &SequencerClient,
         output: &PrivacyPreservingCircuitOutput,
-        addresses: &[AccountId],
+        plan: &PrivatePlan,
         reason: String,
     ) -> SdkError {
         let Some(fallback) = output
@@ -362,7 +446,7 @@ impl Prover {
             .as_ref()
             .and_then(|fee| fee.fallback.as_ref())
         else {
-            // No fallback (a declared fee): a revert spends none of the key set's notes.
+            // No fallback (a declared fee): a revert spends none of the key sets' notes.
             return SdkError::Reverted(reason);
         };
         let in_state = match client
@@ -374,20 +458,22 @@ impl Prover {
         };
         if !in_state {
             return SdkError::MissingState(format!(
-                "reverted ({reason}) and its fee fallback's note is not in state: the key set's notes are stale"
+                "reverted ({reason}) and its fee fallback's note is not in state: the notes are stale"
             ));
         }
-        match self.notes.record_fallback(
-            &output.execution.private_actions,
-            fallback,
-            &self.secrets,
-            addresses,
-        ) {
-            Ok(()) => SdkError::Reverted(format!(
-                "{reason} (settled to its fee fallback; the payer's note less the fee is taken in)"
-            )),
+        let mut notes = self.notes.clone();
+        let taken = self.holders(plan).and_then(|holders| {
+            notes.record_fallback(&output.execution.private_actions, fallback, &holders)
+        });
+        match taken {
+            Ok(()) => {
+                self.notes = notes;
+                SdkError::Reverted(format!(
+                    "{reason} (settled to its fee fallback; the payer's note less the fee is taken in)"
+                ))
+            }
             Err(err) => SdkError::MissingState(format!(
-                "reverted ({reason}) to a fee fallback whose note is not taken in ({err}): the key set's notes are stale"
+                "reverted ({reason}) to a fee fallback whose note is not taken in ({err}): the notes are stale"
             )),
         }
     }
@@ -423,10 +509,23 @@ impl Prover {
                 .as_ref()
                 .map(|admitted| admitted.iter().copied().collect()),
         };
-        let addresses: Vec<AccountId> = plan.private.iter().map(notes::address).collect();
+        let claimed = match &plan.entry {
+            Entry::Call { .. } => None,
+            Entry::Claim(body) => Some(
+                self.unclaimed(client, body.to.account_id)
+                    .await?
+                    .into_iter()
+                    .find(|waiting| waiting.body == *body)
+                    .ok_or_else(|| {
+                        SdkError::MissingState("no such payment waits to be claimed".to_owned())
+                    })?,
+            ),
+        };
+        let addresses: Vec<AccountId> = plan.private.iter().map(|part| part.account).collect();
         let commitments = self.notes.commitments(&addresses);
-        let (paths, _, root) = client
-            .get_proofs_and_root(commitments.clone(), Vec::new())
+        let positions = claimed.iter().map(|waiting| waiting.position).collect();
+        let (paths, message_paths, root) = client
+            .get_proofs_and_root(commitments.clone(), positions)
             .await
             .map_err(|err| SdkError::Rpc(format!("getProofsAndRoot: {err}")))?;
         let proofs: Vec<(lee_core::Commitment, MembershipProof)> = commitments
@@ -434,10 +533,13 @@ impl Prover {
             .zip(paths)
             .filter_map(|(commitment, path)| path.map(|path| (commitment, path)))
             .collect();
-        let witnesses = plan
-            .private
-            .iter()
-            .map(|account| notes::witness(account, &self.secrets, &self.notes, &proofs, root))
+        let claims = claimed.as_ref().map(|waiting| waiting.position);
+        let entry = entry(plan, claimed, message_paths.into_iter().next().flatten())?;
+        let witnesses = self
+            .holders(plan)?
+            .into_iter()
+            .zip(&plan.private)
+            .map(|((_, secrets), part)| notes::witness(part, secrets, &self.notes, &proofs, root))
             .collect::<Result<Vec<_>, _>>()?;
         let marks = plan.public.iter().map(|actor| {
             let authority = if plan.signer_marks.contains(actor) {
@@ -463,38 +565,82 @@ impl Prover {
         };
         let input = ProvingInput {
             claims: Vec::new(),
-            root: TransactionEntry::Sync(RootCall {
-                to: plan.root,
-                message: plan.message.clone(),
-            }),
+            root: entry,
             public_context: PublicExecutionContext::new(marks, plan.signers.iter().copied()),
             private_witnesses: witnesses,
-            dummy_inputs: Vec::new(),
-            ciphertext_padding: None,
-            recoveries: Vec::new(),
-            private_promotions: std::collections::BTreeSet::new(),
+            dummy_inputs: dummy_inputs(plan, root),
+            ciphertext_padding: Some(CIPHERTEXT_PAD_SIZE),
+            recoveries: recoveries(plan),
+            private_promotions: BTreeSet::new(),
             fee,
         };
         Ok(Prepared {
             input,
             simulation,
             catalog,
-            addresses,
+            claims,
         })
     }
 }
 
+/// How `plan` starts, with the witness of the payment it claims, if it does.
+fn entry(
+    plan: &PrivatePlan,
+    claimed: Option<Waiting>,
+    path: Option<MembershipProof>,
+) -> Result<TransactionEntry<MessageWitness>, SdkError> {
+    match (&plan.entry, claimed) {
+        (Entry::Call { to, message }, _) => Ok(TransactionEntry::Sync(RootCall {
+            to: *to,
+            message: message.clone(),
+        })),
+        (Entry::Claim(_), Some(waiting)) => Ok(TransactionEntry::Async(MessageWitness {
+            body: waiting.body,
+            rho: None,
+            membership_proof: path.ok_or_else(|| {
+                SdkError::MissingState("a published payment has no path yet".to_owned())
+            })?,
+            filler: padding::dummy_output(),
+        })),
+        (Entry::Claim(_), None) => Err(SdkError::MissingState(
+            "no such payment waits to be claimed".to_owned(),
+        )),
+    }
+}
+
+/// The dummies that pad `plan`: a claimed payment takes a private action like an account does.
+fn dummy_inputs(plan: &PrivatePlan, root: CommitmentSetDigest) -> Vec<lee_core::DummyInput> {
+    let claim = usize::from(matches!(plan.entry, Entry::Claim(_)));
+    padding::dummies(plan.private.len().saturating_add(claim), root)
+}
+
+/// What binds `plan`'s aliases, each note under a fresh key.
+fn recoveries(plan: &PrivatePlan) -> Vec<RecipientEncryption> {
+    plan.bound
+        .iter()
+        .map(|binding| RecipientEncryption {
+            recipient: Recipient {
+                npk: binding.keys.npk,
+                vpk: binding.keys.vpk.clone(),
+                kind: PrivateAccountKind::Regular,
+                opening: Some(binding.opening),
+            },
+            esk: EphemeralSecretKey(padding::random()),
+        })
+        .collect()
+}
+
 /// The programs `plan` runs, loaded from the chain; the native token is the protocol's own.
 async fn catalog(wallet: &Wallet, plan: &PrivatePlan) -> Result<ProgramCatalog, SdkError> {
-    let mut wanted: std::collections::BTreeSet<AccountId> = plan
+    let mut wanted: BTreeSet<AccountId> = plan
         .public
         .iter()
-        .chain([&plan.root])
+        .chain([&plan.entry.destination()])
         .map(|actor| actor.program_account_id)
         .collect();
-    wanted.extend(plan.private.iter().filter_map(|account| match account {
-        crate::private::PrivateAccount::Holding { binding, .. } => Some(binding.0),
-        crate::private::PrivateAccount::Regular { .. } => None,
+    wanted.extend(plan.private.iter().flat_map(|part| match &part.role {
+        Role::Spends(programs) => programs.clone(),
+        Role::PaysFee | Role::IsPaid => Vec::new(),
     }));
     wanted.remove(&NATIVE_TOKEN_PROGRAM_ID);
     let mut catalog = ProgramCatalog::default();

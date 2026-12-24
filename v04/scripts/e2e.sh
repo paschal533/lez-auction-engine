@@ -24,24 +24,25 @@
 #      delay after its claim), its early ApplyPending is refused with 6080 (simulated), and once due
 #      it applies, printing "delay ok:"; level 3
 #      settles; expects "tier2 complete"),
-#   9. run the `private` example (Plan 14, ADR-087): a holder shields stablecoin and native money
-#      into a private key set, a position is liquidated, and the SDK's private bid deshields to a
-#      one-time account F, bids from F and reshields everything F holds; it checks that F paid its
-#      own bid, ends empty, and that the wallet's rescan finds the reshielded notes (expects
-#      "private ok:" and "private complete"; its key set derives from the wallet's seed, so the
-#      stage runs once per `up`),
+#   9. run the `private` example (Plan 14, ADR-087; on upstream's token since ADR-093): a holder
+#      shields native money and stablecoin into a private account, a position is liquidated, and
+#      the SDK's private bid deshields to a one-time account F, bids from F, has the collateral
+#      paid to an alias of a second private account, claims it there, and brings back everything F
+#      holds; it checks that F paid its own bid and ends empty, and that the wallet's rescan finds
+#      both private accounts as they should be (expects "private ok:" and "private complete"; its
+#      key sets derive from the wallet's seed, so the stage runs once per `up`),
 #  10. stop the sequencer by its exact process name.
-# `e2e.sh` (or `e2e.sh all`) runs every step but `private`; `up`, `deploy`, `slice`, `system`, `tier2`, `private`,
+# `e2e.sh` (or `e2e.sh all`) runs every step; `up`, `deploy`, `slice`, `system`, `tier2`, `private`,
 # `down` run them in stages. Exits non-zero on any failed step. Runs locally and on hosted CI
 # (.github/workflows/v04-e2e.yml, which runs the stages as separate steps): it needs a few GB of
 # LEZ build and about 75 minutes of 15 s blocks (the tier2 stage alone about 29, including the 4 minute delay
-# wait: 60 s of slack plus the 180 s delay; the private stage about 20; estimates, not yet timed).
+# wait: 60 s of slack plus the 180 s delay; estimates; the private stage took 8m32s in dev mode on 2026-12-24).
 #
 # Proofs (the private stage): E2E_PROOFS=dev (the default) proves in risc0 dev mode, which makes no
 # real proof, and `up` starts the sequencer with RISC0_DEV_MODE=1, whose verifier then accepts
 # dev-mode receipts (LEZ v0.4.1 `Proof::is_valid_for`; LEZ's own integration tests run this way).
-# E2E_PROOFS=real proves for real and starts the sequencer with dev mode off: much slower, and an
-# owner-run setting. The mode is fixed when `up` starts the sequencer and recorded in programs.env;
+# E2E_PROOFS=real proves for real and starts the sequencer with dev mode off: much slower (2 h 12 min for the
+# private stage on four cores on 2026-12-24), and an owner-run setting. The mode is fixed when `up` starts the sequencer and recorded in programs.env;
 # the other stages send public transactions only, which it does not affect.
 #
 # Environment (all optional):
@@ -232,9 +233,9 @@ run_example() {
     grep -q '^chunks ok: ' "$log" || die "no 'chunks ok:' in $log"
     grep -q '^delay ok: ' "$log" || die "no 'delay ok:' in $log"
   fi
-  # The private example names the deshields, the bid and the reshields it sent (Plan 14, ADR-087).
+  # The private example names the deshields, the bid, the claim and the reshields it sent (ADR-093).
   if [[ "$1" == private ]]; then
-    grep -q '^private ok: deshield .* bid .* reshield ' "$log" || die "no 'private ok:' in $log"
+    grep -q '^private ok: deshield .* bid .* claim .* reshield ' "$log" || die "no 'private ok:' in $log"
   fi
 }
 
@@ -257,9 +258,9 @@ case "${1:-all}" in
     step "the slice"; run_example slice
     step "the system instructions"; run_example system
     step "the Tier 2 risk features"; run_example tier2
-    # The private bid is not part of `all` until it moves to the Logos token (Plan 16, step 7).
+    step "the private bid"; run_example private
     step "stop the sequencer"; stop_sequencer; trap - EXIT
-    echo "e2e: slice complete, system complete, tier2 complete" ;;
+    echo "e2e: slice complete, system complete, tier2 complete, private complete" ;;
   # Stages, for a session that cannot hold one long command: the sequencer keeps running between
   # them (no EXIT trap); `down` stops it.
   up) up; trap - EXIT; printf 'PAYER=%s\nE2E_PROOFS=%s\n' "$PAYER" "$E2E_PROOFS" > "$E2E_HOME/programs.env" ;;

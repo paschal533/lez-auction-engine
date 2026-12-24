@@ -7623,7 +7623,6 @@ dependencies = [
  "risk_core",
  "sequencer_service_rpc",
  "sha2 0.10.9",
- "token_core 0.1.0",
  "token_core 0.1.0 (git+https://github.com/logos-blockchain/lez-programs.git?rev=1bcbaa2c3e58be66fc38f98f601664aa01a3d481)",
  "tokio",
  "wallet",

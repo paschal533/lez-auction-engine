@@ -10,8 +10,7 @@ use std::{
 use lee::{Account, AccountId, signature::PublicAccountSecret};
 use lee_core::{
     Commitment, CommitmentSetDigest, EncryptionScheme, FeeFallback, MembershipProof,
-    NullifierWitness, PrivacyPreservingCircuitOutput, PrivateAction, PrivateWitness, RegularKey,
-    WitnessKind,
+    NullifierWitness, PrivateAction, PrivateWitness, ProvenExecution, RegularKey, WitnessKind,
 };
 use upstream_token_core::{TokenHolding, TokenState};
 
@@ -79,6 +78,11 @@ impl Notes {
         }
     }
 
+    /// Takes `account` as the latest state of the private account at `address`.
+    pub(super) fn take(&mut self, address: AccountId, account: Account) {
+        self.latest.insert(address, account);
+    }
+
     /// The commitments of the accounts among `addresses` that have a note: the pre-states a proof
     /// spends, whose membership proofs it needs.
     pub(super) fn commitments(&self, addresses: &[AccountId]) -> Vec<Commitment> {
@@ -92,22 +96,21 @@ impl Notes {
             .collect()
     }
 
-    /// Takes in the notes `output` carries for `accounts`, each opened with its key set: called
+    /// Takes in the notes `execution` carries for `accounts`, each opened with its key set: called
     /// once the transaction is in a block.
     ///
     /// # Errors
-    /// [`SdkError::MissingState`] if the output carries no note of one of `accounts` that its key
+    /// [`SdkError::MissingState`] if it carries no note of one of `accounts` that its key
     /// set opens; nothing is recorded then.
     pub(super) fn record(
         &mut self,
-        output: &PrivacyPreservingCircuitOutput,
+        execution: &ProvenExecution,
         accounts: &[(AccountId, &PrivateSecrets)],
     ) -> Result<(), SdkError> {
-        let commitments = output.execution.commitments();
+        let commitments = execution.commitments();
         let mut latest = self.latest.clone();
         for (address, secrets) in accounts {
-            let account = output
-                .execution
+            let account = execution
                 .private_actions
                 .iter()
                 .find_map(|action| {

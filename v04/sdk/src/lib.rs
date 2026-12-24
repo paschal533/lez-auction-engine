@@ -95,6 +95,8 @@ pub enum SdkError {
     EntropyReused(&'static str),
     /// A private bid was planned on another deployment than the one it started on.
     DeploymentMismatch,
+    /// One transaction was asked to claim more payouts than it can carry.
+    TooManyClaims { asked: usize, most: usize },
 }
 
 impl fmt::Display for SdkError {
@@ -150,6 +152,12 @@ impl fmt::Display for SdkError {
             }
             Self::DeploymentMismatch => {
                 write!(f, "the private bid started on another deployment")
+            }
+            Self::TooManyClaims { asked, most } => {
+                write!(
+                    f,
+                    "{asked} claims in one transaction; it carries at most {most}"
+                )
             }
         }
     }

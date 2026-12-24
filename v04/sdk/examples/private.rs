@@ -62,12 +62,13 @@
 mod flow;
 #[path = "private/setup.rs"]
 mod setup;
+#[path = "private/shared.rs"]
+mod shared;
 
 use std::env;
 
 use common::HashType;
 use lee::AccountId;
-use lee_core::Commitment;
 use sdk::{
     BidArgs, Deployment,
     live::Wallet,
@@ -75,15 +76,15 @@ use sdk::{
         Asset, BidOutcome, Completed, Flight, FlowState, Funding, OneTime, PrivateKeys, Start,
         Target,
     },
-    session::{
-        self, Live, Programs, RAY, Res, Setup,
-        private::{PrivateSecrets, PrivateSent, Prover},
+    session::{self, Live, Programs, RAY, Res, Setup, private::Prover},
+};
+
+use crate::{
+    flow::{Driver, Journal, check_bid},
+    shared::{
+        fresh, key_set, notes_in_state, print_private, proving_mode, state_file, wallet_sync,
     },
 };
-use sequencer_service_rpc::RpcClient as _;
-use upstream_token_core::TokenState;
-
-use crate::flow::{Driver, Journal, check_bid, fresh};
 
 /// The bid: at most this much stablecoin, for at least one unit of collateral.
 const PAID: u128 = 100_000;
@@ -91,72 +92,12 @@ const MIN_RECEIVED: u128 = 1;
 /// What the flow deshields to `F`: the bid's stablecoin, and native money for `F`'s fees.
 const DESHIELDED: u128 = 200_000;
 const DESHIELDED_NATIVE: u128 = 200_000_000;
-
-/// Prints one privacy-preserving transaction: hash, block, cycles, how its fee was paid and the
-/// receipt's fee figures.
-pub fn print_private(label: &str, sent: &PrivateSent) {
-    let fee = sent.declared.map_or_else(
-        || format!("in-proof fee {:?}", sent.inbox_credits),
-        |fee| format!("gas_limit {} max_fee {}", fee.gas_limit, fee.max_fee),
-    );
-    let charged = sent.charged.map_or_else(
-        || "no receipt".to_owned(),
-        |c| {
-            format!(
-                "gas_exec {} gas_stor {} fee_base {} tip {} refund {}",
-                c.gas_exec, c.gas_stor, c.fee_base, c.tip, c.refund
-            )
-        },
-    );
-    println!(
-        "{label:<26} tx {} block {:>4} cycles {:>9} {fee} | {charged}",
-        HashType(sent.hash),
-        sent.block,
-        sent.cycles
-    );
-}
-
-/// Where the flow's state is saved: a new file in the wallet's home directory, under a name drawn
-/// at random, so that no other run or user can predict it.
-fn state_file() -> Res<std::path::PathBuf> {
-    let home = env::var_os("LEE_WALLET_HOME_DIR").ok_or("LEE_WALLET_HOME_DIR is not set")?;
-    let name: String = fresh()
-        .iter()
-        .take(16)
-        .map(|byte| format!("{byte:02x}"))
-        .collect();
-    Ok(std::path::Path::new(&home).join(format!("private-bid-{name}.state")))
-}
-
-fn proving_mode() -> &'static str {
-    match env::var("RISC0_DEV_MODE") {
-        Ok(value) if !value.is_empty() && value != "0" && value != "false" => {
-            "dev mode (RISC0_DEV_MODE): the circuit and guests execute, no real proof is made"
-        }
-        Ok(_) | Err(_) => "real proofs",
-    }
-}
-
-/// The next private key set of the wallet's key tree (deterministic from the stored seed; the new
-/// account is not written back to the wallet's storage).
-fn key_set(keyring: &mut Wallet) -> Res<PrivateSecrets> {
-    let (p, index) = keyring.create_new_account_private(None);
-    let chain = keyring
-        .storage()
-        .key_chain()
-        .private_account_key_chain_by_index(&index)
-        .ok_or("the wallet holds no key set at the index it created")?;
-    let holder = &chain.private_key_holder;
-    let secrets = PrivateSecrets::new(
-        holder.authorization_secret_key,
-        holder.viewing_secret_key.d,
-        holder.viewing_secret_key.z,
-    );
-    if secrets.keys().account() != p {
-        return Err("the wallet's key set derives another private account".into());
-    }
-    Ok(secrets)
-}
+/// Enough for every proof's fee and `F`'s, at the base fees of `networks/local.json` (a few million
+/// each).
+const NATIVE: setup::Native = setup::Native {
+    given: 1_200_000_000,
+    shielded: 1_000_000_000,
+};
 
 /// The hashes of the transactions of `journal` that `of` picks.
 fn hashes(journal: &Journal, of: impl Fn(Flight) -> bool) -> String {
@@ -239,71 +180,6 @@ fn check_receipts(
     Ok((paid, received))
 }
 
-/// The latest notes of `accounts`, as the prover holds them, are in state: each commitment has a
-/// membership proof on chain.
-async fn notes_in_state(live: &Live, prover: &Prover, accounts: &[AccountId]) -> Res<()> {
-    let commitments = accounts
-        .iter()
-        .map(|account| {
-            prover
-                .notes()
-                .account(*account)
-                .map(|state| Commitment::new(account, state))
-                .ok_or("no note of a private account")
-        })
-        .collect::<Result<Vec<_>, _>>()?;
-    let (paths, _, _) = live
-        .client
-        .get_proofs_and_root(commitments, Vec::new())
-        .await?;
-    if paths.len() != accounts.len() || paths.iter().any(Option::is_none) {
-        return Err("a private note's commitment is not in state".into());
-    }
-    Ok(())
-}
-
-/// A rescan of the wallet's key chain from genesis to the head, as the wallet syncs: both private
-/// accounts are found, with the native balance and the holding the prover has.
-async fn wallet_sync(
-    live: &Live,
-    keyring: &Wallet,
-    prover: &Prover,
-    d: &Deployment,
-    accounts: &[AccountId],
-) -> Res<()> {
-    let tip = live.client.get_last_block_id().await?;
-    let poller = keyring.poller();
-    let rescanned = keyring
-        .storage()
-        .key_chain()
-        .clone()
-        .rescan(tip, poller.poll_block_range(1..=tip))
-        .await
-        .map_err(|err| format!("the wallet's rescan: {err:#}"))?;
-    for account in accounts {
-        let found = rescanned
-            .private_account(*account)
-            .ok_or("the wallet's rescan does not find a private account")?
-            .account;
-        let holding = found
-            .data
-            .actor_states
-            .get(&d.token)
-            .and_then(|state| TokenState::decode(state.as_ref()))
-            .and_then(|state| match state {
-                TokenState::Holding(holding) => Some(holding),
-                TokenState::Definition(_) => None,
-            });
-        let notes = prover.notes();
-        if found.data.native_balance().ok() != Some(notes.native(*account)?)
-            || holding != notes.holding(*account, d.token)?
-        {
-            return Err("the wallet's rescan reads another state for a private account".into());
-        }
-    }
-    Ok(())
-}
-
 #[tokio::main]
 async fn main() -> Res<()> {
     let programs = Programs::from_env()?;
@@ -320,7 +196,7 @@ async fn main() -> Res<()> {
     let (from, target) = (key_set(&mut keyring)?, key_set(&mut keyring)?);
     let (p, q) = (from.keys(), target.keys());
     let mut prover = Prover::new([from, target]);
-    let shields = setup::shield(&mut live, &setup, &d, (&mut prover, &p)).await?;
+    let shields = setup::shield(&mut live, &setup, &d, (&mut prover, &p), NATIVE).await?;
     let labels = ["shield native", "open P's holding", "shield stable"];
     for (label, sent) in labels.iter().zip(&shields) {
         print_private(label, sent);

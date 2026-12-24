@@ -17,7 +17,6 @@
 use std::{collections::HashMap, error::Error, fs, io::Write as _, path::PathBuf};
 
 use common::{HashType, transaction::LeeTransaction};
-use lee::signature::PublicAccountSecret;
 use sdk::{
     BidArgs, Deployment, Plan, SdkError, Sent, confirm,
     private::{
@@ -33,6 +32,8 @@ use sdk::{
 };
 use sequencer_service_rpc::RpcClient as _;
 
+use crate::shared::{fresh, print_private};
+
 /// How many times the driver sends one of the flow's transactions before it stops. One that is
 /// included and reverts is reported not landed and asked for again, and each attempt pays its fee.
 pub const ATTEMPTS: u32 = 3;
@@ -41,11 +42,6 @@ pub const ATTEMPTS: u32 = 3;
 pub const RESHIELD_ROUNDS: u32 = 4;
 
 type Failure = Box<dyn Error + Send + Sync>;
-
-/// 32 bytes from the operating system's randomness.
-pub fn fresh() -> [u8; 32] {
-    *PublicAccountSecret::new_os_random().value()
-}
 
 /// The driver's bound on the retries the state machine leaves to its caller.
 #[derive(Debug, Default)]
@@ -386,7 +382,7 @@ impl<'a> Driver<'a> {
         let plan = self.plan(flight, amount)?;
         match self.prover.send(client, wallet, &plan, signer).await {
             Ok(sent) => {
-                crate::print_private(&format!("{flight:?}"), &sent);
+                print_private(&format!("{flight:?}"), &sent);
                 self.journal.proofs.push((flight, sent));
                 Ok(Event::Landed(flight))
             }

@@ -63,6 +63,7 @@ impl Forward {
 }
 
 /// A position opened by [`World::open_unsafe_position`].
+#[derive(Clone)]
 pub struct Owner {
     pub key: Key,
     pub account: AccountId,
@@ -70,6 +71,7 @@ pub struct Owner {
     pub position: AccountId,
 }
 
+#[derive(Clone)]
 pub struct World {
     pub chain: Chain,
     /// The engine program `E`.

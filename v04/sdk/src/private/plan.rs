@@ -16,19 +16,20 @@ use std::fmt;
 use borsh::{BorshDeserialize, BorshSerialize};
 use lee::{AccountId, Actor, MessageBody, SenderPresentation, native_token};
 use lee_core::native_token::NATIVE_TOKEN_PROGRAM_ID;
-use upstream_token_core::{Internal, Message};
+use upstream_token_core::Message;
 
 use super::{
     Asset, Binding, Entry, FlowState, Held, InboxFee, PrivateAccount, PrivateFee, PrivateKeys,
     PrivatePlan, Role, Step,
+    direct::{payout_body, payout_of},
 };
 use crate::{BidArgs, Deployment, Plan, SdkError, plan_bid};
 
 /// Purposes of the factors drawn from the caller's random bytes.
 const ALIAS: [u8; 32] = *b"private-bid/reshield/alias......";
 const PAYOUT_ALIAS: [u8; 32] = *b"private-bid/payout/alias........";
-const FEE_PAYER: [u8; 32] = *b"private-bid/fee-payer...........";
-const SPENDER: [u8; 32] = *b"private-bid/deshield/spender....";
+pub(super) const FEE_PAYER: [u8; 32] = *b"private-bid/fee-payer...........";
+pub(super) const SPENDER: [u8; 32] = *b"private-bid/deshield/spender....";
 const OPENER: [u8; 32] = *b"private-bid/open-target/sender..";
 
 /// The two deshields of one flow, native first: `F` needs the money to open its stablecoin
@@ -55,7 +56,7 @@ impl Deshields {
 }
 
 /// A 32-byte factor for `purpose` and `asset`, keyed by the random `seed`.
-fn factor(seed: &[u8; 32], purpose: &[u8; 32], asset: AccountId) -> [u8; 32] {
+pub(super) fn factor(seed: &[u8; 32], purpose: &[u8; 32], asset: AccountId) -> [u8; 32] {
     *AccountId::new(*seed)
         .blinded(purpose)
         .blinded(asset.value())
@@ -67,7 +68,7 @@ pub(super) fn payout_alias(seed: &[u8; 32], collateral_def: AccountId) -> [u8; 3
     factor(seed, &PAYOUT_ALIAS, collateral_def)
 }
 
-fn encode(msg: &impl borsh::BorshSerialize) -> Result<Vec<u8>, SdkError> {
+pub(super) fn encode(msg: &impl borsh::BorshSerialize) -> Result<Vec<u8>, SdkError> {
     borsh::to_vec(msg).map_err(|err| SdkError::Encode(err.to_string()))
 }
 
@@ -80,7 +81,7 @@ fn call(to: Actor, msg: &impl borsh::BorshSerialize) -> Result<Entry, SdkError> 
 
 /// A plan with no public signer that pays `fee` inside its proof from `payer`, presented by
 /// `factor`.
-fn unsigned(
+pub(super) fn unsigned(
     asset: Asset,
     entry: Entry,
     (payer, fee): (AccountId, InboxFee),
@@ -92,9 +93,11 @@ fn unsigned(
         public: vec![Actor::native_balance(fee.inbox)],
         signer_marks: Vec::new(),
         signers: Vec::new(),
+        private_signers: Vec::new(),
         evidence: Vec::new(),
         admitted: None,
         private: Vec::new(),
+        also_claimed: Vec::new(),
         presented: vec![(
             Actor::native_balance(payer),
             SenderPresentation::Blinded(factor),
@@ -109,7 +112,7 @@ fn unsigned(
     }
 }
 
-const fn part(account: AccountId, role: Role) -> PrivateAccount {
+pub(super) const fn part(account: AccountId, role: Role) -> PrivateAccount {
     PrivateAccount {
         account,
         role,
@@ -291,19 +294,7 @@ pub fn plan_private_bid(d: &Deployment, args: &BidArgs) -> Result<Plan, SdkError
 /// stranger sends to that alias, which the flow leaves alone.
 #[must_use]
 pub fn payout(d: &Deployment, state: &FlowState, body: &MessageBody) -> Option<u128> {
-    if body.from != d.vault(state.bid.position, state.bid.nonce)
-        || body.to != d.holding(state.bid.collateral_to)
-    {
-        return None;
-    }
-    match borsh::from_slice(&body.message) {
-        Ok(Internal::IncreaseBalance { definition, amount })
-            if definition == state.bid.collateral_def =>
-        {
-            Some(amount)
-        }
-        Ok(_) | Err(_) => None,
-    }
+    payout_of(d, &state.bid, body)
 }
 
 /// One thing to bring back, drawn and stored before it is planned: what it moves and the random
@@ -475,14 +466,7 @@ fn claim(
     reshield: &Reshield,
     fee: InboxFee,
 ) -> Result<PrivatePlan, SdkError> {
-    let body = MessageBody {
-        from: d.vault(state.bid.position, state.bid.nonce),
-        to: d.holding(state.bid.collateral_to),
-        message: encode(&Internal::IncreaseBalance {
-            definition: reshield.definition,
-            amount: reshield.amount,
-        })?,
-    };
+    let body = payout_body(d, &state.bid, reshield.amount)?;
     let p = state.from.account();
     let entry = Entry::Claim(body);
     let mut plan = unsigned(Asset::Collateral, entry, (p, fee), reshield.sender);

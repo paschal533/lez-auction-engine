@@ -21,7 +21,8 @@
 //! is kept as tip: [`Prover::price_in_proof`] measures the plan unproven and prices it at the next
 //! block's ceiling with the SDK's gas margin, and the caller plans again with that amount. The
 //! amount is fixed before the proof is made, so base fees that rise while a slow proof is made can
-//! leave it too low: the sequencer then refuses it unsent and nothing has moved. A plan
+//! leave it too low: the sequencer then refuses it unsent and nothing has moved. A transaction can
+//! also be proved for a moment to come and sent then ([`Prover::prove_at`], [`Proved`]). A plan
 //! whose fee a public signer declares names a gas limit of `PRIVATE_VERIFY_GAS` plus the fitted
 //! public cycles and a `max_fee` priced like a public send; settlement refunds the payer what is
 //! not used, in the same transaction.
@@ -41,6 +42,7 @@
 
 mod notes;
 mod padding;
+mod proved;
 mod tx;
 
 use std::{
@@ -48,11 +50,12 @@ use std::{
     time::Duration,
 };
 
+use borsh::{BorshDeserialize, BorshSerialize};
 use common::{HashType, transaction::LeeTransaction};
 use lee::{
-    AccountId, Actor, Authority, FeeDeclaration, MessageBody, ProvingInput, PublicExecutionContext,
-    Publication, PublicationMode, RecipientEncryption, RootCall, SenderPresentation,
-    SharedSecretKey, Simulation, TransactionEntry,
+    AccountId, Actor, Authority, FeeDeclaration, MessageBody, PrivacyPreservingTransaction,
+    ProvingInput, PublicExecutionContext, Publication, PublicationMode, RecipientEncryption,
+    RootCall, SenderPresentation, SharedSecretKey, Simulation, TransactionEntry,
     error::LeeError,
     execute_and_prove, execute_unproven,
     privacy_preserving_transaction::circuit::{Dependency, ProgramCatalog, ProgramKind, Proof},
@@ -60,9 +63,9 @@ use lee::{
     simulate_privacy_preserving_transaction,
 };
 use lee_core::{
-    AuthorizationSecretKey, CommitmentSetDigest, EphemeralSecretKey, FeeTransfer, MembershipProof,
-    MessageWitness, NullifierPublicKey, NullifierSecretKey, PrivacyPreservingCircuitOutput,
-    PrivateAccountKind, Recipient,
+    AuthorizationSecretKey, Commitment, CommitmentSetDigest, EphemeralSecretKey, FeeTransfer,
+    MembershipProof, MessageWitness, NullifierPublicKey, NullifierSecretKey, PrivateAccountKind,
+    ProvenExecution, Recipient,
     encryption::{EphemeralPublicKey, ViewingPublicKey},
     native_token::NATIVE_TOKEN_PROGRAM_ID,
     program::{PdaSeed, SystemProgramName},
@@ -72,6 +75,7 @@ use wallet::CIPHERTEXT_PAD_SIZE;
 use wallet::program_facades::program_loader::ProgramLoader;
 
 pub use notes::Notes;
+pub use proved::{Moment, Proved};
 
 use super::{confirm_depth, inclusion_timeout};
 use crate::{
@@ -203,8 +207,25 @@ struct Prepared {
     input: ProvingInput,
     simulation: Simulation,
     catalog: ProgramCatalog,
-    /// The position of the payment it claims.
-    claims: Option<u64>,
+    paths: Paths,
+}
+
+/// Where the notes a plan spends and the payments it claims are in the state, under one root. The
+/// chain keeps its roots, so they stay good.
+#[derive(Clone, BorshSerialize, BorshDeserialize)]
+struct Paths {
+    notes: Vec<(Commitment, MembershipProof)>,
+    /// Each payment's position in the publication log, in the plan's order.
+    payments: Vec<(u64, MembershipProof)>,
+    root: CommitmentSetDigest,
+}
+
+/// A transaction with its proof.
+struct Made {
+    tx: PrivacyPreservingTransaction,
+    paths: Paths,
+    /// The public cycles the simulation measured.
+    cycles: u64,
 }
 
 impl Prover {
@@ -293,12 +314,25 @@ impl Prover {
         plan: &PrivatePlan,
         signer: Option<&PublicAccountSecret>,
     ) -> Result<u128, SdkError> {
+        self.price(client, wallet, plan, signer, None).await
+    }
+
+    async fn price(
+        &self,
+        client: &SequencerClient,
+        wallet: &Wallet,
+        plan: &PrivatePlan,
+        signer: Option<&PublicAccountSecret>,
+        at: Option<Moment<'_>>,
+    ) -> Result<u128, SdkError> {
         if !matches!(plan.fee, PrivateFee::InProof { .. }) {
             return Err(SdkError::WouldRevert(
                 "the plan does not pay in its proof".to_owned(),
             ));
         }
-        let prepared = self.prepare(client, wallet, plan, Some(0)).await?;
+        let prepared = self
+            .prepare(client, wallet, plan, Some(0), (at, None))
+            .await?;
         let cycles = cycles(plan, &prepared)?;
         let output = execute_unproven(
             prepared.input,
@@ -347,10 +381,22 @@ impl Prover {
         plan: &PrivatePlan,
         signer: Option<&PublicAccountSecret>,
     ) -> Result<PrivateSent, SdkError> {
-        // Read before anything is sent, so a bad setting cannot lose a sent hash.
-        let timeout = inclusion_timeout().map_err(|err| SdkError::Rpc(err.to_string()))?;
-        let depth = confirm_depth().map_err(|err| SdkError::Rpc(err.to_string()))?;
-        let prepared = self.prepare(client, wallet, plan, None).await?;
+        let made = self.make(client, wallet, plan, signer, None).await?;
+        self.submit(client, plan, made).await
+    }
+
+    /// Proves `plan` on the public state as it is, or as it will be at `at`, and signs it.
+    async fn make(
+        &self,
+        client: &SequencerClient,
+        wallet: &Wallet,
+        plan: &PrivatePlan,
+        signer: Option<&PublicAccountSecret>,
+        at: Option<Moment<'_>>,
+    ) -> Result<Made, SdkError> {
+        // Read before the proof is made, so a bad setting cannot waste it.
+        settings()?;
+        let prepared = self.prepare(client, wallet, plan, None, (at, None)).await?;
         let cycles = cycles(plan, &prepared)?;
         let quote = quote(client).await?;
         let signing = signing(client, wallet, plan, signer).await?;
@@ -359,7 +405,7 @@ impl Prover {
             input,
             simulation,
             catalog,
-            claims,
+            paths,
         } = prepared;
         let (output, proof) = execute_and_prove(
             input,
@@ -386,8 +432,26 @@ impl Prover {
                 Some(FeeDeclaration::new(payer, gas_limit, 0, ceiling))
             }
         };
-        let tx = assemble(plan, &signing, output.clone(), declared, proof, &zone);
-        let proven_fee = tx.message().execution.proven_fee.is_some();
+        Ok(Made {
+            tx: assemble(plan, &signing, output, declared, proof, &zone),
+            paths,
+            cycles,
+        })
+    }
+
+    /// Sends the transaction `made` of `plan`, waits for its block and takes in the notes it left.
+    async fn submit(
+        &mut self,
+        client: &SequencerClient,
+        plan: &PrivatePlan,
+        made: Made,
+    ) -> Result<PrivateSent, SdkError> {
+        // Read before anything is sent, so a bad setting cannot lose a sent hash.
+        let (timeout, depth) = settings()?;
+        let Made { tx, paths, cycles } = made;
+        let declared = tx.message().fee;
+        let execution = tx.message().execution.clone();
+        let proven_fee = execution.proven_fee.is_some();
         let inbox_credits = inbox_credits(&tx)?;
         let hash = client
             .send_transaction(LeeTransaction::PrivacyPreserving(tx))
@@ -397,12 +461,13 @@ impl Prover {
         let block = match settled(hash, confirm(client, hash, POLL, timeout, depth).await)? {
             Settled::Landed(block) => block,
             Settled::Reverted(reason) => {
-                return Err(self.reverted(client, &output, plan, reason).await);
+                return Err(self.reverted(client, &execution, plan, reason).await);
             }
         };
-        self.claimed.extend(claims);
+        self.claimed
+            .extend(paths.payments.iter().map(|(position, _)| *position));
         let mut notes = self.notes.clone();
-        notes.record(&output, &self.holders(plan)?)?;
+        notes.record(&execution, &self.holders(plan)?)?;
         self.notes = notes;
         let fetched = client
             .get_transaction_receipt(HashType(hash))
@@ -429,19 +494,18 @@ impl Prover {
         })
     }
 
-    /// The error of a transaction proving `output` that was included and reverted for `reason`.
+    /// The error of a transaction proving `execution` that was included and reverted for `reason`.
     /// Paying in its proof, it settled to its fee fallback (LEZ v0.4.1 `apply.rs`
     /// `settle_private_transaction`; the wallet follows it the same way, `key_chain.rs`
     /// `sync_reverted_via_nullifier`): the fallback's note is checked to be in state and taken in.
     async fn reverted(
         &mut self,
         client: &SequencerClient,
-        output: &PrivacyPreservingCircuitOutput,
+        execution: &ProvenExecution,
         plan: &PrivatePlan,
         reason: String,
     ) -> SdkError {
-        let Some(fallback) = output
-            .execution
+        let Some(fallback) = execution
             .proven_fee
             .as_ref()
             .and_then(|fee| fee.fallback.as_ref())
@@ -463,7 +527,7 @@ impl Prover {
         }
         let mut notes = self.notes.clone();
         let taken = self.holders(plan).and_then(|holders| {
-            notes.record_fallback(&output.execution.private_actions, fallback, &holders)
+            notes.record_fallback(&execution.private_actions, fallback, &holders)
         });
         match taken {
             Ok(()) => {
@@ -480,13 +544,16 @@ impl Prover {
 
     /// The circuit's input for `plan`: its programs from the chain, the current public state of
     /// its public actors, and a witness of each private account with the membership proof of its
-    /// latest note. `in_proof` replaces the amount of an in-proof fee (to measure it).
+    /// latest note. `in_proof` replaces the amount of an in-proof fee (to measure it), and `at` the
+    /// clock and the price ([`Moment`]). Paths already known are not asked for again: a node that is
+    /// asked for the paths of two notes learns that one owner holds both.
     async fn prepare(
         &self,
         client: &SequencerClient,
         wallet: &Wallet,
         plan: &PrivatePlan,
         in_proof: Option<u128>,
+        (at, known): (Option<Moment<'_>>, Option<&Paths>),
     ) -> Result<Prepared, SdkError> {
         let catalog = catalog(wallet, plan).await?;
         let mut states = std::collections::HashMap::new();
@@ -499,7 +566,11 @@ impl Prover {
                 .as_ref()
                 .and_then(|account| account.data.actor_states.get(&actor.program_account_id))
             {
-                states.insert(*actor, state.clone());
+                let state = match at {
+                    Some(at) => at.of(*actor, state.as_ref())?.into(),
+                    None => state.clone(),
+                };
+                states.insert(*actor, state);
             }
         }
         let simulation = Simulation {
@@ -509,37 +580,20 @@ impl Prover {
                 .as_ref()
                 .map(|admitted| admitted.iter().copied().collect()),
         };
-        let claimed = match &plan.entry {
-            Entry::Call { .. } => None,
-            Entry::Claim(body) => Some(
-                self.unclaimed(client, body.to.account_id)
-                    .await?
-                    .into_iter()
-                    .find(|waiting| waiting.body == *body)
-                    .ok_or_else(|| {
-                        SdkError::MissingState("no such payment waits to be claimed".to_owned())
-                    })?,
-            ),
+        let paths = match known {
+            Some(paths) => paths.clone(),
+            None => self.paths(client, plan).await?,
         };
-        let addresses: Vec<AccountId> = plan.private.iter().map(|part| part.account).collect();
-        let commitments = self.notes.commitments(&addresses);
-        let positions = claimed.iter().map(|waiting| waiting.position).collect();
-        let (paths, message_paths, root) = client
-            .get_proofs_and_root(commitments.clone(), positions)
-            .await
-            .map_err(|err| SdkError::Rpc(format!("getProofsAndRoot: {err}")))?;
-        let proofs: Vec<(lee_core::Commitment, MembershipProof)> = commitments
-            .into_iter()
-            .zip(paths)
-            .filter_map(|(commitment, path)| path.map(|path| (commitment, path)))
-            .collect();
-        let claims = claimed.as_ref().map(|waiting| waiting.position);
-        let entry = entry(plan, claimed, message_paths.into_iter().next().flatten())?;
+        let root = paths.root;
+        let mut received = received(plan, &paths)?.into_iter();
+        let entry = entry(plan, &mut received)?;
         let witnesses = self
             .holders(plan)?
             .into_iter()
             .zip(&plan.private)
-            .map(|((_, secrets), part)| notes::witness(part, secrets, &self.notes, &proofs, root))
+            .map(|((_, secrets), part)| {
+                notes::witness(part, secrets, &self.notes, &paths.notes, root)
+            })
             .collect::<Result<Vec<_>, _>>()?;
         let marks = plan.public.iter().map(|actor| {
             let authority = if plan.signer_marks.contains(actor) {
@@ -564,9 +618,12 @@ impl Prover {
             PrivateFee::Declared { .. } => None,
         };
         let input = ProvingInput {
-            claims: Vec::new(),
+            claims: received.collect(),
             root: entry,
-            public_context: PublicExecutionContext::new(marks, plan.signers.iter().copied()),
+            public_context: PublicExecutionContext {
+                private_signers: plan.private_signers.iter().copied().collect(),
+                ..PublicExecutionContext::new(marks, plan.signers.iter().copied())
+            },
             private_witnesses: witnesses,
             dummy_inputs: dummy_inputs(plan, root),
             ciphertext_padding: Some(CIPHERTEXT_PAD_SIZE),
@@ -578,40 +635,112 @@ impl Prover {
             input,
             simulation,
             catalog,
-            claims,
+            paths,
         })
+    }
+
+    /// The [`Paths`] of `plan` now.
+    async fn paths(&self, client: &SequencerClient, plan: &PrivatePlan) -> Result<Paths, SdkError> {
+        let mut positions: Vec<u64> = Vec::new();
+        for body in claimed(plan) {
+            let found = self
+                .unclaimed(client, body.to.account_id)
+                .await?
+                .into_iter()
+                .find(|waiting| waiting.body == *body && !positions.contains(&waiting.position))
+                .ok_or_else(|| {
+                    SdkError::MissingState("no such payment waits to be claimed".to_owned())
+                })?;
+            positions.push(found.position);
+        }
+        let commitments = self.spends(plan);
+        let (notes, payments, root) = client
+            .get_proofs_and_root(commitments.clone(), positions.clone())
+            .await
+            .map_err(|err| SdkError::Rpc(format!("getProofsAndRoot: {err}")))?;
+        let payments: Vec<(u64, MembershipProof)> = positions
+            .iter()
+            .zip(payments)
+            .filter_map(|(position, path)| path.map(|path| (*position, path)))
+            .collect();
+        if payments.len() != positions.len() {
+            return Err(SdkError::MissingState(
+                "a published payment has no path yet".to_owned(),
+            ));
+        }
+        Ok(Paths {
+            notes: commitments
+                .into_iter()
+                .zip(notes)
+                .filter_map(|(commitment, path)| path.map(|path| (commitment, path)))
+                .collect(),
+            payments,
+            root,
+        })
+    }
+
+    /// The latest notes of `plan`'s private accounts, which it spends.
+    fn spends(&self, plan: &PrivatePlan) -> Vec<Commitment> {
+        let accounts: Vec<AccountId> = plan.private.iter().map(|part| part.account).collect();
+        self.notes.commitments(&accounts)
     }
 }
 
-/// How `plan` starts, with the witness of the payment it claims, if it does.
+/// How long a sent transaction may take to be in a block, and how deep that block must be.
+fn settings() -> Result<(Duration, u64), SdkError> {
+    Ok((
+        inclusion_timeout().map_err(|err| SdkError::Rpc(err.to_string()))?,
+        confirm_depth().map_err(|err| SdkError::Rpc(err.to_string()))?,
+    ))
+}
+
+/// The payments `plan` claims, its entry's first.
+fn claimed(plan: &PrivatePlan) -> impl Iterator<Item = &MessageBody> {
+    let entered = match &plan.entry {
+        Entry::Call { .. } => None,
+        Entry::Claim(body) => Some(body),
+    };
+    entered.into_iter().chain(&plan.also_claimed)
+}
+
+/// The witness of each payment `plan` claims.
+fn received(plan: &PrivatePlan, paths: &Paths) -> Result<Vec<MessageWitness>, SdkError> {
+    if claimed(plan).count() != paths.payments.len() {
+        return Err(SdkError::MissingState(
+            "the paths kept are not this plan's".to_owned(),
+        ));
+    }
+    Ok(claimed(plan)
+        .zip(&paths.payments)
+        .map(|(body, (_, path))| MessageWitness {
+            body: body.clone(),
+            rho: None,
+            membership_proof: path.clone(),
+            filler: padding::dummy_output(),
+        })
+        .collect())
+}
+
+/// How `plan` starts. A claim takes the first of the payments `received`.
 fn entry(
     plan: &PrivatePlan,
-    claimed: Option<Waiting>,
-    path: Option<MembershipProof>,
+    received: &mut impl Iterator<Item = MessageWitness>,
 ) -> Result<TransactionEntry<MessageWitness>, SdkError> {
-    match (&plan.entry, claimed) {
-        (Entry::Call { to, message }, _) => Ok(TransactionEntry::Sync(RootCall {
+    match &plan.entry {
+        Entry::Call { to, message } => Ok(TransactionEntry::Sync(RootCall {
             to: *to,
             message: message.clone(),
         })),
-        (Entry::Claim(_), Some(waiting)) => Ok(TransactionEntry::Async(MessageWitness {
-            body: waiting.body,
-            rho: None,
-            membership_proof: path.ok_or_else(|| {
-                SdkError::MissingState("a published payment has no path yet".to_owned())
-            })?,
-            filler: padding::dummy_output(),
-        })),
-        (Entry::Claim(_), None) => Err(SdkError::MissingState(
-            "no such payment waits to be claimed".to_owned(),
-        )),
+        Entry::Claim(_) => received.next().map(TransactionEntry::Async).ok_or_else(|| {
+            SdkError::MissingState("no such payment waits to be claimed".to_owned())
+        }),
     }
 }
 
 /// The dummies that pad `plan`: a claimed payment takes a private action like an account does.
 fn dummy_inputs(plan: &PrivatePlan, root: CommitmentSetDigest) -> Vec<lee_core::DummyInput> {
-    let claim = usize::from(matches!(plan.entry, Entry::Claim(_)));
-    padding::dummies(plan.private.len().saturating_add(claim), root)
+    let claims = claimed(plan).count();
+    padding::dummies(plan.private.len().saturating_add(claims), root)
 }
 
 /// What binds `plan`'s aliases, each note under a fresh key.
@@ -630,7 +759,9 @@ fn recoveries(plan: &PrivatePlan) -> Vec<RecipientEncryption> {
         .collect()
 }
 
-/// The programs `plan` runs, loaded from the chain; the native token is the protocol's own.
+/// The programs `plan` runs, loaded from the chain; the native token is the protocol's own. One the
+/// loader does not find is left out, as [`crate::live::load_programs`] does: a program that is only
+/// read (the clock) needs no code, and one that runs makes the simulation fail by name.
 async fn catalog(wallet: &Wallet, plan: &PrivatePlan) -> Result<ProgramCatalog, SdkError> {
     let mut wanted: BTreeSet<AccountId> = plan
         .public
@@ -645,11 +776,11 @@ async fn catalog(wallet: &Wallet, plan: &PrivatePlan) -> Result<ProgramCatalog, 
     wanted.remove(&NATIVE_TOKEN_PROGRAM_ID);
     let mut catalog = ProgramCatalog::default();
     for id in wanted {
-        let program = ProgramLoader(wallet)
+        let loaded = ProgramLoader(wallet)
             .program(id)
             .await
-            .map_err(|err| SdkError::Rpc(format!("loading program {id}: {err}")))?
-            .ok_or_else(|| SdkError::MissingState(format!("no program deployed at {id}")))?;
+            .map_err(|err| SdkError::Rpc(format!("loading program {id}: {err}")))?;
+        let Some(program) = loaded else { continue };
         catalog.programs.insert(
             id,
             Dependency {

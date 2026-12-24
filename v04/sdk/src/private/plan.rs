@@ -1,51 +1,44 @@
-//! Pure builders of the private bid's privacy-preserving transactions (`docs/spikes/S11.md`).
+//! Pure builders of the private bid's transactions on upstream's token (see [`super`]).
 //!
-//! Deshield (R14-2, R14-3): rooted at the bidder's private account `P`, no public signer, the fee
-//! paid into the fee inbox inside the proof. The native deshield moves `P`'s native balance to
-//! `F` (admitted by `F`'s key evidence); the token deshield debits the private holding through
-//! `P`'s token actor and credits `F`'s public holding (granted by its seed). Both witness `P`, so
-//! they settle one after the other.
+//! Every proof pays its fee inside itself from the bidder's account `P`, presented blinded, so no
+//! public account is seen paying for it. The deshields are rooted at `P` and signed by nobody; a
+//! reshield is signed by `F` and its credit is promoted into the proof, one transaction each; the
+//! claim starts from the engine's published payment and touches no public token actor.
 //!
-//! Reshield (R14-1): signed by `F`. Each token goes to a new private holding of the target key
-//! set recorded to a fresh owner alias `P.blinded(k)` and named by a fresh holding alias
-//! `H.blinded(g)`, so the transaction names neither `P` nor any holding of `P`; its fee is
-//! declared by `F`. The native balance goes to `P.blinded(k)`, with its fee paid by `P` inside the
-//! proof, so `F` can move all of it. Nothing moves for an asset `F` does not hold. A [`Receipt`]
-//! names `k`, the holding and the amount: spending the holding later needs it.
-//!
-//! Every factor (aliases, sender presentations) is drawn from 32 random bytes the caller supplies
-//! ([`draw_reshields`]; the deshield's from the flow's stored seed), by purpose and asset, and
-//! stored: nothing here reads randomness or derives a factor from `F`'s key, so the plans stay
-//! pure and a resend names the same aliases. The aliases and factors are what unlink `F` from the
-//! bidder: whoever holds them (a saved flow state, a receipt) can link the two.
+//! Every factor (aliases, sender presentations) is drawn from 32 random bytes the caller supplies,
+//! by purpose and asset, and stored or drawn again from the stored seed: nothing here reads
+//! randomness or derives a factor from `F`'s key, so the plans stay pure and a resend names the
+//! same aliases. The factors are what unlink `F` from the bidder: whoever holds them (a saved flow
+//! state, a receipt) can link the two.
 
 use std::fmt;
 
 use borsh::{BorshDeserialize, BorshSerialize};
-use lee::{AccountId, Actor, SenderPresentation, native_token};
+use lee::{AccountId, Actor, MessageBody, SenderPresentation, native_token};
 use lee_core::native_token::NATIVE_TOKEN_PROGRAM_ID;
-use token_core::{TokenMsg, holding_seed};
+use upstream_token_core::{Internal, Message};
 
 use super::{
-    Asset, FlowState, Held, InboxFee, OneTime, PrivateAccount, PrivateFee, PrivateHolder,
-    PrivateKeys, PrivatePlan, Step, Target,
+    Asset, Binding, Entry, FlowState, Held, InboxFee, PrivateAccount, PrivateFee, PrivateKeys,
+    PrivatePlan, Role, Step,
 };
-use crate::{Deployment, SdkError};
+use crate::{BidArgs, Deployment, Plan, SdkError, plan_bid};
 
 /// Purposes of the factors drawn from the caller's random bytes.
-const OWNER_ALIAS: [u8; 32] = *b"private-bid/reshield/owner-alias";
-const HOLDING_ALIAS: [u8; 32] = *b"private-bid/reshield/hold-alias/";
-const DESHIELD_PAYER: [u8; 32] = *b"private-bid/deshield/native-pay/";
-const DESHIELD_HOLDING: [u8; 32] = *b"private-bid/deshield/spent-hold/";
-const RESHIELD_PAYER: [u8; 32] = *b"private-bid/reshield/native-pay/";
+const ALIAS: [u8; 32] = *b"private-bid/reshield/alias......";
+const PAYOUT_ALIAS: [u8; 32] = *b"private-bid/payout/alias........";
+const FEE_PAYER: [u8; 32] = *b"private-bid/fee-payer...........";
+const SPENDER: [u8; 32] = *b"private-bid/deshield/spender....";
+const OPENER: [u8; 32] = *b"private-bid/open-target/sender..";
 
-/// The two deshields of one flow. They spend the same private account, so they are proved and
-/// settled one after the other, in either order; the flow sends the native one first.
+/// The two deshields of one flow, native first: `F` needs the money to open its stablecoin
+/// holding before the second can pay it.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Deshields {
-    /// The bidder's native balance to `F`: the money for `F`'s own fees.
+    /// `P`'s native balance to `F`: the money for `F`'s own fees.
     pub native: PrivatePlan,
-    /// The bidder's private stablecoin to `F`'s public holding: the bid's funds.
+    /// `P`'s stablecoin to `F`: the bid's funds. Also binds the alias the collateral is paid to,
+    /// so `F` has funds to bid with only if the collateral has somewhere to go.
     pub stable: PrivatePlan,
 }
 
@@ -69,12 +62,124 @@ fn factor(seed: &[u8; 32], purpose: &[u8; 32], asset: AccountId) -> [u8; 32] {
         .value()
 }
 
+/// The factor of the alias a flow drawn from `seed` has the collateral paid to.
+pub(super) fn payout_alias(seed: &[u8; 32], collateral_def: AccountId) -> [u8; 32] {
+    factor(seed, &PAYOUT_ALIAS, collateral_def)
+}
+
 fn encode(msg: &impl borsh::BorshSerialize) -> Result<Vec<u8>, SdkError> {
     borsh::to_vec(msg).map_err(|err| SdkError::Encode(err.to_string()))
 }
 
-/// The two deshields of the flow `state` from its private holder to its one-time account, each
-/// moving what [`FlowState::funding`] names and paying its fee into the inbox inside its proof.
+fn call(to: Actor, msg: &impl borsh::BorshSerialize) -> Result<Entry, SdkError> {
+    Ok(Entry::Call {
+        to,
+        message: encode(msg)?,
+    })
+}
+
+/// A plan with no public signer that pays `fee` inside its proof from `payer`, presented by
+/// `factor`.
+fn unsigned(
+    asset: Asset,
+    entry: Entry,
+    (payer, fee): (AccountId, InboxFee),
+    factor: [u8; 32],
+) -> PrivatePlan {
+    PrivatePlan {
+        asset,
+        entry,
+        public: vec![Actor::native_balance(fee.inbox)],
+        signer_marks: Vec::new(),
+        signers: Vec::new(),
+        evidence: Vec::new(),
+        admitted: None,
+        private: Vec::new(),
+        presented: vec![(
+            Actor::native_balance(payer),
+            SenderPresentation::Blinded(factor),
+        )],
+        promoted: Vec::new(),
+        bound: Vec::new(),
+        fee: PrivateFee::InProof {
+            payer,
+            recipient: fee.inbox,
+            amount: fee.amount,
+        },
+    }
+}
+
+const fn part(account: AccountId, role: Role) -> PrivateAccount {
+    PrivateAccount {
+        account,
+        role,
+        openings: Vec::new(),
+    }
+}
+
+fn same_deployment(d: &Deployment, state: &FlowState) -> Result<(), SdkError> {
+    if d.token != state.token || d.stable_def != state.stable_def {
+        return Err(SdkError::DeploymentMismatch);
+    }
+    Ok(())
+}
+
+/// `keys`' private account becomes an empty holding of `definition`, which upstream's token wants
+/// before anyone can pay it. `payer` pays inside the proof (it may be the same account). The chain
+/// sees the definition and an alias, not the account. `seed` is 32 fresh random bytes.
+///
+/// # Errors
+/// [`SdkError::Encode`] if the message does not encode.
+pub fn plan_open_private(
+    d: &Deployment,
+    (keys, definition): (&PrivateKeys, AccountId),
+    payer: &PrivateKeys,
+    seed: &[u8; 32],
+    fee: InboxFee,
+) -> Result<PrivatePlan, SdkError> {
+    let (account, payer) = (keys.account(), payer.account());
+    let at = d.holding(account);
+    let entry = call(at, &Message::InitializeHolding { definition })?;
+    let asset = if definition == d.stable_def {
+        Asset::Stable
+    } else {
+        Asset::Collateral
+    };
+    let mut plan = unsigned(
+        asset,
+        entry,
+        (payer, fee),
+        factor(seed, &FEE_PAYER, definition),
+    );
+    plan.public.insert(0, d.holding(definition));
+    plan.private = vec![part(account, Role::Spends(vec![d.token]))];
+    if account != payer {
+        plan.private.push(part(payer, Role::PaysFee));
+    }
+    plan.presented.push((
+        at,
+        SenderPresentation::Blinded(factor(seed, &OPENER, definition)),
+    ));
+    Ok(plan)
+}
+
+/// The target becomes a holding of the bid's collateral ([`plan_open_private`]).
+///
+/// # Errors
+/// [`SdkError::DeploymentMismatch`] if `d` is not the deployment the flow started on;
+/// [`SdkError::Encode`] if the message does not encode.
+pub fn plan_open_target(
+    d: &Deployment,
+    state: &FlowState,
+    fee: InboxFee,
+) -> Result<PrivatePlan, SdkError> {
+    same_deployment(d, state)?;
+    let target = (&state.target, state.bid.collateral_def);
+    plan_open_private(d, target, &state.from, &state.seed, fee)
+}
+
+/// The two deshields of the flow `state` from `P` to its one-time account, each moving what
+/// [`FlowState::funding`] names.
 ///
 /// # Errors
 /// [`SdkError::OneTimeReused`] once the flow is past its deshield step (`F` is funded, or done
@@ -87,12 +192,9 @@ pub fn plan_deshield(
     native_fee: InboxFee,
     stable_fee: InboxFee,
 ) -> Result<Deshields, SdkError> {
-    let f = &state.one_time;
-    if d.token != state.token || d.stable_def != state.stable_def {
-        return Err(SdkError::DeploymentMismatch);
-    }
+    same_deployment(d, state)?;
     if state.step != Step::Deshield {
-        return Err(SdkError::OneTimeReused(f.account));
+        return Err(SdkError::OneTimeReused(state.one_time.account));
     }
     if state.funding.native == 0 {
         return Err(SdkError::ZeroAmount("the native deshield"));
@@ -100,124 +202,122 @@ pub fn plan_deshield(
     if state.funding.stable == 0 {
         return Err(SdkError::ZeroAmount("the stablecoin deshield"));
     }
-    let seed = &state.deshield_seed;
     Ok(Deshields {
-        native: deshield_native(f, seed, &state.from, state.funding.native, native_fee)?,
-        stable: deshield_stable(d, f, seed, &state.from, state.funding.stable, stable_fee)?,
+        native: deshield_native(state, native_fee)?,
+        stable: deshield_stable(d, state, stable_fee)?,
     })
 }
 
-fn in_proof(payer: AccountId, fee: InboxFee) -> PrivateFee {
-    PrivateFee::InProof {
-        payer,
-        recipient: fee.inbox,
-        amount: fee.amount,
-    }
-}
-
-fn deshield_native(
-    f: &OneTime,
-    seed: &[u8; 32],
-    from: &PrivateHolder,
-    amount: u128,
-    fee: InboxFee,
-) -> Result<PrivatePlan, SdkError> {
-    let p = from.keys.account();
-    let p_native = Actor::native_balance(p);
+fn deshield_native(state: &FlowState, fee: InboxFee) -> Result<PrivatePlan, SdkError> {
+    let (p, f) = (state.from.account(), state.one_time.account);
     let msg = native_token::Message::Transfer {
-        to: f.account,
-        amount,
+        to: f,
+        amount: state.funding.native,
     };
-    let factor = factor(seed, &DESHIELD_PAYER, NATIVE_TOKEN_PROGRAM_ID);
-    Ok(PrivatePlan {
-        asset: Asset::Native,
-        root: p_native,
-        message: encode(&msg)?,
-        public: vec![
-            Actor::native_balance(f.account),
-            Actor::native_balance(fee.inbox),
-        ],
-        signer_marks: Vec::new(),
-        signers: Vec::new(),
-        evidence: vec![f.evidence()],
-        admitted: Some(vec![f.account, fee.inbox]),
-        private: vec![PrivateAccount::Regular {
-            account: p,
-            signer_programs: vec![NATIVE_TOKEN_PROGRAM_ID],
-            openings: Vec::new(),
-        }],
-        presented: vec![(p_native, SenderPresentation::Blinded(factor))],
-        promoted: Vec::new(),
-        fee: in_proof(p, fee),
-    })
+    // The payment and the fee both leave `P`'s native balance, which has one presentation.
+    let payer = factor(&state.seed, &FEE_PAYER, NATIVE_TOKEN_PROGRAM_ID);
+    let entry = call(Actor::native_balance(p), &msg)?;
+    let mut plan = unsigned(Asset::Native, entry, (p, fee), payer);
+    plan.public.insert(0, Actor::native_balance(f));
+    plan.evidence = vec![state.one_time.evidence()];
+    plan.admitted = Some(vec![f, fee.inbox]);
+    plan.private = vec![part(p, Role::Spends(vec![NATIVE_TOKEN_PROGRAM_ID]))];
+    Ok(plan)
 }
 
 fn deshield_stable(
     d: &Deployment,
-    f: &OneTime,
-    seed: &[u8; 32],
-    from: &PrivateHolder,
-    amount: u128,
+    state: &FlowState,
     fee: InboxFee,
 ) -> Result<PrivatePlan, SdkError> {
-    let p = from.keys.account();
-    let owner = from.owner();
-    let h = from.keys.holding(d.token, owner, d.stable_def);
-    let f_holding = d.holding_of(f.account, d.stable_def);
-    let msg = TokenMsg::TransferHeld {
-        definition: d.stable_def,
-        from_holding: h,
-        to: f.account,
-        to_holding: f_holding.account_id,
-        amount,
+    let (p, f) = (state.from.account(), state.one_time.account);
+    let msg = Message::Transfer {
+        to: f,
+        amount: state.funding.stable,
     };
-    let payer = factor(seed, &DESHIELD_PAYER, d.stable_def);
-    let spent = factor(seed, &DESHIELD_HOLDING, d.stable_def);
-    Ok(PrivatePlan {
-        asset: Asset::Stable,
-        root: d.holding(p),
-        message: encode(&msg)?,
-        public: vec![f_holding, Actor::native_balance(fee.inbox)],
-        signer_marks: Vec::new(),
-        signers: Vec::new(),
+    let at = d.holding(p);
+    let payer = factor(&state.seed, &FEE_PAYER, d.stable_def);
+    let entry = call(at, &msg)?;
+    let mut plan = unsigned(Asset::Stable, entry, (p, fee), payer);
+    plan.public.insert(0, d.holding(f));
+    plan.admitted = Some(vec![f, fee.inbox]);
+    plan.private = vec![part(p, Role::Spends(vec![d.token]))];
+    plan.presented.push((
+        at,
+        SenderPresentation::Blinded(factor(&state.seed, &SPENDER, d.stable_def)),
+    ));
+    plan.bound = vec![Binding {
+        keys: state.target.clone(),
+        opening: state.payout_opening(),
+    }];
+    Ok(plan)
+}
+
+/// `F` becomes an empty stablecoin holding: a public transaction, signed and paid by `F`.
+///
+/// # Errors
+/// [`SdkError::DeploymentMismatch`] if `d` is not the deployment the flow started on;
+/// [`SdkError::Encode`] if the message does not encode.
+pub fn plan_open_holding(d: &Deployment, state: &FlowState) -> Result<Plan, SdkError> {
+    same_deployment(d, state)?;
+    let f = state.one_time.account;
+    let at = d.holding(f);
+    let definition = d.stable_def;
+    Ok(Plan {
+        root: at,
+        actors: vec![at, d.holding(definition)],
+        signer_marks: vec![at],
+        signers: vec![f],
         evidence: Vec::new(),
-        admitted: Some(vec![fee.inbox]),
-        private: vec![
-            PrivateAccount::Regular {
-                account: p,
-                signer_programs: vec![d.token],
-                openings: Vec::new(),
-            },
-            PrivateAccount::Holding {
-                address: h,
-                holder: p,
-                binding: (d.token, holding_seed(owner, d.stable_def)),
-                openings: Vec::new(),
-            },
-        ],
-        presented: vec![
-            (d.holding(p), from.owner_presentation()),
-            (Actor::native_balance(p), SenderPresentation::Blinded(payer)),
-            (Actor::new(h, d.token), SenderPresentation::Blinded(spent)),
-        ],
-        promoted: Vec::new(),
-        fee: in_proof(p, fee),
+        message: encode(&Message::InitializeHolding { definition })?,
     })
 }
 
-/// One reshield, drawn and stored before it is planned: what it moves and the random aliases it
-/// names. `Debug` prints only the asset and the amount.
+/// [`plan_bid`] for a bid whose `collateral_to` is a bound private alias. The alias is not
+/// declared: the engine's payment is then published for it instead of being delivered, and
+/// settlement refuses the whole bid if the alias has no binding.
+///
+/// # Errors
+/// As [`plan_bid`].
+pub fn plan_private_bid(d: &Deployment, args: &BidArgs) -> Result<Plan, SdkError> {
+    let mut plan = plan_bid(d, args)?;
+    let alias = d.holding(args.collateral_to);
+    plan.actors.retain(|actor| *actor != alias);
+    Ok(plan)
+}
+
+/// How much `body` pays the flow's target if it is the bid's payout: the collateral, from the
+/// auction's own vault, to the alias the flow bound. `None` for anything else, such as what a
+/// stranger sends to that alias, which the flow leaves alone.
+#[must_use]
+pub fn payout(d: &Deployment, state: &FlowState, body: &MessageBody) -> Option<u128> {
+    if body.from != d.vault(state.bid.position, state.bid.nonce)
+        || body.to != d.holding(state.bid.collateral_to)
+    {
+        return None;
+    }
+    match borsh::from_slice(&body.message) {
+        Ok(Internal::IncreaseBalance { definition, amount })
+            if definition == state.bid.collateral_def =>
+        {
+            Some(amount)
+        }
+        Ok(_) | Err(_) => None,
+    }
+}
+
+/// One thing to bring back, drawn and stored before it is planned: what it moves and the random
+/// factors it uses. `Debug` prints only the asset and the amount.
 #[derive(Clone, PartialEq, Eq, BorshSerialize, BorshDeserialize)]
 pub struct Reshield {
     pub asset: Asset,
     /// The token's definition; for the native balance, the native token program.
     pub definition: AccountId,
     pub amount: u128,
-    /// `k`: the new owner is `P.blinded(k)`.
-    pub owner_alias: [u8; 32],
-    /// `g`: the transaction names the new holding `H.blinded(g)` (tokens only).
-    pub holding_alias: [u8; 32],
-    /// How the target's account presents itself as the in-proof fee payer (native only).
+    /// The factor of the alias the account is paid at: fresh, or for the collateral the one the
+    /// flow bound.
+    pub alias: [u8; 32],
+    /// How `P` presents itself as the fee payer.
     pub sender: [u8; 32],
 }
 
@@ -230,18 +330,15 @@ impl fmt::Debug for Reshield {
     }
 }
 
-/// What a landed reshield left, and what spending it needs: the holding records `owner`
-/// (`P.blinded(owner_alias)`) and sits at `holding`; for the native balance, `holding` is `P`
-/// itself. Keep it with the key set. `Debug` prints only the asset and the amount.
+/// What came back and where: `account` was paid `amount` under the alias `alias` opens. `Debug`
+/// prints only the asset and the amount.
 #[derive(Clone, PartialEq, Eq, BorshSerialize, BorshDeserialize)]
 pub struct Receipt {
     pub asset: Asset,
     pub definition: AccountId,
     pub amount: u128,
-    pub owner: AccountId,
-    pub owner_alias: [u8; 32],
-    pub holding: AccountId,
-    pub holding_alias: [u8; 32],
+    pub account: AccountId,
+    pub alias: [u8; 32],
 }
 
 impl fmt::Debug for Receipt {
@@ -253,158 +350,149 @@ impl fmt::Debug for Receipt {
     }
 }
 
-/// The reshields of what `F` holds (`held`), in [`Asset::RESHIELD_ORDER`]: one per asset with a
-/// non-zero amount, none for an asset `F` does not hold, each with aliases drawn from the 32
-/// random bytes `entropy`. Fresh `entropy` gives fresh aliases; never draw twice from the same.
+/// What brings back `held`, in [`Asset::RESHIELD_ORDER`]: one per asset with a non-zero amount.
+/// The collateral is claimed at the alias `payout_alias` opens; the others go to aliases drawn
+/// from the 32 random bytes `entropy`. Never draw twice from the same.
 #[must_use]
 pub fn draw_reshields(
     held: &Held,
     stable_def: AccountId,
-    collateral_def: AccountId,
+    (collateral_def, payout_alias): (AccountId, [u8; 32]),
     entropy: &[u8; 32],
 ) -> Vec<Reshield> {
     Asset::RESHIELD_ORDER
         .into_iter()
         .filter(|asset| held.of(*asset) > 0)
         .map(|asset| {
-            let definition = match asset {
-                Asset::Stable => stable_def,
-                Asset::Collateral => collateral_def,
-                Asset::Native => NATIVE_TOKEN_PROGRAM_ID,
+            let (definition, bound) = match asset {
+                Asset::Stable => (stable_def, None),
+                Asset::Collateral => (collateral_def, Some(payout_alias)),
+                Asset::Native => (NATIVE_TOKEN_PROGRAM_ID, None),
             };
             Reshield {
                 asset,
                 definition,
                 amount: held.of(asset),
-                owner_alias: factor(entropy, &OWNER_ALIAS, definition),
-                holding_alias: factor(entropy, &HOLDING_ALIAS, definition),
-                sender: factor(entropy, &RESHIELD_PAYER, definition),
+                alias: bound.unwrap_or_else(|| factor(entropy, &ALIAS, definition)),
+                sender: factor(entropy, &FEE_PAYER, definition),
             }
         })
         .collect()
 }
 
-/// The receipt of `reshield` to the key set `keys`, on the token program `token`.
+/// The receipt of `reshield` in a flow from `from` to `target`.
 #[must_use]
-pub fn receipt(token: AccountId, keys: &PrivateKeys, reshield: &Reshield) -> Receipt {
-    let account = keys.account();
-    let owner = account.blinded(&reshield.owner_alias);
-    let holding = match reshield.asset {
-        Asset::Native => account,
-        Asset::Stable | Asset::Collateral => keys.holding(token, owner, reshield.definition),
+pub fn receipt(from: &PrivateKeys, target: &PrivateKeys, reshield: &Reshield) -> Receipt {
+    let account = match reshield.asset {
+        Asset::Collateral => target.account(),
+        Asset::Stable | Asset::Native => from.account(),
     };
     Receipt {
         asset: reshield.asset,
         definition: reshield.definition,
         amount: reshield.amount,
-        owner,
-        owner_alias: reshield.owner_alias,
-        holding,
-        holding_alias: reshield.holding_alias,
+        account,
+        alias: reshield.alias,
     }
 }
 
-/// The plans of `reshields` from `F` to the private `target`, one each, in order.
+/// The plan that brings back `asset`, as this round stored it ([`FlowState::reshield`]): the claim
+/// of the collateral, or what `F` holds to a fresh alias of `P`.
 ///
 /// # Errors
-/// [`SdkError::ReshieldTargetPublic`] for [`Target::Public`] (PRIV2); [`SdkError::ZeroAmount`]
-/// for a reshield of nothing; [`SdkError::Encode`] if a message does not encode.
+/// [`SdkError::MissingState`] if the round holds no such reshield; [`SdkError::DeploymentMismatch`]
+/// if `d` is not the deployment the flow started on; [`SdkError::ZeroAmount`] for a reshield of
+/// nothing; [`SdkError::Encode`] if a message does not encode.
 pub fn plan_reshield(
     d: &Deployment,
-    one_time: &OneTime,
-    target: &Target,
-    reshields: &[Reshield],
-    native_fee: InboxFee,
-) -> Result<Vec<PrivatePlan>, SdkError> {
-    let keys = match target {
-        Target::Private(keys) => keys,
-        Target::Public(_) => return Err(SdkError::ReshieldTargetPublic),
-    };
-    reshields
-        .iter()
-        .map(|reshield| {
-            if reshield.amount == 0 {
-                return Err(SdkError::ZeroAmount("a reshield"));
-            }
-            match reshield.asset {
-                Asset::Stable | Asset::Collateral => reshield_token(d, one_time, keys, reshield),
-                Asset::Native => reshield_native(one_time, keys, reshield, native_fee),
-            }
-        })
-        .collect()
-}
-
-fn reshield_token(
-    d: &Deployment,
-    f: &OneTime,
-    keys: &PrivateKeys,
-    reshield: &Reshield,
+    state: &FlowState,
+    asset: Asset,
+    fee: InboxFee,
 ) -> Result<PrivatePlan, SdkError> {
-    let p = keys.account();
-    let definition = reshield.definition;
-    let landed = receipt(d.token, keys, reshield);
-    let f_proxy = d.holding(f.account);
-    let f_holding = d.holding_of(f.account, definition);
-    let msg = TokenMsg::TransferHeld {
-        definition,
-        from_holding: f_holding.account_id,
-        to: landed.owner,
-        to_holding: landed.holding.blinded(&reshield.holding_alias),
-        amount: reshield.amount,
-    };
-    Ok(PrivatePlan {
-        asset: reshield.asset,
-        root: f_proxy,
-        message: encode(&msg)?,
-        public: vec![f_proxy, f_holding],
-        signer_marks: vec![f_proxy],
-        signers: vec![f.account],
-        evidence: Vec::new(),
-        admitted: None,
-        private: vec![PrivateAccount::Holding {
-            address: landed.holding,
-            holder: p,
-            binding: (d.token, holding_seed(landed.owner, definition)),
-            openings: vec![reshield.holding_alias],
-        }],
-        presented: Vec::new(),
-        promoted: Vec::new(),
-        fee: PrivateFee::Declared { payer: f.account },
-    })
+    same_deployment(d, state)?;
+    let reshield = state
+        .reshield(asset)
+        .ok_or_else(|| SdkError::MissingState(format!("this round reshields no {asset:?}")))?;
+    if reshield.amount == 0 {
+        return Err(SdkError::ZeroAmount("a reshield"));
+    }
+    match asset {
+        Asset::Collateral => claim(d, state, reshield, fee),
+        Asset::Stable => {
+            let from = d.holding(state.one_time.account);
+            let to = state.from.account().blinded(&reshield.alias);
+            let msg = Message::Transfer {
+                to,
+                amount: reshield.amount,
+            };
+            back_to_purse(state, reshield, (from, d.holding(to)), &msg, fee)
+        }
+        Asset::Native => {
+            let from = Actor::native_balance(state.one_time.account);
+            let to = state.from.account().blinded(&reshield.alias);
+            let msg = native_token::Message::Transfer {
+                to,
+                amount: reshield.amount,
+            };
+            back_to_purse(
+                state,
+                reshield,
+                (from, Actor::native_balance(to)),
+                &msg,
+                fee,
+            )
+        }
+    }
 }
 
-fn reshield_native(
-    f: &OneTime,
-    keys: &PrivateKeys,
+/// `msg` at `F`'s actor `from`, signed by `F`, whose credit reaches `P` at the aliased actor `to`
+/// inside the proof.
+fn back_to_purse(
+    state: &FlowState,
+    reshield: &Reshield,
+    (from, to): (Actor, Actor),
+    msg: &impl borsh::BorshSerialize,
+    fee: InboxFee,
+) -> Result<PrivatePlan, SdkError> {
+    let p = state.from.account();
+    let entry = call(from, msg)?;
+    let mut plan = unsigned(reshield.asset, entry, (p, fee), reshield.sender);
+    plan.public.insert(0, from);
+    plan.signer_marks = vec![from];
+    plan.signers = vec![state.one_time.account];
+    plan.private = vec![PrivateAccount {
+        account: p,
+        role: Role::PaysFee,
+        openings: vec![reshield.alias],
+    }];
+    plan.promoted = vec![to];
+    Ok(plan)
+}
+
+fn claim(
+    d: &Deployment,
+    state: &FlowState,
     reshield: &Reshield,
     fee: InboxFee,
 ) -> Result<PrivatePlan, SdkError> {
-    let p = keys.account();
-    let alias = p.blinded(&reshield.owner_alias);
-    let f_native = Actor::native_balance(f.account);
-    let msg = native_token::Message::Transfer {
-        to: alias,
-        amount: reshield.amount,
+    let body = MessageBody {
+        from: d.vault(state.bid.position, state.bid.nonce),
+        to: d.holding(state.bid.collateral_to),
+        message: encode(&Internal::IncreaseBalance {
+            definition: reshield.definition,
+            amount: reshield.amount,
+        })?,
     };
-    Ok(PrivatePlan {
-        asset: Asset::Native,
-        root: f_native,
-        message: encode(&msg)?,
-        public: vec![f_native, Actor::native_balance(fee.inbox)],
-        signer_marks: vec![f_native],
-        signers: vec![f.account],
-        evidence: Vec::new(),
-        admitted: None,
-        private: vec![PrivateAccount::Regular {
-            account: p,
-            signer_programs: Vec::new(),
-            openings: vec![reshield.owner_alias],
-        }],
-        presented: vec![(
-            Actor::native_balance(p),
-            SenderPresentation::Blinded(reshield.sender),
-        )],
-        promoted: vec![Actor::native_balance(alias)],
-        fee: in_proof(p, fee),
-    })
+    let p = state.from.account();
+    let entry = Entry::Claim(body);
+    let mut plan = unsigned(Asset::Collateral, entry, (p, fee), reshield.sender);
+    plan.private = vec![
+        PrivateAccount {
+            account: state.target.account(),
+            role: Role::IsPaid,
+            openings: vec![reshield.alias],
+        },
+        part(p, Role::PaysFee),
+    ];
+    Ok(plan)
 }

@@ -1,17 +1,21 @@
 //! The bench: the engine world with a position liquidated as auction 0 at price 0.5 (the numbers
-//! of `harness/tests/bid.rs`), a holder whose known public account shielded its stablecoin and
-//! native money into its key set's private account, the fee inbox, and a public rival bidder.
+//! of `harness/tests/bid.rs`), a bidder with two key sets (`P` holding stablecoin and native
+//! money that a known public holder shielded into it, `Q` empty), the fee inbox, and a public
+//! rival bidder.
 
-use harness::{Chain, Key, World, bidding::Bidder, private::fee_inbox, world::RAY};
+use harness::{
+    Chain, Key, World,
+    bidding::Bidder,
+    private::fee_inbox,
+    private_wallet::{Call, PrivateWallet, Role, key_set},
+    world::RAY,
+};
 use lee::{AccountId, Actor, native_token, test_utils::TestPrivateKeys};
-use lee_core::AuthorizationSecretKey;
 use sdk::{
     Deployment, StateSource,
-    private::{Asset, Held, PrivateAccount, PrivateFee, PrivateKeys, PrivatePlan},
+    private::{FlowState, Held, PrivateKeys, payout},
 };
-use token_core::{Holding, TokenMsg, holding_seed};
-
-use crate::prover::{Charge, Wallet, settle};
+use upstream_token_core::Message;
 
 /// The liquidated position: 500,000 collateral, 600,000 debt, price 0.5; lot 499,975.
 pub const COLLATERAL: u128 = 500_000;
@@ -26,18 +30,11 @@ pub const SHIELDED_NATIVE: u128 = 100_000;
 /// What the rival holds.
 pub const RIVAL_FUNDS: u128 = 1_000_000;
 
-/// A key set of `lee`'s test shape; `tag` picks it.
-pub fn key_set(tag: u8) -> (TestPrivateKeys, PrivateKeys) {
-    let keys = TestPrivateKeys {
-        ask: AuthorizationSecretKey([tag; 32]),
-        d: [tag.wrapping_add(1); 32],
-        z: [tag.wrapping_add(2); 32],
-    };
-    let public = PrivateKeys {
+fn public_halves(keys: &TestPrivateKeys) -> PrivateKeys {
+    PrivateKeys {
         npk: keys.npk(),
         vpk: keys.vpk(),
-    };
-    (keys, public)
+    }
 }
 
 /// The harness chain as the SDK's state source.
@@ -57,17 +54,17 @@ pub struct Bench {
     pub w: World,
     pub d: Deployment,
     pub position: AccountId,
-    /// The bidder's key set: the secrets the prover holds, and the public halves the SDK takes.
-    pub keys: TestPrivateKeys,
-    pub public: PrivateKeys,
+    /// `P` and `Q` as the SDK takes them; the wallet holds their secrets.
+    pub from: PrivateKeys,
+    pub target: PrivateKeys,
     /// The holder's known public account, which shielded the funds.
     pub holder: Key,
-    pub wallet: Wallet,
+    pub wallet: PrivateWallet,
     pub rival: Bidder,
 }
 
 impl Bench {
-    /// The world, the position liquidated, the holder's funds shielded.
+    /// The world, the position liquidated, the holder's funds shielded into `P`.
     pub fn new() -> Self {
         let mut w = World::new_at(RAY / 2);
         w.set_now_ms(T);
@@ -92,15 +89,19 @@ impl Bench {
             .expect("the holder gets native money");
         let d = Deployment::load(&InProcess(&w.chain), w.engine, w.config.account_id)
             .expect("the config loads");
-        let (keys, public) = key_set(61);
+        let (p, q) = (key_set(61), key_set(71));
+        let (from, target) = (public_halves(&p), public_halves(&q));
+        let mut wallet = PrivateWallet::default();
+        wallet.add(p);
+        wallet.add(q);
         let mut bench = Self {
             w,
             d,
             position,
-            keys,
-            public,
+            from,
+            target,
             holder: holder.key,
-            wallet: Wallet::default(),
+            wallet,
             rival,
         };
         bench.shield();
@@ -108,137 +109,84 @@ impl Bench {
         bench
     }
 
-    /// The bidder's private account `P`.
     pub fn p(&self) -> AccountId {
-        self.public.account()
+        self.from.account()
     }
 
-    /// The holding the holder shielded the stablecoin into, recorded to `P`.
-    pub fn h(&self) -> AccountId {
-        self.public
-            .holding(self.d.token, self.p(), self.d.stable_def)
+    pub fn q(&self) -> AccountId {
+        self.target.account()
     }
 
-    /// The holder's public account moves `SHIELDED_NATIVE` of the native token to `P` and
-    /// `SHIELDED` of the stablecoin to `P`'s holding `H` (fee-exempt, as the harness's setup is).
+    /// `account` becomes a private holding of `definition` (fee-exempt setup).
+    pub fn open_private(&mut self, account: AccountId, definition: AccountId) {
+        let at = self.d.holding(account);
+        let call = Call::new(at, &Message::InitializeHolding { definition })
+            .public([self.d.holding(definition)])
+            .private(account, Role::Spends)
+            .blinded(at, crate::driver::fresh());
+        self.wallet
+            .send(&mut self.w.chain, &call, &[])
+            .expect("a private holding opens");
+    }
+
+    /// The holder's native money and stablecoin to `P`, one transaction each (fee-exempt, as the
+    /// harness's setup is).
     fn shield(&mut self) {
-        let holder = self.holder.account();
-        let p = self.p();
-        let native = Actor::native_balance(holder);
-        let native_shield = PrivatePlan {
-            asset: Asset::Native,
-            root: native,
-            message: borsh::to_vec(&native_token::Message::Transfer {
-                to: p,
-                amount: SHIELDED_NATIVE,
-            })
-            .expect("a native transfer encodes"),
-            public: vec![native],
-            signer_marks: vec![native],
-            signers: vec![holder],
-            evidence: Vec::new(),
-            admitted: None,
-            private: vec![PrivateAccount::Regular {
-                account: p,
-                signer_programs: Vec::new(),
-                openings: Vec::new(),
-            }],
-            presented: Vec::new(),
-            promoted: vec![Actor::native_balance(p)],
-            fee: PrivateFee::Declared { payer: holder },
+        let (holder, p) = (self.holder.clone(), self.p());
+        let account = holder.account();
+        self.open_private(p, self.d.stable_def);
+        let native = Actor::native_balance(account);
+        let transfer = native_token::Message::Transfer {
+            to: p,
+            amount: SHIELDED_NATIVE,
         };
-        let key = self.holder.clone();
-        settle(
-            &mut self.w.chain,
-            &mut self.wallet,
-            &self.keys,
-            &native_shield,
-            Some(&key),
-            Charge::Exempt,
-        )
-        .expect("the native shield settles");
-
-        let (token, sdef, h) = (self.d.token, self.d.stable_def, self.h());
-        let proxy = Actor::new(holder, token);
-        let from = self.d.holding_of(holder, sdef);
-        let token_shield = PrivatePlan {
-            asset: Asset::Stable,
-            root: proxy,
-            message: borsh::to_vec(&TokenMsg::TransferHeld {
-                definition: sdef,
-                from_holding: from.account_id,
-                to: p,
-                to_holding: h,
-                amount: SHIELDED,
-            })
-            .expect("a token message encodes"),
-            public: vec![proxy, from],
-            signer_marks: vec![proxy],
-            signers: vec![holder],
-            evidence: Vec::new(),
-            admitted: None,
-            private: vec![PrivateAccount::Holding {
-                address: h,
-                holder: p,
-                binding: (token, holding_seed(p, sdef)),
-                openings: Vec::new(),
-            }],
-            presented: Vec::new(),
-            promoted: Vec::new(),
-            fee: PrivateFee::Declared { payer: holder },
+        let call = Call::new(native, &transfer)
+            .signed(native)
+            .private(p, Role::IsPaid)
+            .promote(Actor::native_balance(p));
+        self.wallet
+            .send(&mut self.w.chain, &call, &[&holder])
+            .expect("the native shield settles");
+        let at = self.d.holding(account);
+        let transfer = Message::Transfer {
+            to: p,
+            amount: SHIELDED,
         };
-        settle(
-            &mut self.w.chain,
-            &mut self.wallet,
-            &self.keys,
-            &token_shield,
-            Some(&key),
-            Charge::Exempt,
-        )
-        .expect("the stablecoin shield settles");
-        assert_eq!(self.w.stable_balance(holder), 0);
-        assert_eq!(self.private_native(), SHIELDED_NATIVE);
-        assert_eq!(self.private_token(h, sdef), SHIELDED);
+        let call = Call::new(at, &transfer)
+            .signed(at)
+            .private(p, Role::IsPaid)
+            .promote(self.d.holding(p));
+        self.wallet
+            .send(&mut self.w.chain, &call, &[&holder])
+            .expect("the stablecoin shield settles");
+        assert_eq!(self.w.stable_balance(account), 0);
+        assert_eq!(self.wallet.native(p), SHIELDED_NATIVE);
+        assert_eq!(self.private_token(p, self.d.stable_def), SHIELDED);
     }
 
-    /// What `account` holds publicly.
-    pub fn held(&self, account: AccountId) -> Held {
+    /// What the flow `state` has left to bring back: what `F` holds, and the bid's payout if it
+    /// waits at the target's alias unclaimed.
+    pub fn held(&self, state: &FlowState) -> Held {
+        let f = state.one_time.account;
         Held {
-            stable: self.w.stable_balance(account),
-            collateral: self.w.collateral_balance(account),
-            native: self.w.chain.native_balance(account),
+            stable: self.w.balance(f, self.d.stable_def),
+            collateral: self
+                .wallet
+                .unclaimed(&self.w.chain, self.q(), &state.payout_opening())
+                .iter()
+                .find_map(|waiting| payout(&self.d, state, &waiting.body))
+                .unwrap_or(0),
+            native: self.w.chain.native_balance(f),
         }
     }
 
-    /// `P`'s private native balance, as the wallet last saw it.
-    pub fn private_native(&self) -> u128 {
+    /// What the private `account` holds, checked to be of `definition`; 0 with no token state.
+    pub fn private_token(&self, account: AccountId, definition: AccountId) -> u128 {
         self.wallet
-            .account(self.p())
-            .expect("the wallet knows P")
-            .data
-            .native_balance()
-            .expect("a native balance")
+            .holding(account, self.d.token)
+            .map_or(0, |held| {
+                assert_eq!(held.definition_id, definition, "the holding's definition");
+                held.balance
+            })
     }
-
-    /// The balance of the private holding at `address`, as the wallet last saw it, checked to be
-    /// of `definition`.
-    pub fn private_token(&self, address: AccountId, definition: AccountId) -> u128 {
-        let account = self
-            .wallet
-            .account(address)
-            .unwrap_or_else(|| panic!("the wallet knows no holding {address}"));
-        let holding = holding_of(account, self.d.token);
-        assert_eq!(holding.definition, definition, "the holding's definition");
-        holding.balance
-    }
-}
-
-/// The token state of a private holding's account.
-pub fn holding_of(account: &lee::Account, token: AccountId) -> Holding {
-    let state = account
-        .data
-        .actor_states
-        .get(&token)
-        .expect("the holding has a token state");
-    Holding::decode(state.as_ref()).expect("a holding")
 }

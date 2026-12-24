@@ -21,8 +21,8 @@
 //! initialised ([`Setup::ensure_holding`]) before it can be paid, and the account that holds signs
 //! for it. So a position owner's own account holds the collateral and its debt is minted to
 //! another account ([`Setup::open_position`]), and a bidder pays from one account and is paid
-//! collateral at another ([`Bidder`]). The private bid ([`private`]) is not ported: it still
-//! speaks our own token's private holdings, which the engine no longer runs on (Plan 16 step 7).
+//! collateral at another ([`Bidder`]). A private bidder does the same with two key sets
+//! ([`private`], ADR-093).
 
 mod holdings;
 pub mod private;

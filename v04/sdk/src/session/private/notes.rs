@@ -1,4 +1,4 @@
-//! The bidder's notes and witnesses: the latest state of each private account of the key set that
+//! The bidder's notes and witnesses: the latest state of each private account of its key sets that
 //! a proof of this session wrote (read back from that proof's own encrypted notes once its
 //! transaction is in a block), and the witness each of a plan's private accounts needs.
 
@@ -13,12 +13,15 @@ use lee_core::{
     NullifierWitness, PrivacyPreservingCircuitOutput, PrivateAction, PrivateWitness, RegularKey,
     WitnessKind,
 };
-use token_core::Holding;
+use upstream_token_core::{TokenHolding, TokenState};
 
 use super::PrivateSecrets;
-use crate::{SdkError, private::PrivateAccount};
+use crate::{
+    SdkError,
+    private::{PrivateAccount, Role},
+};
 
-/// The latest known state of each private account of one key set. `Debug` prints only how many.
+/// The latest known state of each private account of the key sets. `Debug` prints only how many.
 #[derive(Default, Clone)]
 pub struct Notes {
     latest: BTreeMap<AccountId, Account>,
@@ -60,7 +63,7 @@ impl Notes {
         &self,
         address: AccountId,
         token: AccountId,
-    ) -> Result<Option<Holding>, SdkError> {
+    ) -> Result<Option<TokenHolding>, SdkError> {
         let Some(state) = self
             .latest
             .get(&address)
@@ -68,9 +71,12 @@ impl Notes {
         else {
             return Ok(None);
         };
-        Holding::decode(state.as_ref())
-            .map(Some)
-            .ok_or_else(|| SdkError::MissingState("a private holding".to_owned()))
+        match TokenState::decode(state.as_ref()) {
+            Some(TokenState::Holding(holding)) => Ok(Some(holding)),
+            Some(TokenState::Definition(_)) | None => {
+                Err(SdkError::MissingState("a private holding".to_owned()))
+            }
+        }
     }
 
     /// The commitments of the accounts among `addresses` that have a note: the pre-states a proof
@@ -86,41 +92,37 @@ impl Notes {
             .collect()
     }
 
-    /// Takes in the notes `output` carries for `addresses`, decrypted with `secrets`: called once
-    /// the transaction is in a block.
+    /// Takes in the notes `output` carries for `accounts`, each opened with its key set: called
+    /// once the transaction is in a block.
     ///
     /// # Errors
-    /// [`SdkError::MissingState`] if the output carries no note of one of `addresses` that the key
+    /// [`SdkError::MissingState`] if the output carries no note of one of `accounts` that its key
     /// set opens; nothing is recorded then.
     pub(super) fn record(
         &mut self,
         output: &PrivacyPreservingCircuitOutput,
-        secrets: &PrivateSecrets,
-        addresses: &[AccountId],
+        accounts: &[(AccountId, &PrivateSecrets)],
     ) -> Result<(), SdkError> {
         let commitments = output.execution.commitments();
-        let opened: Vec<(Commitment, Account)> = output
-            .execution
-            .private_actions
-            .iter()
-            .filter_map(|action| {
-                let note = &action.encrypted_post_state;
-                let secret = secrets.decapsulate(&note.epk)?;
-                commitments.iter().find_map(|commitment| {
-                    EncryptionScheme::decrypt(&note.ciphertext, &secret, commitment)
-                        .map(|(_, account)| (*commitment, account))
-                })
-            })
-            .collect();
         let mut latest = self.latest.clone();
-        for address in addresses {
-            let (_, account) = opened
+        for (address, secrets) in accounts {
+            let account = output
+                .execution
+                .private_actions
                 .iter()
-                .find(|(commitment, account)| Commitment::new(address, account) == *commitment)
+                .find_map(|action| {
+                    let note = &action.encrypted_post_state;
+                    let secret = secrets.decapsulate(&note.epk)?;
+                    commitments.iter().find_map(|commitment| {
+                        EncryptionScheme::decrypt(&note.ciphertext, &secret, commitment)
+                            .map(|(_, account)| account)
+                            .filter(|account| Commitment::new(address, account) == *commitment)
+                    })
+                })
                 .ok_or_else(|| {
                     SdkError::MissingState("a proof carries no note the key set opens".to_owned())
                 })?;
-            latest.insert(*address, account.clone());
+            latest.insert(*address, account);
         }
         self.latest = latest;
         Ok(())
@@ -134,15 +136,14 @@ impl Notes {
     ///
     /// # Errors
     /// [`SdkError::MissingState`] if the fallback spends no action of the proof, or its note is not
-    /// one of `addresses` that the key set opens; nothing is recorded then.
+    /// one of `accounts` that its key set opens; nothing is recorded then.
     pub(super) fn record_fallback(
         &mut self,
         actions: &[PrivateAction],
         fallback: &FeeFallback,
-        secrets: &PrivateSecrets,
-        addresses: &[AccountId],
+        accounts: &[(AccountId, &PrivateSecrets)],
     ) -> Result<(), SdkError> {
-        let (address, account) = fallback_note(actions, fallback, secrets, addresses)?;
+        let (address, account) = fallback_note(actions, fallback, accounts)?;
         let mut latest = self.latest.clone();
         latest.insert(address, account);
         self.latest = latest;
@@ -150,51 +151,40 @@ impl Notes {
     }
 }
 
-/// The address and state of a fee fallback's note, opened with `secrets`.
+/// The address and state of a fee fallback's note, opened with the key set of one of `accounts`.
 fn fallback_note(
     actions: &[PrivateAction],
     fallback: &FeeFallback,
-    secrets: &PrivateSecrets,
-    addresses: &[AccountId],
+    accounts: &[(AccountId, &PrivateSecrets)],
 ) -> Result<(AccountId, Account), SdkError> {
     let action = fallback.action(actions).ok_or_else(|| {
         SdkError::MissingState("the fee fallback spends no action of the proof".to_owned())
     })?;
     let note = &action.encrypted_post_state;
-    let (_, account) = secrets
-        .decapsulate(&note.epk)
-        .and_then(|secret| {
-            EncryptionScheme::decrypt_fee_fallback(&note.ciphertext, &secret, &fallback.commitment)
+    accounts
+        .iter()
+        .find_map(|(address, secrets)| {
+            let secret = secrets.decapsulate(&note.epk)?;
+            let (_, account) = EncryptionScheme::decrypt_fee_fallback(
+                &note.ciphertext,
+                &secret,
+                &fallback.commitment,
+            )?;
+            (Commitment::new(address, &account) == fallback.commitment)
+                .then_some((*address, account))
         })
         .ok_or_else(|| {
-            SdkError::MissingState("the key set does not open the fee fallback's note".to_owned())
-        })?;
-    let address = addresses
-        .iter()
-        .copied()
-        .find(|address| Commitment::new(address, &account) == fallback.commitment)
-        .ok_or_else(|| {
-            SdkError::MissingState("the fee fallback's note is not the plan's".to_owned())
-        })?;
-    Ok((address, account))
-}
-
-/// The address of a plan's private account.
-pub(super) const fn address(account: &PrivateAccount) -> AccountId {
-    match account {
-        PrivateAccount::Regular { account, .. } => *account,
-        PrivateAccount::Holding { address, .. } => *address,
-    }
+            SdkError::MissingState("no key set opens the fee fallback's note".to_owned())
+        })
 }
 
 /// The witness of the plan's private `account`, held by `secrets`: spending its latest note with
-/// that note's membership proof (from `proofs`), or creating it under the commitment `root`.
-/// Every witness draws a fresh random seed (a repeated seed would give two spends of one note
-/// the same ephemeral key).
+/// that note's membership proof (from `proofs`), or creating it under the commitment `root`. It
+/// holds the least key its role needs. Every witness draws a fresh random seed (a repeated seed
+/// would give two spends of one note the same ephemeral key).
 ///
 /// # Errors
-/// [`SdkError::MissingState`] if the key set does not hold the account, or a note has no
-/// membership proof yet.
+/// [`SdkError::MissingState`] if a note has no membership proof yet.
 pub(super) fn witness(
     account: &PrivateAccount,
     secrets: &PrivateSecrets,
@@ -202,48 +192,20 @@ pub(super) fn witness(
     proofs: &[(Commitment, MembershipProof)],
     root: CommitmentSetDigest,
 ) -> Result<PrivateWitness, SdkError> {
-    let keys = secrets.keys();
-    let p = keys.account();
-    let (kind, openings, signer_programs): (WitnessKind, &Vec<[u8; 32]>, BTreeSet<AccountId>) =
-        match account {
-            PrivateAccount::Regular {
-                account,
-                signer_programs,
-                openings,
-            } => {
-                if *account != p {
-                    return Err(SdkError::MissingState(
-                        "a regular private account the key set does not hold".to_owned(),
-                    ));
-                }
-                let kind = WitnessKind::Regular(RegularKey::Authorized(secrets.ask()));
-                (kind, openings, signer_programs.iter().copied().collect())
-            }
-            PrivateAccount::Holding {
-                holder,
-                binding,
-                openings,
-                ..
-            } => {
-                if *holder != p {
-                    return Err(SdkError::MissingState(
-                        "a private holding the key set does not hold".to_owned(),
-                    ));
-                }
-                let kind = WitnessKind::Pda {
-                    nsk: secrets.nsk(),
-                    binding: *binding,
-                };
-                (kind, openings, BTreeSet::new())
-            }
-        };
-    let at = address(account);
-    let nullifier = match notes.account(at) {
+    let (key, signer_programs) = match &account.role {
+        Role::Spends(programs) => (
+            RegularKey::Authorized(secrets.ask()),
+            programs.iter().copied().collect(),
+        ),
+        Role::PaysFee => (RegularKey::FeeOnly(secrets.ask()), BTreeSet::new()),
+        Role::IsPaid => (RegularKey::Nullifying(secrets.nsk()), BTreeSet::new()),
+    };
+    let nullifier = match notes.account(account.account) {
         None => NullifierWitness::Init {
             commitment_root: root,
         },
         Some(pre) => {
-            let commitment = Commitment::new(&at, pre);
+            let commitment = Commitment::new(&account.account, pre);
             let membership_proof = proofs
                 .iter()
                 .find(|(known, _)| *known == commitment)
@@ -258,11 +220,11 @@ pub(super) fn witness(
         }
     };
     Ok(PrivateWitness {
-        vpk: keys.vpk,
+        vpk: secrets.keys().vpk,
         random_seed: *PublicAccountSecret::new_os_random().value(),
-        kind,
+        kind: WitnessKind::Regular(key),
         nullifier,
-        address_openings: openings.iter().copied().collect(),
+        address_openings: account.openings.iter().copied().collect(),
         signer_programs,
     })
 }
@@ -334,7 +296,7 @@ mod tests {
         let p = f.secrets.keys().account();
         let mut notes = Notes::default();
         notes
-            .record_fallback(&f.actions, &f.fallback, &f.secrets, &[p])
+            .record_fallback(&f.actions, &f.fallback, &[(p, &f.secrets)])
             .expect("the fallback's note opens");
         assert_eq!(notes.native(p).expect("a native balance"), 900);
     }
@@ -346,7 +308,7 @@ mod tests {
         let mut notes = Notes::default();
         assert!(
             notes
-                .record_fallback(&f.actions, &f.fallback, &f.secrets, &[p])
+                .record_fallback(&f.actions, &f.fallback, &[(p, &f.secrets)])
                 .is_err()
         );
         assert!(notes.account(p).is_none(), "nothing is recorded");
@@ -363,7 +325,7 @@ mod tests {
         };
         assert!(
             notes
-                .record_fallback(&f.actions, &stray, &f.secrets, &[p])
+                .record_fallback(&f.actions, &stray, &[(p, &f.secrets)])
                 .is_err()
         );
         assert!(notes.account(p).is_none(), "nothing is recorded");
@@ -376,7 +338,7 @@ mod tests {
         let mut notes = Notes::default();
         assert!(
             notes
-                .record_fallback(&f.actions, &f.fallback, &f.secrets, &[other])
+                .record_fallback(&f.actions, &f.fallback, &[(other, &f.secrets)])
                 .is_err()
         );
     }

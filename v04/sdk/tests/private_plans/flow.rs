@@ -1,527 +1,397 @@
-//! The private bid's flow: saved and resumed between steps, a refused bid still reshields, the
-//! native reshield follows a fresh read, a partly funded flow can be abandoned, a completed flow
-//! returns what spending each reshielded holding needs, a failed reshield stops with the one-time
-//! account and what it holds, an error leaves the caller the state, and neither a one-time account
-//! nor a spend of one private account is ever planned twice at once.
+//! The private bid's flow: a target that could not hold the collateral is refused before anything
+//! moves; saved and resumed between steps, a refused bid still brings everything back, a partly
+//! funded flow can be abandoned, a failed reshield stops with the one-time account and what is
+//! left, an error leaves the caller the state, and neither a one-time account nor a spend of one
+//! private account is ever planned twice at once.
 
 use lee::signature::PublicAccountSecret;
 use sdk::{
-    SdkError,
+    BidArgs, SdkError,
     private::{
         Action, Asset, BidOutcome, Completed, Event, Flight, FlowResult, FlowState, Funding, Held,
-        OneTime, PrivateHolder, PrivatePlan, Start, Step, Target, advance, plan_deshield,
-        plan_reshield,
+        OneTime, Start, Step, advance, plan_deshield,
     },
 };
-use token_core::TokenMsg;
 
 use super::{
-    NATIVE, PAID, RECEIVED, STABLE, deployment, inbox, key_set, read, start, start_args, step,
-    token_msg,
+    NATIVE, PAID, RECEIVED, STABLE, collateral_def, deployment, funded, inbox, read, ready, start,
+    start_args, step, target_keys,
 };
 
-/// What the one-time account's native balance is down to once it paid its token reshields' fees.
-const NATIVE_AFTER_FEES: u128 = 1_900;
+/// What the one-time account's native balance is down to once it paid for its two transactions.
+const NATIVE_LEFT: u128 = 2_000;
+const FILLED: BidOutcome = BidOutcome::Filled {
+    paid: PAID,
+    received: RECEIVED,
+};
+const NEVER_LANDED: BidOutcome = BidOutcome::Refused { code: None };
+/// What a filled bid leaves.
+const LEFT: Held = Held {
+    stable: STABLE - PAID,
+    collateral: RECEIVED,
+    native: NATIVE_LEFT,
+};
+/// What a refused bid leaves.
+const UNSPENT: Held = Held {
+    stable: STABLE,
+    collateral: 0,
+    native: NATIVE_LEFT,
+};
 
 fn reload(state: &FlowState) -> FlowState {
     FlowState::decode(&state.encode()).expect("the state decodes")
 }
 
-/// Lands both deshields and settles the bid with `outcome`; returns the state reading holdings.
-fn to_reshield(state: &FlowState, outcome: BidOutcome) -> FlowState {
-    let (state, _) = step(
-        &reload(state),
-        Event::Landed(Flight::Deshield(Asset::Native)),
-    );
-    let (state, _) = step(
-        &reload(&state),
-        Event::Landed(Flight::Deshield(Asset::Stable)),
-    );
-    let (state, action) = step(&reload(&state), Event::BidSettled(outcome));
+/// A funded flow whose bid did `outcome`, asking for a read.
+fn to_reshield(tag: u8, byte: u8, outcome: BidOutcome) -> FlowState {
+    let (state, action) = step(&funded(tag, byte), Event::BidSettled(outcome));
     assert_eq!(action, Action::ReadHoldings);
     state
 }
 
-/// The plan the flow `state` asks for when it asks to reshield `asset`.
-fn reshield_plan(state: &FlowState, asset: Asset) -> PrivatePlan {
-    let order = state.reshield(asset).expect("the flow stored the reshield");
-    let target = Target::Private(state.target.clone());
-    let plans = plan_reshield(
-        &deployment(),
-        &state.one_time,
-        &target,
-        std::slice::from_ref(order),
-        inbox(),
-    )
-    .expect("the reshield plans");
-    plans.into_iter().next().expect("one plan")
-}
-
-/// Runs a flow from its first action to the end, saved and resumed between every step; the
-/// one-time account pays its token reshields' fees from its native balance. Returns the final
-/// state, what completed, and every reshield plan sent.
-fn run_to_done(
-    state: &FlowState,
-    first: &Action,
-    outcome: BidOutcome,
-) -> (FlowState, Completed, Vec<PrivatePlan>) {
-    let f = state.one_time.account;
-    assert_eq!(*first, Action::Deshield(Asset::Native));
-    let (state, action) = step(
-        &reload(state),
-        Event::Landed(Flight::Deshield(Asset::Native)),
-    );
-    assert_eq!(action, Action::Deshield(Asset::Stable));
-    let (state, action) = step(
-        &reload(&state),
-        Event::Landed(Flight::Deshield(Asset::Stable)),
-    );
-    let Action::Bid(args) = action else {
-        panic!("{action:?}");
-    };
-    assert_eq!(args.bidder, f, "the one-time account bids");
-    assert_eq!(state.step, Step::Bid);
-    let (state, action) = step(&reload(&state), Event::BidSettled(outcome));
-    assert_eq!(action, Action::ReadHoldings);
-    assert_eq!(
-        state.step,
-        Step::Reshield,
-        "the reshield follows whatever the bid did"
-    );
-    let held = match outcome {
-        BidOutcome::Filled { paid, received } => Held {
-            stable: STABLE
-                .checked_sub(paid)
-                .expect("the bid pays at most the funding"),
-            collateral: received,
-            native: 2_000,
-        },
-        BidOutcome::Refused { .. } | BidOutcome::NotMade => Held {
-            stable: STABLE,
-            collateral: 0,
-            native: 2_000,
-        },
-    };
-    let mut sent = Vec::new();
-    let (mut state, mut action) = step(&reload(&state), read(held, 1));
-    while let Action::Reshield(asset) = action {
-        assert_ne!(
-            asset,
-            Asset::Native,
-            "no native reshield from the read before the fees"
-        );
-        sent.push(reshield_plan(&state, asset));
-        (state, action) = step(&reload(&state), Event::Landed(Flight::Reshield(asset)));
-    }
-    assert_eq!(
-        action,
-        Action::ReadHoldings,
-        "a fresh read after the token reshields"
-    );
-    let after_fees = Held {
-        native: NATIVE_AFTER_FEES,
-        ..Held::default()
-    };
-    let (state, action) = step(&reload(&state), read(after_fees, 2));
-    assert_eq!(action, Action::Reshield(Asset::Native));
-    let native = reshield_plan(&state, Asset::Native);
-    let lee::native_token::Message::Transfer { amount, .. } =
-        borsh::from_slice(&native.message).expect("a native message")
-    else {
-        panic!("not a native transfer");
-    };
-    assert_eq!(amount, NATIVE_AFTER_FEES, "what the fresh read found");
-    sent.push(native);
-    let (state, action) = step(
-        &reload(&state),
-        Event::Landed(Flight::Reshield(Asset::Native)),
-    );
-    assert_eq!(
-        action,
-        Action::ReadHoldings,
-        "a final read before reporting complete"
-    );
-    assert_ne!(state.step, Step::Done);
-    let (state, action) = step(&reload(&state), read(Held::default(), 3));
+/// The completed flow `action` finishes with.
+fn complete(action: Action) -> Completed {
     let Action::Finish(FlowResult::Complete(completed)) = action else {
         panic!("{action:?}");
     };
+    completed
+}
+
+/// Runs a flow from its first action to the end, saved and resumed between every step.
+fn run_to_done(tag: u8, byte: u8, outcome: BidOutcome, left: Held) -> (FlowState, Completed) {
+    let (state, action) = start(tag, byte, &[]).expect("the flow starts");
+    assert_eq!(action, Action::ReadTarget);
+    let landed = Event::Landed;
+    let expected = [
+        (Event::TargetHolds(None), Action::OpenTarget),
+        (landed(Flight::OpenTarget), Action::Deshield(Asset::Native)),
+        (landed(Flight::Deshield(Asset::Native)), Action::OpenHolding),
+        (landed(Flight::OpenHolding), Action::Deshield(Asset::Stable)),
+    ];
+    let mut state = state;
+    for (event, next) in expected {
+        let (after, action) = step(&reload(&state), event);
+        assert_eq!(action, next);
+        state = after;
+    }
+    let (state, action) = step(&reload(&state), landed(Flight::Deshield(Asset::Stable)));
+    let Action::Bid(args) = action else {
+        panic!("{action:?}");
+    };
+    assert_eq!(args.bidder, state.one_time.account);
+    let alias = target_keys(tag).account().blinded(&state.payout_opening());
+    assert_eq!(args.collateral_to, alias);
+    assert_eq!(state.step, Step::Bid);
+    let (state, action) = step(&reload(&state), Event::BidSettled(outcome));
+    assert_eq!(action, Action::ReadHoldings, "whatever the bid did");
+    let (mut state, mut action) = step(&reload(&state), read(left, 1));
+    while let Action::Reshield(asset) = action {
+        (state, action) = step(&reload(&state), Event::Landed(Flight::Reshield(asset)));
+    }
+    assert_eq!(action, Action::ReadHoldings, "a last read");
+    assert_ne!(state.step, Step::Done);
+    let (state, action) = step(&reload(&state), read(Held::default(), 2));
+    let completed = complete(action);
     assert_eq!(completed.outcome, outcome);
     assert_eq!(state.step, Step::Done);
-    (state, completed, sent)
+    (state, completed)
+}
+
+fn assets(completed: &Completed) -> Vec<(Asset, u128)> {
+    completed
+        .receipts
+        .iter()
+        .map(|receipt| (receipt.asset, receipt.amount))
+        .collect()
 }
 
 #[test]
 fn the_one_time_key_is_not_printed() {
-    let secret = [0x5A; 32];
-    let f = OneTime::from_secret(PublicAccountSecret::new(secret));
-    let mut args = start_args(37, 0x5A);
-    args.from = PrivateHolder {
-        keys: key_set(37).1,
-        owner_alias: Some([0x0A; 32]),
-    };
-    let (state, _) = FlowState::start(&deployment(), &args, &[]).expect("the flow starts");
+    let f = OneTime::from_secret(PublicAccountSecret::new([0x5A; 32]));
+    let (state, _) = start(37, 0x5A, &[]).expect("the flow starts");
     for printed in [format!("{f:?}"), format!("{f:#?}"), format!("{state:?}")] {
         assert!(!printed.contains(&"5a".repeat(8)), "{printed}");
         assert!(!printed.contains(&"90, ".repeat(8)), "{printed}");
-        assert!(
-            !printed.contains(&"10, ".repeat(8)),
-            "the owner alias: {printed}"
-        );
-        assert!(
-            printed.contains(&f.account.to_string()),
-            "names the account: {printed}"
-        );
+        assert!(printed.contains(&f.account.to_string()), "{printed}");
     }
 }
 
 #[test]
 fn flow_state_round_trips() {
-    let (state, _) = start(38, 0x38, &[]).expect("the flow starts");
-    let (state, _) = step(&state, Event::Landed(Flight::Deshield(Asset::Native)));
+    let state = funded(38, 0x38);
     let encoded = state.encode();
-    let decoded = FlowState::decode(&encoded).expect("the state decodes");
+    let decoded = reload(&state);
     assert_eq!(decoded, state);
     assert_eq!(decoded.one_time.key(), state.one_time.key());
     assert!(FlowState::decode(&[1, 2, 3]).is_err());
-    let mut retagged = encoded;
+    let mut retagged = encoded.clone();
     if let Some(first) = retagged.first_mut() {
         *first ^= 1;
     }
-    assert!(
-        FlowState::decode(&retagged).is_err(),
-        "another tag is refused"
-    );
-}
-
-#[test]
-fn a_filled_bid_completes_after_the_reshield() {
-    let (state, first) = start(39, 0x39, &[]).expect("the flow starts");
-    let outcome = BidOutcome::Filled {
-        paid: PAID,
-        received: RECEIVED,
-    };
-    let (done, completed, _) = run_to_done(&state, &first, outcome);
-    assert_eq!(done.outcome, Some(outcome));
-    let assets: Vec<Asset> = completed.receipts.iter().map(|r| r.asset).collect();
-    assert_eq!(
-        assets,
-        vec![Asset::Stable, Asset::Collateral, Asset::Native]
-    );
-}
-
-#[test]
-fn a_refused_bid_still_reshields() {
-    let (state, first) = start(40, 0x40, &[]).expect("the flow starts");
-    let outcome = BidOutcome::Refused { code: Some(6_001) };
-    let (done, completed, _) = run_to_done(&state, &first, outcome);
-    assert_eq!(done.outcome, Some(outcome));
-    let assets: Vec<Asset> = completed.receipts.iter().map(|r| r.asset).collect();
-    assert_eq!(assets, vec![Asset::Stable, Asset::Native]);
-}
-
-/// The native reshield is planned from a read made after the token reshields landed, whose fees
-/// the one-time account paid from its native balance, never from the read before them.
-#[test]
-fn the_native_reshield_follows_a_fresh_read() {
-    let (state, _) = start(47, 0x47, &[]).expect("the flow starts");
-    let state = to_reshield(&state, BidOutcome::Refused { code: None });
-    let before = Held {
-        stable: STABLE,
-        collateral: 0,
-        native: 2_000,
-    };
-    let (state, action) = step(&state, read(before, 1));
-    assert_eq!(action, Action::Reshield(Asset::Stable));
-    assert_eq!(
-        state.reshield(Asset::Native),
-        None,
-        "not drawn from the read before the fees"
-    );
-    let (state, action) = step(&state, Event::Landed(Flight::Reshield(Asset::Stable)));
-    assert_eq!(action, Action::ReadHoldings);
-    let after = Held {
-        native: NATIVE_AFTER_FEES,
-        ..Held::default()
-    };
-    let (state, action) = step(&state, read(after, 2));
-    assert_eq!(action, Action::Reshield(Asset::Native));
-    assert_eq!(
-        state.reshield(Asset::Native).map(|order| order.amount),
-        Some(NATIVE_AFTER_FEES)
-    );
-}
-
-/// After the flow is released, the receipts and the key set alone rebuild what spending each
-/// reshielded holding needs: its recorded owner (an alias of the key set's account) and its
-/// address, exactly as the reshield sent named them.
-#[test]
-fn a_completed_flow_returns_what_spending_each_holding_needs() {
-    let d = deployment();
-    let (state, first) = start(48, 0x48, &[]).expect("the flow starts");
-    let outcome = BidOutcome::Filled {
-        paid: PAID,
-        received: RECEIVED,
-    };
-    let (done, _, sent) = run_to_done(&state, &first, outcome);
-    let released = done
-        .release(&Held::default())
-        .expect("an empty, finished flow releases");
-    drop(done);
-    let keys = key_set(48).1;
-    for r in &released.receipts {
-        let holder = PrivateHolder {
-            keys: keys.clone(),
-            owner_alias: Some(r.owner_alias),
-        };
-        assert_eq!(holder.owner(), r.owner);
-        let plan = sent
-            .iter()
-            .find(|plan| plan.asset == r.asset)
-            .expect("a reshield was sent");
-        match r.asset {
-            Asset::Stable | Asset::Collateral => {
-                assert_eq!(keys.holding(d.token, r.owner, r.definition), r.holding);
-                let TokenMsg::TransferHeld {
-                    to,
-                    to_holding,
-                    amount,
-                    ..
-                } = token_msg(plan)
-                else {
-                    panic!("not a TransferHeld");
-                };
-                assert_eq!(
-                    (to, to_holding, amount),
-                    (r.owner, r.holding.blinded(&r.holding_alias), r.amount)
-                );
-            }
-            Asset::Native => assert_eq!(r.holding, keys.account()),
-        }
+    assert!(FlowState::decode(&retagged).is_err(), "another tag");
+    let mut old = encoded;
+    if let Some(version) = old.get_mut(7) {
+        *version = b'2';
     }
-    // The reshielded stablecoin can fund a later flow: its deshield debits that holding.
-    let stable = released
-        .receipts
-        .iter()
-        .find(|r| r.asset == Asset::Stable)
-        .expect("the stablecoin left after the bid");
-    assert_eq!(Some(stable.amount), STABLE.checked_sub(PAID));
-    let mut args = start_args(48, 0x49);
-    args.from = PrivateHolder {
-        keys,
-        owner_alias: Some(stable.owner_alias),
-    };
-    let (next, _) = FlowState::start(&d, &args, &[]).expect("a later flow starts");
-    let plans = plan_deshield(&d, &next, inbox(), inbox()).expect("the deshields plan");
-    let TokenMsg::TransferHeld { from_holding, .. } = token_msg(&plans.stable) else {
-        panic!("not a TransferHeld");
-    };
-    assert_eq!(from_holding, stable.holding);
+    assert!(FlowState::decode(&old).is_err(), "our own token's flows");
+}
+
+#[test]
+fn a_filled_bid_brings_back_what_it_left() {
+    let (done, completed) = run_to_done(39, 0x39, FILLED, LEFT);
+    assert_eq!(done.outcome, Some(FILLED));
+    let expected = [
+        (Asset::Collateral, RECEIVED),
+        (Asset::Stable, STABLE - PAID),
+        (Asset::Native, NATIVE_LEFT),
+    ];
+    assert_eq!(assets(&completed), expected);
+    let (p, q) = (done.from.account(), done.target.account());
+    let accounts: Vec<_> = completed.receipts.iter().map(|r| r.account).collect();
+    assert_eq!(accounts, [q, p, p]);
+}
+
+#[test]
+fn a_refused_bid_brings_everything_back() {
+    let outcome = BidOutcome::Refused { code: Some(6_001) };
+    let (_, completed) = run_to_done(40, 0x40, outcome, UNSPENT);
+    let expected = [(Asset::Stable, STABLE), (Asset::Native, NATIVE_LEFT)];
+    assert_eq!(assets(&completed), expected);
+}
+
+/// The engine cannot see what a private account holds, so the flow asks its owner first: a target
+/// that already holds the collateral is used, one that holds another token is refused.
+#[test]
+fn the_target_is_read_before_anything_moves() {
+    let state = ready(60, 0x60);
+    assert_eq!(state.in_flight, Some(Flight::Deshield(Asset::Native)));
+    let (state, action) = start(60, 0x61, &[]).expect("the flow starts");
+    assert_eq!(action, Action::ReadTarget);
+    let stable = Event::TargetHolds(Some(deployment().stable_def));
+    assert_eq!(
+        advance(&state, stable, &[]).err(),
+        Some(SdkError::TargetHoldsAnotherToken)
+    );
+    let refused = advance(&state, Event::Landed(Flight::OpenTarget), &[]);
+    assert!(matches!(refused, Err(SdkError::UnexpectedEvent(_))));
+    // An opening that did not land is not assumed: the target is read again.
+    let (state, _) = step(&state, Event::TargetHolds(None));
+    let (resumed, action) = step(&reload(&state), Event::Resume);
+    assert_eq!(action, Action::Confirm(Flight::OpenTarget));
+    let (state, action) = step(&resumed, Event::NotLanded(Flight::OpenTarget));
+    assert_eq!(action, Action::ReadTarget);
+    let (_, action) = step(&state, Event::TargetHolds(Some(collateral_def())));
+    assert_eq!(action, Action::Deshield(Asset::Native));
 }
 
 #[test]
 fn a_failed_reshield_is_pending_and_names_the_one_time_account() {
-    let (state, _) = start(41, 0x41, &[]).expect("the flow starts");
+    let state = to_reshield(41, 0x41, FILLED);
     let f = state.one_time.account;
-    let state = to_reshield(
-        &state,
-        BidOutcome::Filled {
-            paid: PAID,
-            received: RECEIVED,
-        },
-    );
-    let held = Held {
-        stable: STABLE
-            .checked_sub(PAID)
-            .expect("the bid pays at most the funding"),
-        collateral: RECEIVED,
-        native: 2_000,
-    };
-    let (state, action) = step(&state, read(held, 1));
-    assert_eq!(action, Action::Reshield(Asset::Stable));
-    let (state, _) = step(&state, Event::Landed(Flight::Reshield(Asset::Stable)));
-    let (state, action) = step(
-        &state,
-        Event::NotLanded(Flight::Reshield(Asset::Collateral)),
-    );
+    let (state, action) = step(&state, read(LEFT, 1));
+    assert_eq!(action, Action::Reshield(Asset::Collateral));
+    let landed = Event::Landed(Flight::Reshield(Asset::Collateral));
+    let (state, _) = step(&state, landed);
+    let failed = Event::NotLanded(Flight::Reshield(Asset::Stable));
+    let (state, action) = step(&state, failed);
     let Action::Finish(FlowResult::ReshieldPending(pending)) = action else {
         panic!("{action:?}");
     };
     assert_eq!(*pending, state);
     assert_eq!(pending.one_time.account, f);
-    let left = Held { stable: 0, ..held };
-    assert_eq!(pending.held, left, "what the one-time account still holds");
-    assert_eq!(pending.step, Step::Reshield);
+    let left = Held {
+        collateral: 0,
+        ..LEFT
+    };
+    assert_eq!(pending.held, left, "what is still left");
     let landed: Vec<Asset> = pending.receipts.iter().map(|r| r.asset).collect();
-    assert_eq!(landed, vec![Asset::Stable], "the receipt of what did land");
+    assert_eq!(landed, vec![Asset::Collateral]);
     // Its key stays until it is empty.
-    assert_eq!(
-        pending.release(&left).err(),
-        Some(SdkError::OneTimeNotEmpty {
-            account: f,
-            held: left
-        })
-    );
-    // Resuming reads the one-time account again and reshields what is left.
+    let kept = SdkError::OneTimeNotEmpty {
+        account: f,
+        held: left,
+    };
+    assert_eq!(pending.release(&left).err(), Some(kept));
+    // Resuming reads again and brings back what is left. A caller that knows only the publication
+    // log still sees the payout it claimed there: the flow does not claim it twice.
     let (state, action) = step(&pending, Event::Resume);
     assert_eq!(action, Action::ReadHoldings);
-    let (_, action) = step(&state, read(left, 2));
-    assert_eq!(action, Action::Reshield(Asset::Collateral));
+    let (state, action) = step(&state, read(LEFT, 2));
+    assert_eq!(action, Action::Reshield(Asset::Stable));
+    assert_eq!(state.held, left);
 }
 
 /// The process stops between steps; the saved state names the one-time account, its key and what
-/// it should hold; resuming finishes the flow; resuming a finished flow does nothing and says so.
+/// should be left; resuming finishes the flow; resuming a finished flow does nothing and says so.
 #[test]
 fn a_finished_flow_resumes_to_done_and_sends_nothing() {
-    let (state, _) = start(42, 0x42, &[]).expect("the flow starts");
-    let (state, _) = step(&state, Event::Landed(Flight::Deshield(Asset::Native)));
-    let (state, _) = step(&state, Event::Landed(Flight::Deshield(Asset::Stable)));
-    let resumed = reload(&state);
-    assert_eq!(
-        resumed.one_time.key(),
-        &PublicAccountSecret::new([0x42; 32])
-    );
-    assert_eq!(
-        resumed.held,
-        Held {
-            stable: STABLE,
-            collateral: 0,
-            native: NATIVE
-        }
-    );
+    let resumed = reload(&funded(42, 0x42));
+    let key = PublicAccountSecret::new([0x42; 32]);
+    assert_eq!(resumed.one_time.key(), &key);
+    let expected = Held {
+        stable: STABLE,
+        collateral: 0,
+        native: NATIVE,
+    };
+    assert_eq!(resumed.held, expected);
     // Resuming does not resend the bid: it asks whether the one in flight landed.
     let (resumed, action) = step(&resumed, Event::Resume);
     assert_eq!(action, Action::Confirm(Flight::Bid));
-    let outcome = BidOutcome::Filled {
-        paid: STABLE,
-        received: RECEIVED,
-    };
-    let (resumed, _) = step(&resumed, Event::BidSettled(outcome));
+    let (resumed, _) = step(&resumed, Event::BidSettled(FILLED));
     let (resumed, action) = step(&reload(&resumed), Event::Resume);
     assert_eq!(action, Action::ReadHoldings);
     let won = Held {
-        stable: 0,
         collateral: RECEIVED,
-        native: 0,
+        ..Held::default()
     };
     let (resumed, action) = step(&resumed, read(won, 1));
     assert_eq!(action, Action::Reshield(Asset::Collateral));
-    let (resumed, _) = step(&resumed, Event::Landed(Flight::Reshield(Asset::Collateral)));
+    let landed = Event::Landed(Flight::Reshield(Asset::Collateral));
+    let (resumed, _) = step(&resumed, landed);
     let (done, action) = step(&resumed, read(Held::default(), 2));
-    let Action::Finish(FlowResult::Complete(completed)) = action else {
-        panic!("{action:?}");
-    };
+    let completed = complete(action);
 
     let saved = done.encode();
     let (again, action) = step(&reload(&done), Event::Resume);
-    assert_eq!(
-        action,
-        Action::AlreadyDone(completed.clone()),
-        "nothing is sent"
-    );
+    assert_eq!(action, Action::AlreadyDone(completed.clone()));
     assert_eq!(again.encode(), saved, "the state does not move");
     assert_eq!(again.release(&Held::default()), Ok(completed));
 }
 
-/// A flow whose stablecoin deshield never lands can be abandoned: what reached the one-time
-/// account is reshielded, and the result says the bid was not made.
+/// A bidder can fund the one-time account before it knows the auction, and choose it any time
+/// before the bid. What the payout is recognised by follows; the payee, the bidder and the
+/// collateral do not change.
 #[test]
-fn a_partly_funded_flow_can_be_abandoned() {
-    let (state, _) = start(49, 0x4A, &[]).expect("the flow starts");
-    let (state, action) = step(&state, Event::Landed(Flight::Deshield(Asset::Native)));
-    assert_eq!(action, Action::Deshield(Asset::Stable));
-    assert_eq!(
-        state.held.native, NATIVE,
-        "the native deshield reached the one-time account"
-    );
-    let (state, action) = step(&state, Event::NotLanded(Flight::Deshield(Asset::Stable)));
-    assert_eq!(action, Action::Deshield(Asset::Stable));
-    let (state, action) = step(&state, Event::Abandon);
-    assert_eq!(action, Action::ReadHoldings);
-    assert_eq!(
-        (state.step, state.outcome),
-        (Step::Reshield, Some(BidOutcome::NotMade))
-    );
-    let funded = Held {
-        native: NATIVE,
-        ..Held::default()
+fn the_auction_can_be_chosen_after_the_funding() {
+    let (new, _) = start(62, 0x64, &[]).expect("the flow starts");
+    let later = BidArgs {
+        position: super::id(0x60),
+        nonce: 9,
+        max_debt_in: PAID / 2,
+        min_collateral_out: 1,
+        ..super::bid()
     };
-    let (state, action) = step(&state, read(funded, 1));
-    assert_eq!(action, Action::Reshield(Asset::Native));
-    let (state, _) = step(&state, Event::Landed(Flight::Reshield(Asset::Native)));
-    let (_, action) = step(&state, read(Held::default(), 2));
-    let Action::Finish(FlowResult::Complete(completed)) = action else {
-        panic!("{action:?}");
-    };
-    assert_eq!(completed.outcome, BidOutcome::NotMade);
-    assert_eq!(completed.receipts.len(), 1);
-
-    // Abandoned before anything landed: nothing to return.
-    let (state, _) = start(49, 0x4B, &[]).expect("the flow starts");
-    let (state, _) = step(&state, Event::Abandon);
-    let (_, action) = step(&state, read(Held::default(), 1));
-    assert_eq!(
-        action,
-        Action::Finish(FlowResult::Complete(Completed {
-            outcome: BidOutcome::NotMade,
-            receipts: Vec::new(),
-        }))
-    );
+    for state in [new, ready(62, 0x64), funded(62, 0x64)] {
+        let aimed = state.aim(later).expect("before the bid");
+        let kept = BidArgs {
+            bidder: state.bid.bidder,
+            collateral_to: state.bid.collateral_to,
+            ..later
+        };
+        assert_eq!(aimed.bid, kept);
+        let unaimed = FlowState {
+            bid: state.bid,
+            ..aimed.clone()
+        };
+        assert_eq!(unaimed, state, "nothing else moves");
+        let other = BidArgs {
+            collateral_def: deployment().stable_def,
+            ..later
+        };
+        assert_eq!(
+            state.aim(other).err(),
+            Some(SdkError::TargetHoldsAnotherToken)
+        );
+    }
+    let settled = to_reshield(62, 0x64, FILLED);
+    let refused = settled.aim(later);
+    assert!(matches!(refused, Err(SdkError::UnexpectedEvent(_))));
 }
 
-/// The stablecoin deshield cannot be reported landed while the native one is unsettled.
+/// A bid reported as never landed whose payout is there landed after all: the outcome says so.
+#[test]
+fn a_late_bid_corrects_the_outcome() {
+    let state = to_reshield(61, 0x62, NEVER_LANDED);
+    let (state, action) = step(&state, read(LEFT, 1));
+    assert_eq!(action, Action::Reshield(Asset::Collateral));
+    assert_eq!(state.outcome, Some(FILLED));
+    // The engine's own refusal is not corrected by a payout that cannot be its bid's.
+    let refused = BidOutcome::Refused { code: Some(6_001) };
+    let (state, _) = step(&to_reshield(61, 0x63, refused), read(LEFT, 1));
+    assert_eq!(state.outcome, Some(refused));
+}
+
+/// A flow whose funding never completes can be abandoned at any point before the bid: what
+/// reached the one-time account comes back, and the result says the bid was not made.
+#[test]
+fn a_partly_funded_flow_can_be_abandoned() {
+    let state = ready(49, 0x4A);
+    let (state, action) = step(&state, Event::Landed(Flight::Deshield(Asset::Native)));
+    assert_eq!(action, Action::OpenHolding);
+    let (unopened, _) = step(&state, Event::Abandon);
+    let (state, _) = step(&state, Event::Landed(Flight::OpenHolding));
+    let missed = Event::NotLanded(Flight::Deshield(Asset::Stable));
+    let (state, action) = step(&state, missed);
+    assert_eq!(action, Action::Deshield(Asset::Stable), "sent again");
+    let (state, action) = step(&state, Event::Abandon);
+    assert_eq!(action, Action::ReadHoldings);
+    for state in [unopened, state] {
+        assert_eq!(
+            (state.step, state.outcome),
+            (Step::Reshield, Some(BidOutcome::NotMade))
+        );
+        let left = Held {
+            native: NATIVE,
+            ..Held::default()
+        };
+        let (state, action) = step(&state, read(left, 1));
+        assert_eq!(action, Action::Reshield(Asset::Native));
+        let landed = Event::Landed(Flight::Reshield(Asset::Native));
+        let (state, _) = step(&state, landed);
+        let completed = complete(step(&state, read(Held::default(), 2)).1);
+        assert_eq!(completed.outcome, BidOutcome::NotMade);
+        assert_eq!(assets(&completed), [(Asset::Native, NATIVE)]);
+    }
+    // Abandoned before anything landed: nothing to return.
+    let (state, _) = step(&ready(49, 0x4B), Event::Abandon);
+    let completed = complete(step(&state, read(Held::default(), 1)).1);
+    assert!(completed.receipts.is_empty());
+}
+
+/// The stablecoin deshield cannot be reported landed while the native one is unsettled, and `F`
+/// is not paid the stablecoin before it is a holding.
 #[test]
 fn a_second_private_spend_waits_for_the_first() {
-    let (state, first) = start(43, 0x43, &[]).expect("the flow starts");
-    assert_eq!(first, Action::Deshield(Asset::Native));
+    let state = ready(43, 0x43);
+    let early = Event::Landed(Flight::Deshield(Asset::Stable));
     assert_eq!(
-        advance(&state, Event::Landed(Flight::Deshield(Asset::Stable)), &[]).err(),
+        advance(&state, early, &[]).err(),
         Some(SdkError::PrivateSpendPending)
     );
     let (state, action) = step(&state, Event::Resume);
     assert_eq!(action, Action::Confirm(Flight::Deshield(Asset::Native)));
-    let (_, action) = step(&state, Event::NotLanded(Flight::Deshield(Asset::Native)));
-    assert_eq!(
-        action,
-        Action::Deshield(Asset::Native),
-        "an unsettled spend is sent again"
-    );
+    let missed = Event::NotLanded(Flight::Deshield(Asset::Native));
+    let (state, action) = step(&state, missed);
+    assert_eq!(action, Action::Deshield(Asset::Native), "sent again");
+    let (state, action) = step(&state, Event::Landed(Flight::Deshield(Asset::Native)));
+    assert_eq!(action, Action::OpenHolding);
+    let (state, action) = step(&state, Event::Resume);
+    assert_eq!(action, Action::Confirm(Flight::OpenHolding));
+    let (_, action) = step(&state, Event::NotLanded(Flight::OpenHolding));
+    assert_eq!(action, Action::OpenHolding, "sent again");
 }
 
 /// While one flow's spend of a private account is unsettled, another flow cannot emit a spend of
-/// that account at any point it emits one: starting, the next deshield, a resend, a resume, the
-/// native reshield. The refused flow keeps its state and goes on once the spend settles.
+/// that account at any point it emits one: opening the target, a deshield, a resend, a resume,
+/// any reshield. The refused flow keeps its state and goes on once the spend settles.
 #[test]
 fn a_second_flow_waits_for_an_unsettled_spend_at_every_emission() {
-    let p = key_set(50).1.account();
     let blocked = Some(SdkError::PrivateSpendPending);
-    // Flow A, from and to key set 50, with its native reshield in flight.
-    let (a, _) = start(50, 0x50, &[]).expect("flow A starts");
-    let a = to_reshield(&a, BidOutcome::Refused { code: None });
-    let a_reading = a.clone();
-    let (a, action) = step(
-        &a,
-        read(
-            Held {
-                native: 100,
-                ..Held::default()
-            },
-            1,
-        ),
-    );
-    assert_eq!(action, Action::Reshield(Asset::Native));
-    assert_eq!(a.pending_spend(), Some(p));
+    // Flow A, with its claim in flight: it spends both of the bidder's accounts.
+    let a_reading = to_reshield(50, 0x50, FILLED);
+    let (a, action) = step(&a_reading, read(LEFT, 1));
+    assert_eq!(action, Action::Reshield(Asset::Collateral));
+    let both = vec![a.from.account(), a.target.account()];
+    assert_eq!(a.pending_spends(), both);
     let others = std::slice::from_ref(&a);
 
-    assert_eq!(start(50, 0x51, others).err(), blocked, "starting");
-    // Flow B, from the same key set, with its native deshield in flight.
-    let (b, _) = start(50, 0x52, &[]).expect("flow B starts alone");
-    let next = Event::Landed(Flight::Deshield(Asset::Native));
-    assert_eq!(
-        advance(&b, next, others).err(),
-        blocked,
-        "the next deshield"
-    );
+    // Flow B, from the same key sets.
+    let (b_new, _) = start(50, 0x51, others).expect("a flow starts with a read");
+    for held in [None, Some(collateral_def())] {
+        let refused = advance(&b_new, Event::TargetHolds(held), others);
+        assert_eq!(refused.err(), blocked, "{held:?}");
+    }
+    let (b, _) = step(&b_new, Event::TargetHolds(Some(collateral_def())));
     let resend = Event::NotLanded(Flight::Deshield(Asset::Native));
     assert_eq!(advance(&b, resend, others).err(), blocked, "a resend");
     let idle = FlowState {
@@ -533,62 +403,60 @@ fn a_second_flow_waits_for_an_unsettled_spend_at_every_emission() {
         blocked,
         "a resume"
     );
-    let b_reading = to_reshield(&b, BidOutcome::Refused { code: None });
-    let native_only = read(
-        Held {
-            native: 100,
-            ..Held::default()
-        },
-        2,
-    );
+    // `F`'s own transactions spend nothing private.
+    let landed = Event::Landed(Flight::Deshield(Asset::Native));
+    let (opening, action) = advance(&b, landed, others).expect("F opens its holding");
+    assert_eq!(action, Action::OpenHolding);
+    assert!(opening.pending_spends().is_empty());
+    let opened = Event::Landed(Flight::OpenHolding);
     assert_eq!(
-        advance(&b_reading, native_only, others).err(),
+        advance(&opening, opened, others).err(),
         blocked,
-        "the native reshield"
+        "the next deshield"
     );
-    // And the other way: A cannot emit its native reshield while B's deshield is in flight.
+    let b_reading = to_reshield(50, 0x52, NEVER_LANDED);
     assert_eq!(
-        advance(&a_reading, native_only, std::slice::from_ref(&b)).err(),
+        advance(&b_reading, read(UNSPENT, 2), others).err(),
+        blocked,
+        "a reshield"
+    );
+    // And the other way: A cannot claim while B's deshield is in flight.
+    assert_eq!(
+        advance(&a_reading, read(LEFT, 1), std::slice::from_ref(&b)).err(),
         blocked
     );
 
-    // B was refused with its state intact; once A's spend settles, B goes on.
-    let (a, _) = step(&a, Event::Landed(Flight::Reshield(Asset::Native)));
-    let (_, action) = advance(&b, next, std::slice::from_ref(&a)).expect("B goes on");
+    // B was refused with its state intact; once A's spends settle, B goes on.
+    let mut a = a;
+    for asset in Asset::RESHIELD_ORDER {
+        (a, _) = step(&a, Event::Landed(Flight::Reshield(asset)));
+    }
+    let (_, action) = advance(&opening, opened, std::slice::from_ref(&a)).expect("B goes on");
     assert_eq!(action, Action::Deshield(Asset::Stable));
 }
 
 /// An error from `advance` leaves the caller holding the state, unchanged and usable.
 #[test]
 fn an_error_leaves_the_caller_holding_the_state() {
-    let (state, _) = start(51, 0x53, &[]).expect("the flow starts");
+    let state = ready(51, 0x53);
     let saved = state.encode();
     let refused = advance(&state, Event::BidSettled(BidOutcome::NotMade), &[]);
     assert!(matches!(refused, Err(SdkError::UnexpectedEvent(_))));
     assert_eq!(state.encode(), saved);
     let (_, action) = step(&state, Event::Landed(Flight::Deshield(Asset::Native)));
-    assert_eq!(action, Action::Deshield(Asset::Stable));
+    assert_eq!(action, Action::OpenHolding);
 }
 
 #[test]
 fn a_one_time_account_is_never_planned_twice() {
     let d = deployment();
-    let (state, first) = start(44, 0x45, &[]).expect("the flow starts");
-    let f = state.one_time.account;
-    let (done, _, _) = run_to_done(&state, &first, BidOutcome::Refused { code: None });
-    assert_eq!(
-        plan_deshield(&d, &done, inbox(), inbox()).err(),
-        Some(SdkError::OneTimeReused(f))
-    );
-    assert_eq!(
-        advance(&done, Event::Landed(Flight::Deshield(Asset::Native)), &[]).err(),
-        Some(SdkError::OneTimeReused(f))
-    );
+    let (done, _) = run_to_done(44, 0x45, NEVER_LANDED, UNSPENT);
+    let reused = Some(SdkError::OneTimeReused(done.one_time.account));
+    assert_eq!(plan_deshield(&d, &done, inbox(), inbox()).err(), reused);
+    let landed = Event::Landed(Flight::Deshield(Asset::Native));
+    assert_eq!(advance(&done, landed, &[]).err(), reused);
     // A new flow with the same one-time account is refused, whatever its source.
-    assert_eq!(
-        start(45, 0x45, std::slice::from_ref(&done)).err(),
-        Some(SdkError::OneTimeReused(f))
-    );
+    assert_eq!(start(45, 0x45, std::slice::from_ref(&done)).err(), reused);
 }
 
 #[test]
@@ -616,12 +484,13 @@ fn a_flow_never_plans_a_zero_deshield() {
 }
 
 /// Random bytes used before are refused where a flow stores what they draw: a start whose seed is
-/// another flow's, and a read whose aliases this flow or another already stored.
+/// another flow's, and a read whose aliases this flow or another already stored. Another flow's
+/// seed would also draw the alias that flow's collateral is paid to.
 #[test]
 fn reused_randomness_is_refused() {
     let (a, _) = start(53, 0x54, &[]).expect("flow A starts");
     let mut args = start_args(54, 0x55);
-    args.entropy = a.deshield_seed;
+    args.entropy = a.seed;
     assert_eq!(
         FlowState::start(&deployment(), &args, std::slice::from_ref(&a)).err(),
         Some(SdkError::EntropyReused("a new flow"))
@@ -630,90 +499,66 @@ fn reused_randomness_is_refused() {
     args.entropy = [0x77; 32];
     FlowState::start(&deployment(), &args, std::slice::from_ref(&a)).expect("fresh bytes start");
 
-    let a = to_reshield(&a, BidOutcome::Refused { code: None });
-    let held = Held {
-        stable: STABLE,
-        collateral: 0,
-        native: 2_000,
-    };
-    let (a, _) = step(&a, read(held, 9));
-    let (a, _) = step(&a, Event::Landed(Flight::Reshield(Asset::Stable)));
-    let native = Held {
-        native: NATIVE_AFTER_FEES,
-        ..Held::default()
-    };
-    // Same bytes as the last read: the stablecoin's receipt names that read's aliases. The
-    // native alias would differ, so a read of the stablecoin again is what repeats.
-    let again = advance(&a, read(held, 9), &[]).err();
-    assert_eq!(
-        again,
-        Some(SdkError::EntropyReused("a read of the one-time account"))
-    );
+    let reused = Some(SdkError::EntropyReused("a read of the one-time account"));
+    let a = to_reshield(53, 0x54, NEVER_LANDED);
+    let (mut a, _) = step(&a, read(UNSPENT, 9));
+    for asset in [Asset::Stable, Asset::Native] {
+        (a, _) = step(&a, Event::Landed(Flight::Reshield(asset)));
+    }
+    // More money arrives: the same bytes would send it to an alias a receipt already names.
+    assert_eq!(advance(&a, read(UNSPENT, 9), &[]).err(), reused);
     // Another flow reading with bytes whose aliases A stored is refused too.
-    let (b, _) = start(55, 0x56, &[]).expect("flow B starts");
-    let b = to_reshield(&b, BidOutcome::Refused { code: None });
-    let refused = advance(&b, read(held, 9), std::slice::from_ref(&a)).err();
-    assert_eq!(
-        refused,
-        Some(SdkError::EntropyReused("a read of the one-time account"))
-    );
-    let (_, action) = step(&a, read(native, 10));
-    assert_eq!(action, Action::Reshield(Asset::Native));
+    let b = to_reshield(55, 0x56, NEVER_LANDED);
+    let refused = advance(&b, read(UNSPENT, 9), std::slice::from_ref(&a));
+    assert_eq!(refused.err(), reused);
+    let (_, action) = step(&a, read(UNSPENT, 10));
+    assert_eq!(action, Action::Reshield(Asset::Stable));
 }
 
-/// A reshield reported not landed that lands after all keeps its receipt: the next read finds
-/// the asset gone from the one-time account and records it under the aliases it was sent with.
+/// A reshield reported not landed that lands after all keeps its receipt: the next read finds the
+/// asset gone and records it under the alias it was sent with.
 #[test]
 fn a_reshield_that_lands_after_all_keeps_its_receipt() {
-    let (state, _) = start(56, 0x57, &[]).expect("the flow starts");
-    let state = to_reshield(
-        &state,
-        BidOutcome::Filled {
-            paid: PAID,
-            received: RECEIVED,
-        },
-    );
-    let held = Held {
-        stable: STABLE
-            .checked_sub(PAID)
-            .expect("the bid pays at most the funding"),
-        collateral: RECEIVED,
-        native: 2_000,
-    };
-    let (state, _) = step(&state, read(held, 1));
-    let sent = state
-        .reshield(Asset::Stable)
-        .expect("a stablecoin reshield")
-        .clone();
-    let (pending, _) = step(&state, Event::NotLanded(Flight::Reshield(Asset::Stable)));
+    let state = to_reshield(56, 0x57, NEVER_LANDED);
+    let (state, _) = step(&state, read(UNSPENT, 1));
+    let sent = state.reshield(Asset::Stable).expect("drawn").clone();
+    let missed = Event::NotLanded(Flight::Reshield(Asset::Stable));
+    let (pending, _) = step(&state, missed);
     let (pending, action) = step(&pending, Event::Resume);
     assert_eq!(action, Action::ReadHoldings);
     // It landed after all: no stablecoin on the one-time account any more.
-    let landed_late = Held { stable: 0, ..held };
+    let landed_late = Held {
+        stable: 0,
+        ..UNSPENT
+    };
     let (state, action) = step(&pending, read(landed_late, 2));
-    assert_eq!(action, Action::Reshield(Asset::Collateral));
+    assert_eq!(action, Action::Reshield(Asset::Native));
     let [late] = state.receipts.as_slice() else {
         panic!("one receipt: {:?}", state.receipts);
     };
-    assert_eq!(late.asset, Asset::Stable);
     assert_eq!(
-        (late.owner_alias, late.amount),
-        (sent.owner_alias, sent.amount)
+        (late.asset, late.alias, late.amount),
+        (Asset::Stable, sent.alias, sent.amount)
     );
-    // Still there: drawn again with fresh aliases, and no receipt.
-    let (state, _) = step(&pending, read(held, 3));
+    // Still there: drawn again with a fresh alias, and no receipt.
+    let (state, _) = step(&pending, read(UNSPENT, 3));
     assert!(state.receipts.is_empty());
     let redrawn = state.reshield(Asset::Stable).expect("drawn again");
-    assert_ne!(redrawn.owner_alias, sent.owner_alias);
+    assert_ne!(redrawn.alias, sent.alias);
 }
 
 #[test]
-fn a_deshield_on_another_deployment_is_refused() {
-    let (state, _) = start(58, 0x58, &[]).expect("the flow starts");
+fn a_plan_on_another_deployment_is_refused() {
+    let state = ready(58, 0x58);
     let mut other = deployment();
     other.token = lee::AccountId::new([0x71; 32]);
+    let refused = Some(SdkError::DeploymentMismatch);
     assert_eq!(
         plan_deshield(&other, &state, inbox(), inbox()).err(),
-        Some(SdkError::DeploymentMismatch)
+        refused
     );
+    let opened = sdk::private::plan_open_target(&other, &state, inbox());
+    assert_eq!(opened.err(), refused);
+    let opened = sdk::private::plan_open_holding(&other, &state);
+    assert_eq!(opened.err(), refused);
 }

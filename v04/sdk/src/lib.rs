@@ -72,12 +72,17 @@ pub enum SdkError {
     MissingBlock(u64),
     /// A reshield must go to a private target (PRIV2).
     ReshieldTargetPublic,
+    /// The collateral's target is the account that funds the bid; an account holds one token.
+    TargetIsSource,
+    /// The target holds another token: a payment of the collateral to it could never be claimed.
+    TargetHoldsAnotherToken,
     /// This one-time account was already used for a flow; it is never used again.
     OneTimeReused(lee::AccountId),
     /// A spend of the same private account is still to settle; a second one waits for it. The
     /// account is not carried, so neither the message nor `Debug` names it.
     PrivateSpendPending,
-    /// The one-time account may still hold something: its key is kept.
+    /// The one-time account may still hold something, or the collateral is not claimed: its key and
+    /// the flow's state are kept.
     OneTimeNotEmpty {
         account: lee::AccountId,
         held: private::Held,
@@ -117,6 +122,14 @@ impl fmt::Display for SdkError {
             ),
             Self::MissingBlock(id) => write!(f, "the node did not return block {id}"),
             Self::ReshieldTargetPublic => write!(f, "a reshield must go to a private target"),
+            Self::TargetIsSource => write!(
+                f,
+                "the collateral needs a private account of its own: an account holds one token"
+            ),
+            Self::TargetHoldsAnotherToken => write!(
+                f,
+                "the private target holds another token and could never claim the collateral"
+            ),
             Self::OneTimeReused(account) => {
                 write!(f, "the one-time account {account} was already used")
             }
@@ -125,7 +138,7 @@ impl fmt::Display for SdkError {
             }
             Self::OneTimeNotEmpty { account, held } => write!(
                 f,
-                "the one-time account {account} may still hold something ({held:?}); keep its key"
+                "the flow of the one-time account {account} left something ({held:?}); keep its state"
             ),
             Self::ZeroAmount(what) => write!(f, "{what} would move nothing"),
             Self::UnexpectedEvent(what) => write!(f, "unexpected in the private bid flow: {what}"),

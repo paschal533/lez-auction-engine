@@ -2,31 +2,40 @@
 //! privately funds a one-time public account `F`, `F` places the ordinary public bid, and
 //! everything `F` then holds goes back to private holdings of the bidder's key set.
 //!
-//! Three steps and five to six transactions (ADR-087; `docs/spikes/S11.md`, rulings R14-1 to
-//! R14-3): a native deshield (fee money for `F`) and a token deshield (the stablecoin), one after
-//! the other since both spend the bidder's private account, each paying its fee into the fee inbox
-//! inside its proof; the public bid, signed and paid by `F`; and one reshield per asset `F` holds
-//! (two or three), each to a fresh owner alias and holding alias of the bidder's key set, drawn at
-//! random and returned as a [`Receipt`] the caller must keep with the key set: without it the
-//! reshielded holding cannot be spent.
+//! Private accounts on upstream's token (ADR-093): an account holds one definition, so the bidder
+//! brings two key sets. `P` holds its native money and its stablecoin, `Q` the collateral it wins.
+//! `F` is one public account.
+//!
+//! The steps, each one transaction:
+//! 0. `Q` becomes a collateral holding, if it is not one yet. This shows the collateral's
+//!    definition and an alias, so do it long before a bid. An account that holds another token is
+//!    refused before anything moves: what the engine paid it could never be claimed.
+//! 1. The native deshield: money for `F`'s own two transactions.
+//! 2. `F` becomes a stablecoin holding: a public transaction, signed and paid by `F`.
+//! 3. The stablecoin deshield, which also binds a fresh alias of `Q`, so that a public transaction
+//!    can pay it.
+//! 4. The public bid, signed and paid by `F`. The engine pays the collateral to `Q`'s alias: it
+//!    never sits on a public account. The credit waits in the chain's publication log.
+//! 5. The claim: `Q` receives that credit. It names neither the alias, nor `F`, nor the auction.
+//! 6. The stablecoin the bid did not spend goes back to `P` under a fresh alias, then `F`'s native
+//!    money under another.
+//!
+//! Every proof pays its fee inside itself, from `P`. Spending what came back needs the key sets
+//! and nothing else; a [`Receipt`] is a record of it.
 //!
 //! [`plan`] builds the privacy-preserving transactions as [`PrivatePlan`]s: what a prover needs,
-//! with no proof or note in them. A plan is still a secret until its transaction has settled: it
-//! names the bidder's private account next to `F` and carries the sender presentations, openings
-//! and aliases that unlink the two, which the settled transaction shows only blinded. [`flow`] is
-//! the resumable state machine that orders them; it does no I/O.
-//!
-//! These are our token's private holdings (ADR-062, ADR-087). They are not valid against the
-//! engine on upstream's token until Plan 16 step 7: a one-time account here holds stablecoin and
-//! collateral at once, which upstream's token cannot represent.
+//! with no proof or note in them. A plan is a secret until its transaction has settled: it names
+//! the bidder's private accounts next to `F` and carries the factors that unlink them, which the
+//! settled transaction shows only blinded. [`flow`] is the resumable state machine that orders
+//! them; it does no I/O.
 //!
 //! No `Debug` output and no error text of this module prints a key, a seed, random bytes, an
-//! alias, an opening, a presentation or the bidder's private account.
+//! alias's factor, an opening, a presentation or a private account.
 //!
 //! What this hides, and what it does not: an observer does not see which private owner funded
-//! `F`, nor who holds the collateral afterwards. Every amount is public (the deshields, the bid,
-//! the reshields), and so is their timing: an observer can match a deshield to a bid by amount
-//! and time. `F` bid, what it won, and that it reshielded, are public too.
+//! `F`, nor who holds the collateral afterwards. Every amount is public, and so is its timing: an
+//! observer can match a deshield to a bid by amount and time. `F`'s bid, what it won, the alias it
+//! was paid to and what `F` sent back are public too.
 
 mod debug;
 pub mod flow;
@@ -36,22 +45,22 @@ use std::fmt;
 
 use borsh::{BorshDeserialize, BorshSerialize};
 use lee::{
-    AccountId, Actor, PublicAccountEvidence, SenderPresentation,
+    AccountId, Actor, MessageBody, PublicAccountEvidence, SenderPresentation,
     signature::{PublicAccountSecret, initial_key, public_account_id},
 };
-use lee_core::{NullifierPublicKey, encryption::ViewingPublicKey, program::PdaSeed};
-use token_core::private_holding;
+use lee_core::{NullifierPublicKey, encryption::ViewingPublicKey};
 
 use crate::BidArgs;
 
 pub use flow::{FlowState, advance};
 pub use plan::{
-    Deshields, Receipt, Reshield, draw_reshields, plan_deshield, plan_reshield, receipt,
+    Deshields, Receipt, Reshield, draw_reshields, payout, plan_deshield, plan_open_holding,
+    plan_open_private, plan_open_target, plan_private_bid, plan_reshield, receipt,
 };
 
 /// The public halves of a private key set: its nullifier and viewing public keys. They fix the
-/// key set's regular private account and every private holding it can hold; the secrets that
-/// spend them stay with the prover. `Debug` prints none of it.
+/// key set's private account; the secrets that spend it stay with the prover. `Debug` prints none
+/// of it.
 #[derive(Clone, PartialEq, Eq, BorshSerialize, BorshDeserialize)]
 pub struct PrivateKeys {
     pub npk: NullifierPublicKey,
@@ -59,58 +68,16 @@ pub struct PrivateKeys {
 }
 
 impl PrivateKeys {
-    /// The key set's regular private account `P`.
+    /// The key set's private account. On upstream's token it is itself the holding of the one
+    /// definition it was initialised for.
     #[must_use]
     pub fn account(&self) -> AccountId {
         AccountId::for_regular_private_account(&self.npk, &self.vpk)
     }
-
-    /// The private holding of `definition` recorded to `owner` under this key set.
-    #[must_use]
-    pub fn holding(&self, token: AccountId, owner: AccountId, definition: AccountId) -> AccountId {
-        private_holding(token, owner, definition, &self.npk, &self.vpk)
-    }
 }
 
-/// Where the bidder's private stablecoin sits: the holding of its key set recorded to its
-/// regular account `P` (`owner_alias: None`) or to an alias `P.blinded(k)` (`Some(k)`, the shape a
-/// reshield leaves). `Debug` does not print the alias.
-#[derive(Clone, PartialEq, Eq, BorshSerialize, BorshDeserialize)]
-pub struct PrivateHolder {
-    pub keys: PrivateKeys,
-    pub owner_alias: Option<[u8; 32]>,
-}
-
-impl PrivateHolder {
-    /// The owner the holding records.
-    #[must_use]
-    pub fn owner(&self) -> AccountId {
-        let account = self.keys.account();
-        self.owner_alias
-            .map_or(account, |alias| account.blinded(&alias))
-    }
-
-    /// How the owner's token actor presents itself to the holding: as the owner it records.
-    #[must_use]
-    pub const fn owner_presentation(&self) -> SenderPresentation {
-        match self.owner_alias {
-            None => SenderPresentation::Canonical,
-            Some(alias) => SenderPresentation::Blinded(alias),
-        }
-    }
-}
-
-impl fmt::Debug for PrivateHolder {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.debug_struct("PrivateHolder")
-            .field("keys", &self.keys)
-            .field("aliased", &self.owner_alias.is_some())
-            .finish_non_exhaustive()
-    }
-}
-
-/// Where a reshield sends what `F` holds. Only a private target is accepted (PRIV2): the bidder's
-/// own key set, under fresh aliases each time (R14-1).
+/// Where the collateral goes. Only a private target is accepted (PRIV2): a key set of the
+/// bidder's that holds the collateral's definition, or nothing yet.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Target {
     Private(PrivateKeys),
@@ -165,16 +132,19 @@ impl fmt::Debug for OneTime {
     }
 }
 
-/// What `F` holds, or should hold.
+/// What is left to bring back: what `F` holds, and the collateral the engine paid to the target's
+/// alias that is not claimed yet.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash, BorshSerialize, BorshDeserialize)]
 pub struct Held {
     pub stable: u128,
+    /// The bid's payout, published for the target's alias and not claimed, as far as the caller
+    /// knows ([`payout`] tells it from any other message to the alias).
     pub collateral: u128,
     pub native: u128,
 }
 
 impl Held {
-    /// Whether `F` holds nothing.
+    /// Whether nothing is left.
     #[must_use]
     pub const fn is_empty(&self) -> bool {
         self.stable == 0 && self.collateral == 0 && self.native == 0
@@ -210,7 +180,7 @@ impl Held {
     }
 }
 
-/// An asset `F` holds: the stablecoin, the auction's collateral, or the native token.
+/// An asset of the flow: the stablecoin, the auction's collateral, or the native token.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, BorshSerialize, BorshDeserialize)]
 pub enum Asset {
     Stable,
@@ -219,9 +189,9 @@ pub enum Asset {
 }
 
 impl Asset {
-    /// The order reshields go in: the tokens first, whose fees `F` pays from its native
-    /// balance, then the native balance, whose fee the target pays inside the proof.
-    pub const RESHIELD_ORDER: [Self; 3] = [Self::Stable, Self::Collateral, Self::Native];
+    /// The order things come back in: the collateral, claimed at the target's alias, then what `F`
+    /// holds.
+    pub const RESHIELD_ORDER: [Self; 3] = [Self::Collateral, Self::Stable, Self::Native];
 }
 
 /// A fee paid into the fee inbox inside a proof, by a private account.
@@ -246,25 +216,56 @@ pub enum PrivateFee {
     Declared { payer: AccountId },
 }
 
+/// What a private account does in a transaction, which is the key its witness must hold.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Role {
+    /// Authorises its actors of these programs at the root: its authorization key.
+    Spends(Vec<AccountId>),
+    /// Pays the fee inside the proof, and may be paid: its authorization key, for the fee alone.
+    PaysFee,
+    /// Is only paid: its nullifier key.
+    IsPaid,
+}
+
 /// A private account a proof witnesses. Its pre-state and membership proof are the prover's:
-/// the plan does not know them. `Debug` prints only the kind and how many openings.
+/// the plan does not know them. `Debug` prints only the role and how many openings.
 #[derive(Clone, PartialEq, Eq)]
-pub enum PrivateAccount {
-    /// The regular private account `account` of its key set. At the root, its actor of each of
-    /// `signer_programs` holds a grant over itself. `openings` open the aliases it is named by.
-    Regular {
-        account: AccountId,
-        signer_programs: Vec<AccountId>,
-        openings: Vec<[u8; 32]>,
-    },
-    /// The private PDA at `address` bound to `binding` (program, seed), held by the key set whose
-    /// regular account is `holder`. `openings` open the aliases it is named by.
-    Holding {
-        address: AccountId,
-        holder: AccountId,
-        binding: (AccountId, PdaSeed),
-        openings: Vec<[u8; 32]>,
-    },
+pub struct PrivateAccount {
+    pub account: AccountId,
+    pub role: Role,
+    /// The factors that open the aliases it is named by.
+    pub openings: Vec<[u8; 32]>,
+}
+
+/// An alias a transaction binds to its account, so that a public transaction can pay it: the note
+/// it publishes gives the alias back to the key set's viewing key and to nobody else. `Debug`
+/// prints none of it.
+#[derive(Clone, PartialEq, Eq)]
+pub struct Binding {
+    pub keys: PrivateKeys,
+    pub opening: [u8; 32],
+}
+
+/// How a privacy-preserving transaction starts. `Debug` prints only which.
+#[derive(Clone, PartialEq, Eq)]
+pub enum Entry {
+    /// `message` to `to`: a token `Message` at a token actor, a `native_token::Message` at a
+    /// native balance.
+    Call { to: Actor, message: Vec<u8> },
+    /// Exactly this message, published in the clear and waiting for the private account it names.
+    /// The prover finds its position in the publication log.
+    Claim(MessageBody),
+}
+
+impl Entry {
+    /// The actor the first message is delivered to.
+    #[must_use]
+    pub const fn destination(&self) -> Actor {
+        match self {
+            Self::Call { to, .. } => *to,
+            Self::Claim(body) => body.to,
+        }
+    }
 }
 
 /// One privacy-preserving transaction before it is proved. `Debug` prints the asset, the public
@@ -273,11 +274,7 @@ pub enum PrivateAccount {
 pub struct PrivatePlan {
     /// What it moves.
     pub asset: Asset,
-    /// The actor the root message is delivered to.
-    pub root: Actor,
-    /// The borsh encoding of the root message: a `TokenMsg` at a token actor, a
-    /// `native_token::Message` at a native balance.
-    pub message: Vec<u8>,
+    pub entry: Entry,
     /// Every public actor the proof touches, the root first when it is public.
     pub public: Vec<Actor>,
     /// The public actors marked `Signer`, each at an account in [`PrivatePlan::signers`].
@@ -292,15 +289,18 @@ pub struct PrivatePlan {
     pub private: Vec<PrivateAccount>,
     /// How private senders present themselves; every actor not listed is canonical.
     pub presented: Vec<(Actor, SenderPresentation)>,
-    /// Messages to these actors are promoted into the proof (a native credit to a private
-    /// account).
+    /// Messages to these actors are promoted into the proof (a credit to a private account).
     pub promoted: Vec<Actor>,
+    /// The aliases it binds.
+    pub bound: Vec<Binding>,
     pub fee: PrivateFee,
 }
 
 /// Where a flow is.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, BorshSerialize, BorshDeserialize)]
 pub enum Step {
+    /// Making sure the target can hold the collateral.
+    Prepare,
     Deshield,
     Bid,
     Reshield,
@@ -315,17 +315,22 @@ pub struct Funding {
 }
 
 /// A transaction of the flow.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, BorshSerialize, BorshDeserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, BorshSerialize, BorshDeserialize)]
 pub enum Flight {
+    /// The target becomes a collateral holding.
+    OpenTarget,
     Deshield(Asset),
+    /// `F` becomes a stablecoin holding.
+    OpenHolding,
     Bid,
+    /// The claim of the collateral, or a reshield of what `F` holds.
     Reshield(Asset),
 }
 
 /// What the bid did. Either way the reshield follows.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, BorshSerialize, BorshDeserialize)]
 pub enum BidOutcome {
-    /// `F` paid `paid` stablecoin and received `received` collateral.
+    /// `F` paid `paid` stablecoin and the target's alias was paid `received` collateral.
     Filled { paid: u128, received: u128 },
     /// The bid was refused (the engine's error code, if known) or never landed; `F` keeps its
     /// stablecoin, which the reshield returns.
@@ -338,23 +343,27 @@ pub enum BidOutcome {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Completed {
     pub outcome: BidOutcome,
-    /// Store these with the key set: they are what spending the reshielded holdings needs.
+    /// What came back. Spending it needs the key sets only, but a receipt links them to `F`: keep
+    /// it as a secret or drop it.
     pub receipts: Vec<Receipt>,
 }
 
 /// What a new flow needs ([`FlowState::start`]). `Debug` prints only `F` and the funding.
 #[derive(Clone, PartialEq, Eq)]
 pub struct Start {
-    /// Where the stablecoin and the native money come from.
-    pub from: PrivateHolder,
-    /// Where the reshields go; a public target is refused.
+    /// `P`: holds the stablecoin and the native money, and is paid back what is left.
+    pub from: PrivateKeys,
+    /// `Q`: is paid the collateral. A public target is refused, and so is `P`: one account holds
+    /// one token.
     pub target: Target,
     pub one_time: OneTime,
-    /// The bid; its `bidder` is replaced by `F`.
+    /// The bid; its `bidder` is replaced by `F` and its `collateral_to` by an alias of `Q`. The
+    /// auction can be chosen later ([`FlowState::aim`]), its collateral cannot.
     pub bid: BidArgs,
     pub funding: Funding,
-    /// 32 random bytes from the caller, from which the deshields' sender presentations are drawn
-    /// and stored in the flow. Fresh for every flow: never reuse them, here or in a read.
+    /// 32 random bytes from the caller, from which the alias the collateral is paid to and the
+    /// deshields' sender presentations are drawn. Fresh for every flow: never reuse them, here or
+    /// in a read.
     pub entropy: [u8; 32],
 }
 
@@ -370,11 +379,11 @@ impl fmt::Debug for Start {
 /// How a flow ended.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum FlowResult {
-    /// Everything `F` held is reshielded; the bid did what the outcome says. "Complete" means the
-    /// flow finished and the funds are back in private holdings, not that the bid was filled:
+    /// Everything is back in private accounts; the bid did what the outcome says. "Complete" means the
+    /// flow finished, not that the bid was filled:
     /// [`Completed::outcome`] says whether it was.
     Complete(Completed),
-    /// A reshield did not land: the state names `F`, its key and what it holds. Resume it.
+    /// A claim or a reshield did not land: the state names `F`, its key and what is left. Resume it.
     ReshieldPending(Box<FlowState>),
 }
 
@@ -383,15 +392,18 @@ pub enum FlowResult {
 pub enum Event {
     /// The process restarted from the saved state.
     Resume,
+    /// The definition the target holds, as its owner reads its own notes; `None` if it holds no
+    /// token yet.
+    TargetHolds(Option<AccountId>),
     /// The transaction in flight settled.
     Landed(Flight),
     /// The transaction in flight was refused or dropped. For a reshield, if it lands despite the
-    /// report, the next [`Event::Holdings`] records its receipt under the aliases it was sent
-    /// with, provided `F`'s balance of that asset reads zero.
+    /// report, the next [`Event::Holdings`] records its receipt, provided nothing of that asset is
+    /// left.
     NotLanded(Flight),
     /// The bid in flight settled, or was refused.
     BidSettled(BidOutcome),
-    /// What `F` holds now, read from the chain, and 32 random bytes from which this round's
+    /// What is left now, read from the chain, and 32 random bytes from which this round's
     /// reshield aliases are drawn (and stored). Fresh for every read: never reuse them, here, in
     /// another flow or in a [`Start`].
     Holdings { held: Held, entropy: [u8; 32] },
@@ -407,6 +419,7 @@ impl Event {
     pub const fn kind(&self) -> &'static str {
         match self {
             Self::Resume => "Resume",
+            Self::TargetHolds(_) => "TargetHolds",
             Self::Landed(_) => "Landed",
             Self::NotLanded(_) => "NotLanded",
             Self::BidSettled(_) => "BidSettled",
@@ -420,6 +433,7 @@ impl fmt::Debug for Event {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Self::Resume => f.write_str("Resume"),
+            Self::TargetHolds(held) => f.debug_tuple("TargetHolds").field(held).finish(),
             Self::Landed(flight) => f.debug_tuple("Landed").field(flight).finish(),
             Self::NotLanded(flight) => f.debug_tuple("NotLanded").field(flight).finish(),
             Self::BidSettled(outcome) => f.debug_tuple("BidSettled").field(outcome).finish(),
@@ -435,23 +449,31 @@ impl fmt::Debug for Event {
 /// What the caller does next.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Action {
+    /// Read which token the target holds, from its owner's notes, and report
+    /// [`Event::TargetHolds`]. Notes that are behind the chain can cost the bid's collateral: the
+    /// engine cannot see that a private account holds another token.
+    ReadTarget,
+    /// Prove and send [`plan_open_target`]; report it landed or not.
+    OpenTarget,
+    /// Send [`plan_open_holding`], signed and paid by `F`; report it landed or not.
+    OpenHolding,
     /// Prove and send that deshield ([`plan_deshield`]); report it landed or not. A deshield
     /// reported not landed is asked for again, and each attempt that is included pays its
     /// in-proof fee: bounding the retries is the caller's job.
     Deshield(Asset),
-    /// Send `plan_bid` with these arguments and a fresh time claim, signed and paid by `F`;
-    /// report [`Event::BidSettled`].
+    /// Send [`plan_private_bid`] with these arguments and a fresh time claim, signed and paid by `F`;
+    /// report [`Event::BidSettled`]. It can wait: [`FlowState::aim`] changes the auction until it
+    /// is sent.
     Bid(BidArgs),
     /// Find out whether the transaction in flight landed, and report it: [`Event::Landed`] or
     /// [`Event::NotLanded`], and for the bid [`Event::BidSettled`] or [`Event::NotLanded`]. Never
     /// send it again before knowing.
     Confirm(Flight),
-    /// Read what `F` holds and report [`Event::Holdings`]. Every read that finds anything on `F`
-    /// starts another round of reshields, whoever sent it there: bounding the rounds is the
-    /// caller's job.
+    /// Read what is left and report [`Event::Holdings`]. Every read that finds anything starts
+    /// another round, whoever sent it to `F`: bounding the rounds is the caller's job.
     ReadHoldings,
-    /// Prove and send the reshield of that asset: [`plan_reshield`] of
-    /// [`FlowState::reshield`]; report it landed or not.
+    /// Prove and send [`plan_reshield`] of that asset; report it landed or not. For the
+    /// collateral this is the claim, which can wait: nothing on chain expires.
     Reshield(Asset),
     /// The flow stopped.
     Finish(FlowResult),

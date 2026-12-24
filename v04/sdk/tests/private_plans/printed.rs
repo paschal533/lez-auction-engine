@@ -1,14 +1,14 @@
 //! Nothing that links the one-time account to the bidder is printed: no `Debug` output and no
-//! error text carries the one-time key, the deshield seed, a read's randomness, a drawn alias, the
-//! source holding's alias, or the bidder's private account.
+//! error text carries the one-time key, the seed, a read's randomness, a drawn alias, or either of
+//! the bidder's private accounts.
 
-use lee::SenderPresentation;
+use lee::{AccountId, SenderPresentation};
 use sdk::private::{
-    Asset, BidOutcome, Event, Flight, FlowState, Held, PrivateHolder, Target, advance,
-    plan_deshield, plan_reshield,
+    Asset, BidOutcome, Event, Flight, FlowState, Held, advance, payout, plan_deshield,
+    plan_open_target, plan_reshield,
 };
 
-use super::{STABLE, deployment, inbox, key_set, one_time, start, start_args, step};
+use super::{RECEIVED, STABLE, deployment, funded, inbox, ready, start, start_args, step};
 
 /// Whether `printed` shows `bytes` (its first eight, as `Debug` prints a byte array or as hex).
 fn shows(printed: &str, bytes: &[u8; 32]) -> bool {
@@ -22,116 +22,129 @@ fn shows(printed: &str, bytes: &[u8; 32]) -> bool {
     printed.contains(&decimal) || printed.contains(&hex)
 }
 
+fn assert_silent(printed: &[String], secrets: &[(&str, [u8; 32])], accounts: &[AccountId]) {
+    for text in printed {
+        for (what, bytes) in secrets {
+            assert!(!shows(text, bytes), "{what} is printed: {text}");
+        }
+        for account in accounts {
+            assert!(!text.contains(&account.to_string()), "an account: {text}");
+        }
+    }
+}
+
+const HELD: Held = Held {
+    stable: STABLE,
+    collateral: RECEIVED,
+    native: 2_000,
+};
+
 #[test]
 fn no_debug_or_error_text_prints_a_factor_or_the_bidder() {
-    let key = [0x5A; 32];
-    let source_alias = [0x0A; 32];
     let entropy = [0x3C; 32];
-    let mut args = start_args(52, 0x5A);
-    args.from = PrivateHolder {
-        keys: key_set(52).1,
-        owner_alias: Some(source_alias),
-    };
-    let seed = args.entropy;
-    let p = key_set(52).1.account();
-    let start_printed = format!("{args:?}");
-    let (state, _) = FlowState::start(&deployment(), &args, &[]).expect("the flow starts");
+    let args = start_args(52, 0x5A);
+    let state = funded(52, 0x5A);
+    let accounts = [state.from.account(), state.target.account()];
     let f = state.one_time.account;
-    let (state, _) = step(&state, Event::Landed(Flight::Deshield(Asset::Native)));
-    let (state, _) = step(&state, Event::Landed(Flight::Deshield(Asset::Stable)));
-    let (state, _) = step(
-        &state,
-        Event::BidSettled(BidOutcome::Refused { code: None }),
-    );
-    let held = Held {
-        stable: STABLE,
-        collateral: 0,
-        native: 2_000,
+    let filled = BidOutcome::Filled {
+        paid: 1,
+        received: RECEIVED,
     };
-    let event = Event::Holdings { held, entropy };
+    let (state, _) = step(&state, Event::BidSettled(filled));
+    let event = Event::Holdings {
+        held: HELD,
+        entropy,
+    };
     let (state, action) = step(&state, event);
-    let alias = state
-        .reshield(Asset::Stable)
-        .expect("a stablecoin reshield")
-        .owner_alias;
-    let (pending, finish) = step(&state, Event::NotLanded(Flight::Reshield(Asset::Stable)));
+    let order = state.reshield(Asset::Stable).expect("drawn");
+    let (alias, sender) = (order.alias, order.sender);
+    let flight = Flight::Reshield(Asset::Collateral);
+    let (pending, finish) = step(&state, Event::NotLanded(flight));
+    let (landed, _) = step(&state, Event::Landed(flight));
     let error = advance(&state, event, &[]).expect_err("a read with a reshield in flight");
+    let refused = {
+        let (state, _) = start(52, 0x5B, &[]).expect("the flow starts");
+        let held = Event::TargetHolds(Some(deployment().stable_def));
+        advance(&state, held, &[]).expect_err("another token")
+    };
 
     let printed = [
-        start_printed,
+        format!("{args:?}"),
         format!("{state:?}"),
         format!("{pending:#?}"),
         format!("{event:?}"),
         format!("{action:?}"),
         format!("{finish:?}"),
+        format!("{:?}", landed.receipts),
+        format!("{:?}", state.round),
         error.to_string(),
         format!("{error:?}"),
+        refused.to_string(),
+        format!("{refused:?}"),
     ];
-    for text in &printed {
-        for (what, bytes) in [
-            ("the one-time key", &key),
-            ("the deshield seed", &seed),
-            ("the read's randomness", &entropy),
-            ("a drawn owner alias", &alias),
-            ("the source holding's alias", &source_alias),
-        ] {
-            assert!(!shows(text, bytes), "{what} is printed: {text}");
-        }
-        assert!(
-            !text.contains(&p.to_string()),
-            "the bidder's account: {text}"
-        );
-    }
+    let secrets = [
+        ("the one-time key", [0x5A; 32]),
+        ("the seed", args.entropy),
+        ("the read's randomness", entropy),
+        ("a drawn alias", alias),
+        ("a presentation", sender),
+        ("the payout alias's factor", state.payout_opening()),
+    ];
+    assert_silent(&printed, &secrets, &accounts);
     assert!(format!("{state:?}").contains(&f.to_string()), "names F");
 }
 
-/// The plans carry what unlinks the one-time account (presentations, openings, aliases) and the
-/// bidder's private account; their `Debug` prints none of it.
+/// The plans carry what unlinks the one-time account (presentations, openings, aliases, bindings)
+/// and the bidder's private accounts; their `Debug` prints none of it.
 #[test]
 fn no_plan_debug_prints_a_factor_or_the_bidder() {
     let d = deployment();
-    let (state, _) = start(59, 0x59, &[]).expect("the flow starts");
-    let p = state.from.keys.account();
-    let deshields = plan_deshield(&d, &state, inbox(), inbox()).expect("the deshields plan");
-    let mut factors: Vec<[u8; 32]> = Vec::new();
-    for plan in [&deshields.native, &deshields.stable] {
+    let (new, _) = start(59, 0x59, &[]).expect("the flow starts");
+    let deshields =
+        plan_deshield(&d, &ready(59, 0x59), inbox(), inbox()).expect("the deshields plan");
+    let mut plans = vec![
+        plan_open_target(&d, &new, inbox()).expect("plans"),
+        deshields.native.clone(),
+        deshields.stable.clone(),
+    ];
+    let (state, _) = step(
+        &funded(59, 0x59),
+        Event::BidSettled(BidOutcome::Refused { code: None }),
+    );
+    let (state, _) = step(&state, super::read(HELD, 0x4D));
+    for asset in Asset::RESHIELD_ORDER {
+        plans.push(plan_reshield(&d, &state, asset, inbox()).expect("plans"));
+    }
+    let mut secrets = vec![("the payout alias's factor", state.payout_opening())];
+    for plan in &plans {
         for (_, how) in &plan.presented {
             if let SenderPresentation::Blinded(factor) = how {
-                factors.push(*factor);
+                secrets.push(("a presentation", *factor));
             }
         }
+        for part in &plan.private {
+            secrets.extend(part.openings.iter().map(|opening| ("an opening", *opening)));
+        }
     }
-    assert!(!factors.is_empty(), "the deshields present blinded senders");
-
-    let held = Held {
-        stable: 5,
-        collateral: 0,
-        native: 7,
-    };
-    let reshields =
-        sdk::private::draw_reshields(&held, d.stable_def, super::collateral_def(), &[0x4D; 32]);
-    for order in &reshields {
-        factors.extend([order.owner_alias, order.holding_alias, order.sender]);
-    }
-    let target = Target::Private(key_set(59).1);
-    let plans = plan_reshield(&d, &one_time(0x59), &target, &reshields, inbox())
-        .expect("the reshields plan");
+    assert!(secrets.len() > 6, "the plans carry factors");
 
     let mut printed = vec![format!("{deshields:?}"), format!("{deshields:#?}")];
-    for plan in plans.iter().chain([&deshields.native, &deshields.stable]) {
+    for plan in &plans {
         printed.push(format!("{plan:?}"));
+        printed.push(format!("{:?}", plan.entry));
         printed.push(format!("{:?}", plan.private));
+        printed.push(format!("{:?}", plan.bound));
         printed.push(format!("{:?}", plan.fee));
     }
-    printed.push(format!("{target:?}"));
     printed.push(format!("{:?}", state.from));
-    for text in &printed {
-        for factor in &factors {
-            assert!(!shows(text, factor), "a factor is printed: {text}");
-        }
-        assert!(
-            !text.contains(&p.to_string()),
-            "the bidder's account: {text}"
-        );
-    }
+    printed.push(format!("{:?}", start_args(59, 0x59).target));
+    let accounts = [state.from.account(), state.target.account()];
+    assert_silent(&printed, &secrets, &accounts);
+    // The check itself sees what it looks for.
+    let sdk::private::Entry::Claim(body) = &plans.get(3).expect("the claim").entry else {
+        panic!("the collateral is claimed");
+    };
+    assert_eq!(payout(&d, &state, body), Some(RECEIVED));
+    let opening = FlowState::payout_opening(&state);
+    assert!(shows(&format!("{opening:?}"), &opening));
 }

@@ -1,9 +1,9 @@
-//! `Debug` for the types that carry the bidder's private account or an unlinking factor: each
+//! `Debug` for the types that carry a private account or an unlinking factor: each
 //! prints what it is and how big, never the account, an alias, an opening or a presentation.
 
 use std::fmt;
 
-use super::{PrivateAccount, PrivateFee, PrivateKeys, PrivatePlan};
+use super::{Binding, Entry, PrivateAccount, PrivateFee, PrivateKeys, PrivatePlan};
 
 impl fmt::Debug for PrivateKeys {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
@@ -28,13 +28,25 @@ impl fmt::Debug for PrivateFee {
 
 impl fmt::Debug for PrivateAccount {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        let (kind, openings) = match self {
-            Self::Regular { openings, .. } => ("Regular", openings.len()),
-            Self::Holding { openings, .. } => ("Holding", openings.len()),
-        };
-        f.debug_struct(kind)
-            .field("openings", &openings)
+        f.debug_struct("PrivateAccount")
+            .field("role", &self.role)
+            .field("openings", &self.openings.len())
             .finish_non_exhaustive()
+    }
+}
+
+impl fmt::Debug for Binding {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("Binding").finish_non_exhaustive()
+    }
+}
+
+impl fmt::Debug for Entry {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(match self {
+            Self::Call { .. } => "Call { .. }",
+            Self::Claim(_) => "Claim(..)",
+        })
     }
 }
 
@@ -42,12 +54,13 @@ impl fmt::Debug for PrivatePlan {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("PrivatePlan")
             .field("asset", &self.asset)
+            .field("entry", &self.entry)
             .field("signers", &self.signers)
             .field("public", &self.public.len())
             .field("private", &self.private.len())
             .field("presented", &self.presented.len())
             .field("promoted", &self.promoted.len())
-            .field("message_bytes", &self.message.len())
+            .field("bound", &self.bound.len())
             .finish_non_exhaustive()
     }
 }

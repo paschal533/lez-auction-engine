@@ -47,6 +47,18 @@ pub fn require_dev_mode() {
     );
 }
 
+/// [`require_dev_mode`], unless `HARNESS_REAL_PROOFS=1` says that real proofs are wanted: for the
+/// `real_` tests, which are ignored and run one at a time.
+///
+/// # Panics
+/// As [`require_dev_mode`].
+pub fn require_dev_mode_unless_asked() {
+    if std::env::var("HARNESS_REAL_PROOFS").is_ok_and(|asked| asked == "1") {
+        return;
+    }
+    require_dev_mode();
+}
+
 /// The fee program's seed for its inbox account: a copy of LEZ v0.4.1's `FEE_INBOX_SEED`
 /// (`lez/programs/fee/core/src/lib.rs` line 16, used by `compute_fee_inbox_account_id` at lines
 /// 84-86), which no crate this workspace depends on exports. Re-check it on a LEZ bump.
@@ -237,7 +249,7 @@ impl Chain {
     }
 
     /// The signing accounts' current nonces and their signers at those nonces.
-    fn signing(&self, keys: &[&Key]) -> (BTreeMap<AccountId, Nonce>, Vec<Signer>) {
+    pub(crate) fn signing(&self, keys: &[&Key]) -> (BTreeMap<AccountId, Nonce>, Vec<Signer>) {
         keys.iter()
             .map(|key| {
                 let account = key.account();

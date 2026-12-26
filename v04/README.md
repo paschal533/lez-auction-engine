@@ -100,7 +100,7 @@ second run on the same sequencer would try to create the same private account ag
 guests still execute, so the fees, the classifier and the settlement are the sequencer's own.
 `E2E_PROOFS=real v04/scripts/e2e.sh` proves for real (set before `up`; much slower, an owner run: the private
 stage took 2 h 12 min on four cores on 2026-12-24). Amounts are public: what the flow hides is which private owner funded F, and who holds the
-collateral afterwards. The stage ran on 2026-12-24 on a standalone sequencer on a Linux machine, with dev-mode proofs and with real ones, and has not run on hosted CI on this token yet.
+collateral afterwards. The stage ran on 2026-12-24 on a standalone sequencer on a Linux machine, with dev-mode proofs and with real ones. Hosted CI runs it with dev-mode proofs, first green in `v04-e2e` run 51681751622 (2026-12-24, `8af3a9c`).
 
 The `direct` stage (`--example direct`, ADR-094) runs the private bid in one transaction. It proves a bid for a
 moment `DIRECT_LEAD_S` seconds ahead (90 with dev-mode proofs, 2700 with real ones), checks that the prover
@@ -287,7 +287,7 @@ Plan 14 built it on our own token. The engine has moved to upstream's token sinc
 - **Evidence scope.** In-process with dev-mode proofs (`RISC0_DEV_MODE=1`: the circuit and the guests execute and
   settlement runs, no real proof is made): `harness/tests/private_upstream_token.rs`, `private_bid_engine.rs`,
   `sdk/tests/private_bid/` (the whole flow against a liquidated position, a stop at every step, and what a stranger
-  can do to it). With no proof at all: `sdk/tests/private_plans/`. The stage ran on 2026-12-24 on a standalone sequencer on a Linux machine, with dev-mode proofs, and has not run on hosted CI on this token yet. On 2026-12-24 the whole private bid also ran with real proofs on a standalone sequencer with dev mode off (`E2E_PROOFS=real`), on a four-core Linux machine: nine proofs, three to set up and six of the flow, 10 to 20 minutes each, 2 h 12 min for the stage. What stays public, and what
+  can do to it). With no proof at all: `sdk/tests/private_plans/`. The stage ran on 2026-12-24 on a standalone sequencer on a Linux machine, with dev-mode proofs, and on hosted CI the same way (`v04-e2e` run 51681751622, 2026-12-24). On 2026-12-24 the whole private bid also ran with real proofs on a standalone sequencer with dev mode off (`E2E_PROOFS=real`), on a four-core Linux machine: nine proofs, three to set up and six of the flow, 10 to 20 minutes each, 2 h 12 min for the stage. What stays public, and what
   the bidder must keep secret: [`docs/PRIVACY.md`](../docs/PRIVACY.md).
 
 ## The private bid in one transaction (ADR-094)
@@ -300,7 +300,7 @@ Plan 14 built it on our own token. The engine has moved to upstream's token sinc
 - **One proof a bid.** The next bid's proof can claim earlier payouts, up to five.
 - **Evidence scope.** In-process with dev-mode proofs: `harness/tests/private_direct_bid.rs`,
   `sdk/tests/private_bid/direct.rs`. With no proof: `sdk/tests/private_plans/direct.rs`. On a standalone sequencer:
-  the `direct` stage, on 2026-12-24 with dev-mode proofs (two bids) and with real ones (one bid; its proof took 28 minutes). Not on a public testnet or hosted CI.
+  the `direct` stage, on 2026-12-24 with dev-mode proofs (two bids) and with real ones (one bid; its proof took 28 minutes). On hosted CI with dev-mode proofs (`v04-e2e` run 51681751622, 2026-12-24). Not on a public testnet.
 
 ## Deferred
 

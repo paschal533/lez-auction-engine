@@ -1,0 +1,70 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1200 596" role="img" aria-labelledby="t d" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', 'Noto Sans', Helvetica, Arial, sans-serif">
+<title id="t">Architecture</title>
+<desc id="d">Clients on top, engines in the middle and shared decision code at the bottom. The 0.4 SDK, with private bids, drives the 0.4 engine. The command line tool and the Basecamp app drive the v0.2.4 engine. Both engines use auction_core. The 0.4 engine also uses risk_core. The engines talk to the stablecoin, the price oracle, the token program and the clock.</desc>
+<rect x="0.5" y="0.5" width="1199" height="595" rx="16" fill="#f6f8fa" stroke="#d1d9e0" stroke-width="1"/>
+<text x="32" y="46" font-size="16" font-weight="600" fill="#59636e" text-anchor="start">CLIENTS</text>
+<text x="32" y="192" font-size="16" font-weight="600" fill="#59636e" text-anchor="start">ENGINES</text>
+<text x="32" y="416" font-size="16" font-weight="600" fill="#59636e" text-anchor="start">DECISIONS</text>
+<rect x="20" y="202" width="856" height="178" rx="14" fill="#f6f8fa" stroke="#d1d9e0" stroke-width="1" stroke-dasharray="6 5"/>
+<rect x="32" y="60" width="400" height="90" rx="10" fill="#efecfd" stroke="#5b43c4" stroke-width="1"/>
+<text x="50" y="92" font-size="19" font-weight="600" fill="#5b43c4" text-anchor="start">0.4 SDK</text>
+<text x="50" y="120" font-size="16" font-weight="400" fill="#59636e" text-anchor="start">Plans, simulates, sends, confirms, bids privately</text>
+<rect x="464" y="60" width="176" height="90" rx="10" fill="#ffffff" stroke="#d1d9e0" stroke-width="1"/>
+<text x="482" y="92" font-size="19" font-weight="600" fill="#1f2328" text-anchor="start">auction-cli</text>
+<text x="482" y="120" font-size="16" font-weight="400" fill="#59636e" text-anchor="start">Command line</text>
+<rect x="656" y="60" width="208" height="90" rx="10" fill="#ffffff" stroke="#d1d9e0" stroke-width="1"/>
+<text x="674" y="92" font-size="19" font-weight="600" fill="#1f2328" text-anchor="start">Basecamp app</text>
+<text x="674" y="120" font-size="16" font-weight="400" fill="#59636e" text-anchor="start">Screens and module</text>
+<path d="M232 150 L232 204" fill="none" stroke="#818b98" stroke-width="2" stroke-linejoin="round" stroke-linecap="round"/>
+<polygon points="232,212 226,201 238,201" fill="#818b98"/>
+<path d="M552 150 L552 204" fill="none" stroke="#818b98" stroke-width="2" stroke-linejoin="round" stroke-linecap="round"/>
+<polygon points="552,212 546,201 558,201" fill="#818b98"/>
+<path d="M760 150 L760 204" fill="none" stroke="#818b98" stroke-width="2" stroke-linejoin="round" stroke-linecap="round"/>
+<polygon points="760,212 754,201 766,201" fill="#818b98"/>
+<rect x="32" y="212" width="400" height="156" rx="10" fill="#e6f6f3" stroke="#0f766e" stroke-width="1"/>
+<text x="50" y="244" font-size="19" font-weight="600" fill="#0f766e" text-anchor="start">0.4 engine</text>
+<text x="414" y="244" font-size="16" font-weight="400" fill="#59636e" text-anchor="end">main line of work</text>
+<rect x="50" y="262" width="176" height="40" rx="8" fill="#ffffff" stroke="#d1d9e0" stroke-width="1"/>
+<text x="138" y="288" font-size="17" font-weight="400" fill="#1f2328" text-anchor="middle">Config</text>
+<rect x="238" y="262" width="176" height="40" rx="8" fill="#ffffff" stroke="#d1d9e0" stroke-width="1"/>
+<text x="326" y="288" font-size="17" font-weight="400" fill="#1f2328" text-anchor="middle">Collateral</text>
+<rect x="50" y="312" width="176" height="40" rx="8" fill="#ffffff" stroke="#d1d9e0" stroke-width="1"/>
+<text x="138" y="338" font-size="17" font-weight="400" fill="#1f2328" text-anchor="middle">Auctions</text>
+<rect x="238" y="312" width="176" height="40" rx="8" fill="#ffffff" stroke="#d1d9e0" stroke-width="1"/>
+<text x="326" y="338" font-size="17" font-weight="400" fill="#1f2328" text-anchor="middle">Accounting</text>
+<rect x="464" y="212" width="400" height="156" rx="10" fill="#ffffff" stroke="#d1d9e0" stroke-width="1"/>
+<text x="482" y="244" font-size="19" font-weight="600" fill="#1f2328" text-anchor="start">v0.2.4 engine</text>
+<text x="482" y="276" font-size="17" font-weight="400" fill="#59636e" text-anchor="start">One program with 17 instructions.</text>
+<text x="482" y="300" font-size="17" font-weight="400" fill="#59636e" text-anchor="start">The app and the command line tool</text>
+<text x="482" y="324" font-size="17" font-weight="400" fill="#59636e" text-anchor="start">still run on this one.</text>
+<rect x="912" y="60" width="256" height="320" rx="10" fill="#ffffff" stroke="#d1d9e0" stroke-width="1"/>
+<text x="930" y="92" font-size="19" font-weight="600" fill="#1f2328" text-anchor="start">Programs they use</text>
+<text x="930" y="128" font-size="17" font-weight="600" fill="#1f2328" text-anchor="start">Stablecoin</text>
+<text x="930" y="150" font-size="16" font-weight="400" fill="#59636e" text-anchor="start">positions, seizure, freeze</text>
+<text x="930" y="190" font-size="17" font-weight="600" fill="#1f2328" text-anchor="start">Price oracle</text>
+<text x="930" y="212" font-size="16" font-weight="400" fill="#59636e" text-anchor="start">collateral price</text>
+<text x="930" y="252" font-size="17" font-weight="600" fill="#1f2328" text-anchor="start">Token program</text>
+<text x="930" y="274" font-size="16" font-weight="400" fill="#59636e" text-anchor="start">pay, burn, mint</text>
+<text x="930" y="314" font-size="17" font-weight="600" fill="#1f2328" text-anchor="start">Clock</text>
+<text x="930" y="336" font-size="16" font-weight="400" fill="#59636e" text-anchor="start">chain time</text>
+<path d="M876 290 L904 290" fill="none" stroke="#818b98" stroke-width="2" stroke-linejoin="round" stroke-linecap="round"/>
+<polygon points="912,290 901,284 901,296" fill="#818b98"/>
+<path d="M148 368 L148 422" fill="none" stroke="#818b98" stroke-width="2" stroke-linejoin="round" stroke-linecap="round"/>
+<polygon points="148,430 142,419 154,419" fill="#818b98"/>
+<path d="M664 368 L664 422" fill="none" stroke="#818b98" stroke-width="2" stroke-linejoin="round" stroke-linecap="round"/>
+<polygon points="664,430 658,419 670,419" fill="#818b98"/>
+<rect x="32" y="430" width="400" height="116" rx="10" fill="#ffffff" stroke="#d1d9e0" stroke-width="1"/>
+<text x="50" y="462" font-size="19" font-weight="600" fill="#1f2328" text-anchor="start">risk_core</text>
+<text x="50" y="490" font-size="17" font-weight="400" fill="#59636e" text-anchor="start">Average price, pause levels, health cap,</text>
+<text x="50" y="514" font-size="17" font-weight="400" fill="#59636e" text-anchor="start">liquidation in parts, mint limit</text>
+<rect x="464" y="430" width="400" height="116" rx="10" fill="#e6f6f3" stroke="#0f766e" stroke-width="1"/>
+<text x="482" y="462" font-size="19" font-weight="600" fill="#0f766e" text-anchor="start">auction_core</text>
+<text x="482" y="490" font-size="17" font-weight="400" fill="#59636e" text-anchor="start">Discounts, quotes, fills, rounding</text>
+<text x="482" y="514" font-size="17" font-weight="400" fill="#59636e" text-anchor="start">and the state of each auction</text>
+<path d="M432 488 L456 488" fill="none" stroke="#818b98" stroke-width="2" stroke-linejoin="round" stroke-linecap="round"/>
+<polygon points="464,488 453,482 453,494" fill="#818b98"/>
+<text x="912" y="456" font-size="17" font-weight="400" fill="#59636e" text-anchor="start">Pure Rust that knows nothing</text>
+<text x="912" y="480" font-size="17" font-weight="400" fill="#59636e" text-anchor="start">about the chain, so every rule</text>
+<text x="912" y="504" font-size="17" font-weight="400" fill="#59636e" text-anchor="start">can be tested on its own.</text>
+<text x="32" y="576" font-size="16" font-weight="400" fill="#59636e" text-anchor="start">Both engines share auction_core. Each arrow points at what a part uses.</text>
+</svg>

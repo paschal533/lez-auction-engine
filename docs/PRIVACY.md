@@ -29,7 +29,7 @@ PR #28 (ADR-091). How far each part is shown:
 - **Shown by SDK tests that make no proof at all:** the plans and the state machine
   (`v04/sdk/tests/private_plans/`).
 - **On a standalone sequencer:** run on 2026-12-24 on a Linux machine with dev-mode proofs (`v04/scripts/e2e.sh private`,
-  example `private`). It has not run on hosted CI on the Logos token yet. The example checks that every proof pays
+  example `private`). It also runs on hosted CI with dev-mode proofs, first green on `main` at `8af3a9c` (`v04-e2e` run 51681751622, started 2026-12-24). The example checks that every proof pays
   its fee inside itself, that the bid's fee payer is `F` and its fee is within the bid's `max_fee`, that `F` ends
   empty, that both private accounts hold what the bid left them, and that a rescan of the wallet's key chain from
   genesis finds both.

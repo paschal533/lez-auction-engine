@@ -1,0 +1,58 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1200 560" role="img" aria-labelledby="t d" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', 'Noto Sans', Helvetica, Arial, sans-serif">
+<title id="t">Two ways to bid privately</title>
+<desc id="d">First way: a private account funds a one-time public account, which bids. The engine pays the collateral to a second private account and the rest goes back to the first. Second way: one transaction pays from the private account and bids, with its proof made ahead of time. In both, the auction, the amounts and the time are public, and who paid and who holds the collateral are not.</desc>
+<rect x="0.5" y="0.5" width="1199" height="559" rx="16" fill="#151b23" stroke="#3d444d" stroke-width="1"/>
+<rect x="32" y="24" width="22" height="22" rx="5" fill="#251f47" stroke="#b3a4ff" stroke-width="1"/>
+<text x="64" y="41" font-size="17" font-weight="400" fill="#a5afba" text-anchor="start">private account</text>
+<rect x="216" y="24" width="22" height="22" rx="5" fill="#10302d" stroke="#4fd1bd" stroke-width="1"/>
+<text x="248" y="41" font-size="17" font-weight="400" fill="#a5afba" text-anchor="start">public on the chain</text>
+<rect x="24" y="64" width="1152" height="226" rx="12" fill="#0d1117" stroke="#3d444d" stroke-width="1"/>
+<text x="48" y="98" font-size="19" font-weight="600" fill="#f0f6fc" text-anchor="start">With a one-time account</text>
+<text x="48" y="124" font-size="17" font-weight="400" fill="#a5afba" text-anchor="start">Up to six proofs for each bid. The money can be in place before there is an auction.</text>
+<rect x="48" y="146" width="212" height="78" rx="10" fill="#251f47" stroke="#b3a4ff" stroke-width="1"/>
+<text x="66" y="178" font-size="19" font-weight="600" fill="#b3a4ff" text-anchor="start">First account</text>
+<text x="66" y="206" font-size="17" font-weight="400" fill="#a5afba" text-anchor="start">Holds the coin</text>
+<rect x="376" y="146" width="212" height="78" rx="10" fill="#10302d" stroke="#4fd1bd" stroke-width="1"/>
+<text x="394" y="178" font-size="19" font-weight="600" fill="#4fd1bd" text-anchor="start">One-time account</text>
+<text x="394" y="206" font-size="17" font-weight="400" fill="#a5afba" text-anchor="start">Used for one bid</text>
+<rect x="688" y="146" width="180" height="78" rx="10" fill="#10302d" stroke="#4fd1bd" stroke-width="1"/>
+<text x="706" y="178" font-size="19" font-weight="600" fill="#4fd1bd" text-anchor="start">Auction</text>
+<text x="706" y="206" font-size="17" font-weight="400" fill="#a5afba" text-anchor="start">An ordinary bid</text>
+<rect x="960" y="146" width="192" height="78" rx="10" fill="#251f47" stroke="#b3a4ff" stroke-width="1"/>
+<text x="978" y="178" font-size="19" font-weight="600" fill="#b3a4ff" text-anchor="start">Second account</text>
+<text x="978" y="206" font-size="17" font-weight="400" fill="#a5afba" text-anchor="start">Gets collateral</text>
+<path d="M260 184 L368 184" fill="none" stroke="#7d8590" stroke-width="2" stroke-linejoin="round" stroke-linecap="round"/>
+<polygon points="376,184 365,178 365,190" fill="#7d8590"/>
+<text x="318" y="174" font-size="16" font-weight="400" fill="#a5afba" text-anchor="middle">fund</text>
+<path d="M588 184 L680 184" fill="none" stroke="#7d8590" stroke-width="2" stroke-linejoin="round" stroke-linecap="round"/>
+<polygon points="688,184 677,178 677,190" fill="#7d8590"/>
+<text x="638" y="174" font-size="16" font-weight="400" fill="#a5afba" text-anchor="middle">bid</text>
+<path d="M868 184 L952 184" fill="none" stroke="#7d8590" stroke-width="2" stroke-linejoin="round" stroke-linecap="round"/>
+<polygon points="960,184 949,178 949,190" fill="#7d8590"/>
+<text x="914" y="174" font-size="16" font-weight="400" fill="#a5afba" text-anchor="middle">pay</text>
+<path d="M482 224 L482 258 L154 258 L154 232" fill="none" stroke="#7d8590" stroke-width="2" stroke-linejoin="round" stroke-linecap="round" stroke-dasharray="6 5"/>
+<polygon points="154,224 160,235 148,235" fill="#7d8590"/>
+<text x="318" y="280" font-size="16" font-weight="400" fill="#a5afba" text-anchor="middle">what the bid did not spend goes back</text>
+<rect x="24" y="306" width="1152" height="168" rx="12" fill="#0d1117" stroke="#3d444d" stroke-width="1"/>
+<text x="48" y="340" font-size="19" font-weight="600" fill="#f0f6fc" text-anchor="start">In one transaction</text>
+<text x="48" y="366" font-size="17" font-weight="400" fill="#a5afba" text-anchor="start">One proof to bid, made ahead for a moment the bidder picks. A later one claims the collateral.</text>
+<rect x="48" y="380" width="212" height="78" rx="10" fill="#251f47" stroke="#b3a4ff" stroke-width="1"/>
+<text x="66" y="412" font-size="19" font-weight="600" fill="#b3a4ff" text-anchor="start">First account</text>
+<text x="66" y="440" font-size="17" font-weight="400" fill="#a5afba" text-anchor="start">Holds the coin</text>
+<rect x="688" y="380" width="180" height="78" rx="10" fill="#10302d" stroke="#4fd1bd" stroke-width="1"/>
+<text x="706" y="412" font-size="19" font-weight="600" fill="#4fd1bd" text-anchor="start">Auction</text>
+<text x="706" y="440" font-size="17" font-weight="400" fill="#a5afba" text-anchor="start">An ordinary bid</text>
+<rect x="960" y="380" width="192" height="78" rx="10" fill="#251f47" stroke="#b3a4ff" stroke-width="1"/>
+<text x="978" y="412" font-size="19" font-weight="600" fill="#b3a4ff" text-anchor="start">Second account</text>
+<text x="978" y="440" font-size="17" font-weight="400" fill="#a5afba" text-anchor="start">Gets collateral</text>
+<path d="M260 418 L680 418" fill="none" stroke="#7d8590" stroke-width="2" stroke-linejoin="round" stroke-linecap="round"/>
+<polygon points="688,418 677,412 677,424" fill="#7d8590"/>
+<text x="474" y="408" font-size="16" font-weight="400" fill="#a5afba" text-anchor="middle">pay and bid together, with no account in between</text>
+<path d="M868 418 L952 418" fill="none" stroke="#7d8590" stroke-width="2" stroke-linejoin="round" stroke-linecap="round"/>
+<polygon points="960,418 949,412 949,424" fill="#7d8590"/>
+<text x="914" y="408" font-size="16" font-weight="400" fill="#a5afba" text-anchor="middle">pay</text>
+<text x="32" y="508" font-size="17" font-weight="600" fill="#4fd1bd" text-anchor="start">Everyone can see</text>
+<text x="196" y="508" font-size="17" font-weight="400" fill="#a5afba" text-anchor="start">the auction, every amount and the time of the bid.</text>
+<text x="32" y="536" font-size="17" font-weight="600" fill="#b3a4ff" text-anchor="start">Not shown</text>
+<text x="196" y="536" font-size="17" font-weight="400" fill="#a5afba" text-anchor="start">which private account paid, or which one holds the collateral afterwards.</text>
+</svg>

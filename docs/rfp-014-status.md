@@ -35,7 +35,7 @@ older October text to tests and stays as the evidence index.
 | 06 Compute use documented | Done | [v04/CYCLES.md](../v04/CYCLES.md), [CYCLES.md](../CYCLES.md) |
 | 07 Deployed and tested on the current testnet | Partly | One collateral auction settled on 19 December 2026, with our own token and oracle and a mock host, before the engine moved to the Logos token ([record](architecture/testnet-v04.md)). |
 | 08 Other components on the current release | Partly | The engine is on LEZ v0.4.1. The app and module still use `lez_core` 0.4.1. |
-| 09 End-to-end tests with `RISC0_DEV_MODE=0` in CI | Partly | The public stages run that way on the Logos token with the mock host (`v04-e2e` run 51304387624). Public transactions carry no proof, so that run made none. Both private bids ran once with real proofs on a local sequencer (2026-12-24), not in CI. The private bid's stage runs on a second sequencer in dev mode. |
+| 09 End-to-end tests with `RISC0_DEV_MODE=0` in CI | Partly | The public stages run that way on the Logos token with the mock host (first in `v04-e2e` run 51304387624). Public transactions carry no proof, so those stages make none. Both private bids ran once with real proofs on a local sequencer (2026-12-24), not in CI. CI runs the stages of both private bids on a second sequencer in dev mode (`v04-e2e` run 51681751622). |
 | 10 CI green on the default branch | See the badges | |
 | 11 README with addresses and steps | Partly | The program addresses of the 0.4 testnet run are not published yet. |
 | 12 Core module docs | Partly | For v0.2.4. |

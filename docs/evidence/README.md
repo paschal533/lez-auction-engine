@@ -16,12 +16,33 @@ of this repository, and each opens at
 | What | Run | Notes |
 |---|---|---|
 | Latest full run on `main` | `v04` [51681751631](https://github.com/paschal533/lez-auction-engine/actions/runs/51681751631) and `v04-e2e` [51681751622](https://github.com/paschal533/lez-auction-engine/actions/runs/51681751622), both at `8af3a9c`, started 2026-12-24 | The public stages run on a sequencer at `RISC0_DEV_MODE=0`. Both private bids then run on a second sequencer in development mode. |
-| The engine with the patched Logos stablecoin | the `upstream-host` job of the same `v04` run, first green in [51177148284](https://github.com/paschal533/lez-auction-engine/actions/runs/51177148284) | In-process tests in development mode. This version has not run on a sequencer. |
+| The engine with the patched Logos stablecoin | the `upstream-host` job of the same `v04` run, first green in [51177148284](https://github.com/paschal533/lez-auction-engine/actions/runs/51177148284) | In-process tests in development mode. The section below has its runs on a sequencer. |
 | Public stages on the Logos token | `v04-e2e` [51304387624](https://github.com/paschal533/lez-auction-engine/actions/runs/51304387624), 2026-12-23 | With the mock host |
 | First run on LEZ v0.4.1 | `v04` [46934293572](https://github.com/paschal533/lez-auction-engine/actions/runs/46934293572) and `v04-e2e` [46934293721](https://github.com/paschal533/lez-auction-engine/actions/runs/46934293721), at `e2923e3` | 82 minutes end to end |
 
 Public transactions on LEZ carry no proof, so `RISC0_DEV_MODE=0` on the public stages means that the sequencer accepts
 no development-mode proof. It does not mean that those stages made one.
+
+## The 0.4 engine with the Logos stablecoin, on a local sequencer
+
+One Linux machine with four cores, a standalone LEZ v0.4.1 sequencer at its usual 15-second blocks, 2026-12-26. The
+stablecoin is Logos's own at `1bcbaa2` with [our four patches](../../patches/stablecoin-v04). The commands are the last
+four stages of `v04/scripts/e2e.sh`, the first two after `E2E_PROOFS=real v04/scripts/e2e.sh up` and the private ones
+after a plain `up`. [ADR-095](../design-log.md) has the detail.
+
+| Stage | Result | Proofs |
+|---|---|---|
+| `logos` | A healthy position was refused. An unsafe one was liquidated, and a partial and a final bid raised its whole debt of 3,000,009 and a penalty of 300,001 for 3,369,950 of collateral. The keeper got its reward of 50 and the owner claimed the other 5,630,000. Then a lot raised 19,604 less than its debt, the engine froze new debt at the stablecoin, a borrower was refused, and the stablecoin's own authority lifted the freeze. | None needed. The sequencer ran with `RISC0_DEV_MODE=0`. |
+| `logos-system` | A liquidation left a shortfall of 19,606. A debt auction covered 500 of it and the penalty of a second liquidation paid the other 19,106. A surplus auction then sold 500 of the buffer, and the protocol tokens paid were burned. | None, as above |
+| `logos-private` | From a one-time account, the bid paid 100,000 and 102,087 of collateral was claimed privately. | Development mode |
+| `logos-direct` | In one transaction proved 90 seconds ahead, twice. Each bid paid 100,000. They received 102,365 and 102,692. | Development mode |
+
+These runs have three limits.
+
+- The price source is a test program that repeats what its signer stored. It does not average anything.
+- The positions became unsafe because the stablecoin's admin raised the minimum ratio. A fall in the market price alone
+  does not open a position on this stablecoin.
+- They ran on one machine. A job for hosted CI is written and had not run on 2026-12-26.
 
 ## Private bids
 
@@ -32,7 +53,8 @@ no development-mode proof. It does not mean that those stages made one.
 | Both in CI | Development-mode proofs, `v04-e2e` 51681751622 | [ci.md](../architecture/ci.md) |
 
 Both real-proof runs were on a local sequencer, on a machine with four cores. The first one ran before the engine changes of
-2026-12-23 (ADR-092). Neither way has run on a public testnet or with the Logos stablecoin.
+2026-12-23 (ADR-092). Both used the mock host. With the Logos stablecoin both ways have run with development-mode proofs
+only, as the section above says. Neither way has run on a public testnet.
 
 ## The v0.2.4 engine, the app and the command line tool
 

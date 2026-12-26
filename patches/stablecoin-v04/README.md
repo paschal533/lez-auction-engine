@@ -32,6 +32,10 @@ Until 2026-12-23 the two limits of hook 2 were normalized debt and the engine co
 not change, so an engine and a stablecoin from different sides of that date do not fail, they use the wrong unit.
 Build both from one checkout (ADR-092, decision D3).
 
+Run on 2026-12-26 on a standalone LEZ v0.4.1 sequencer: the patched stablecoin deployed and initialised, all four hooks
+used by the auction engine through a collateral auction, a freeze, a debt auction, a surplus auction and two private
+bids (ADR-095 in `docs/design-log.md`, `v04/scripts/e2e.sh logos` and the three stages after it).
+
 Run on 2026-12-23 after that change, on the refolded series (dev mode, in-process): `stablecoin_core` 102 and
 `stablecoin_program` 334 unit tests, the 8 liquidation integration tests on the real guests, and the engine's own crate
 against it (`v04/upstream_host_tests`, 77 tests). The rest below was run on the series before the change.
@@ -50,4 +54,4 @@ Run on 2026-12-20, in a scratch clone at the pin with all four applied (dev mode
 The integration suite, the cycle rows and the guest lint were run once, at the end state of the series; patches
 0002 to 0004 were each checked with unit tests and clippy only. One independent review of 0002 found no critical
 or high issue; its low findings are fixed in the series. Not run: upstream's other test targets, the wallet
-module's C++, anything on a sequencer, a real proof. Upstream's `docs/stablecoin/README.md` is not updated.
+module's C++, a real proof. Upstream's `docs/stablecoin/README.md` is not updated.

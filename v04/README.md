@@ -18,6 +18,7 @@ ADR-093, ADR-094).
 | `sdk/examples/slice.rs` | the slice end to end on a live sequencer |
 | `sdk/examples/system.rs` | `settle_debt`, one debt auction, one surplus auction and `check_solvency` on a live sequencer |
 | `sdk/examples/tier2.rs`, `sdk/examples/private.rs`, `sdk/examples/direct.rs` | the Tier 2 steps, the private bid, and the private bid in one transaction, on a live sequencer |
+| `upstream_host_tests` | a crate outside this workspace that builds the patched Logos stablecoin: the engine's tests against it, in-process, and its live examples (`logos`, `logos_system`, `logos_private`) |
 | `scripts/e2e.sh` | standalone sequencer, deploy, run the examples |
 | `CYCLES.md` | cycles and fees per instruction |
 
@@ -60,13 +61,15 @@ session-plan tests the workspace run leaves out) on changes under `v04/`,
 `crates/auction_core/` or `crates/auction_engine_params/`. The e2e below also runs on hosted runners
 (`.github/workflows/v04-e2e.yml`: pushes to `main` that touch those paths, weekly, and on dispatch). The job
 runs the public stages against a sequencer at `RISC0_DEV_MODE=0` (`E2E_PROOFS=real`). The private and
-direct stages run after them on a second sequencer in dev mode. It needs a LEZ build and about 75 minutes of 15 s blocks (an
+direct stages run after them on a second sequencer in dev mode. A second job does the same with the patched Logos
+stablecoin (the four `logos` stages); it has not run on a hosted runner yet. The first job needs a LEZ build and about 75 minutes of 15 s blocks (an
 estimate; not re-timed since the delay stage was added; the private stage took 8m32s in dev mode on 2026-12-24).
 
 ## End to end on a standalone sequencer
 
 ```bash
-v04/scripts/e2e.sh              # from the repository root; or in stages: up, deploy, slice, system, tier2, private, direct, down
+v04/scripts/e2e.sh              # from the repository root; or in stages: up, deploy, slice, system, tier2, private, direct,
+                                # logos, logos-system, logos-private, logos-direct, down
 ```
 
 `e2e.sh` builds (or reuses) LEZ v0.4.1's `sequencer_service` (standalone) and `wallet`, builds the
@@ -108,6 +111,23 @@ refuses to send it early, saves it, and has a new prover pick it up from the fil
 comes. A second bid's proof also claims what the first one won (`DIRECT_SECOND_BID=0` leaves it out), and the last
 payout is claimed on its own. It expects `public ok:`, `direct ok: bid <tx>,<tx> claim <tx>` and `direct complete`.
 Like `private` it runs once per `up`, and both can run on the same one.
+
+The four `logos` stages (ADR-095) run the engine with the patched Logos stablecoin instead of our mock host. They
+fetch upstream's pinned commit, apply `patches/stablecoin-v04` and build that stablecoin with the examples in
+`upstream_host_tests/examples` (`LEZ_PROGRAMS_DIR` names an existing clone at exactly that state). Each stage deploys a
+stablecoin of its own, because one can be initialised once, and a test price source, the `price_probe` guest. Each runs
+once per `up`.
+
+| Stage | What it runs | Expects |
+|---|---|---|
+| `logos` | a healthy position refused, a liquidation, a partial and a final bid, the owner's claim; then a lot that raises less than its debt, the freeze, a refused borrower and the unfreeze | `auction ok:`, `freeze ok:` |
+| `logos-system` | a shortfall and the debt auction that covers part of it, the rest paid from a real penalty, then a surplus auction | `debt auction ok:`, `surplus auction ok:`, `system ok:` |
+| `logos-private` | the `private` stage's code on this stablecoin | `private ok:` |
+| `logos-direct` | the `direct` stage's code on this stablecoin | `public ok:`, `direct ok:` |
+
+```bash
+v04/scripts/e2e.sh up && v04/scripts/e2e.sh deploy && v04/scripts/e2e.sh logos && v04/scripts/e2e.sh down
+```
 
 `SLACK_MS` (the config's clock slack, ADR-058) defaults to 60 s in the example; the in-process harness uses
 6 s (`harness::world::SLACK_MS`). A 15 s-block sequencer needs at least 60 s, since a claim must lie within

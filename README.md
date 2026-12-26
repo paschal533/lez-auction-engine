@@ -36,18 +36,20 @@ has run.
 
 | | 0.4 engine, our test stablecoin | 0.4 engine, Logos stablecoin | v0.2.4 engine, Logos stablecoin |
 |---|---|---|---|
-| **Collateral auction** | [Public testnet](docs/architecture/testnet-v04.md) | Tests in CI | [Public legacy testnet](docs/architecture/testnet-legacy.md) |
-| **Surplus and debt auctions** | Local sequencer in CI | One test, a surplus auction that opens | Public legacy testnet |
-| **Freeze on new debt** | Tests in CI | Tests in CI | Public legacy testnet |
-| **Private bids** | Local sequencer, once with real proofs | Not run | Not built |
+| **Collateral auction** | [Public testnet](docs/architecture/testnet-v04.md) | [Local sequencer](docs/evidence/README.md#the-04-engine-with-the-logos-stablecoin-on-a-local-sequencer) | [Public legacy testnet](docs/architecture/testnet-legacy.md) |
+| **Surplus and debt auctions** | Local sequencer in CI | Local sequencer | Public legacy testnet |
+| **Freeze on new debt** | Tests in CI | Local sequencer | Public legacy testnet |
+| **Private bids** | Local sequencer, once with real proofs | Local sequencer, with test proofs | Not built |
 | **Command line tool** | Not moved yet | Not moved yet | Public legacy testnet |
 | **Basecamp app** | Not moved yet | Not moved yet | Local test network |
 
-Three things to know when reading it.
+Four things to know when reading it.
 
 - **The Logos stablecoin has no liquidation instruction yet.** We test it with hooks we wrote, kept as patches in
   [`patches/stablecoin-v04`](patches/stablecoin-v04) and [`patches/stablecoin`](patches/stablecoin). We have not
   submitted them to Logos yet.
+- **The 0.4 runs with the Logos stablecoin are local.** They used a sequencer on one machine and prices we set ourselves.
+  The [evidence page](docs/evidence/README.md) has the figures and what the runs do not show.
 - **The 0.4 testnet run is one collateral auction**, with our own token and oracle programs. It settled on 19 December
   2026, after the network had replaced the block with our final bid four days earlier and we had to bid again. The engine
   has moved to the Logos token since, and that version has not run on the public testnet.
@@ -101,9 +103,9 @@ and times stay public, so with few private holders an observer may still guess w
 exactly what is hidden and what is not.
 
 Both ways use the Logos token and need no change to the engine or the token. Each has run once with real proofs on a
-local sequencer, where one proof took 10 to about 30 minutes on four cores. CI runs both with development-mode proofs.
-Neither has run on the public testnet or with the Logos stablecoin. Liquidating or settling from a private account is
-not built yet.
+local sequencer, where one proof took 10 to about 30 minutes on four cores. That was with our test stablecoin. With the
+patched Logos stablecoin both have run on a local sequencer with development-mode proofs, which test the steps and prove
+nothing. Neither has run on the public testnet. Liquidating or settling from a private account is not built yet.
 
 ## The Basecamp app
 
@@ -147,10 +149,11 @@ state. One instruction is one transaction, so a refusal undoes all of it.
 - **An independent audit.** The [October review](docs/security/redteam-2026-10.md) was internal and covered v0.2.4 only.
 - **The app, core module and command line tool on 0.4.** They still run on the v0.2.4 engine.
 - **More of the 0.4 engine on the public testnet.** Only one collateral auction has run there. The surplus and debt
-  auctions, the protections above and private bids have not, and the program addresses are not published yet. The freeze
-  on new debt has only run in tests on 0.4.
-- **The Logos 0.4 stablecoin outside tests.** The engine has not run with it on a sequencer or a public testnet.
-- **The real Logos price average for collateral.** The tests use a small test oracle for that price.
+  auctions, the freeze on new debt, the protections above and private bids have not, and the program addresses are not
+  published yet.
+- **The Logos 0.4 stablecoin on a public testnet.** The engine has run with it on a local sequencer only.
+- **Real proofs of a private bid with the Logos stablecoin.** Those runs used development-mode proofs.
+- **The real Logos price average for collateral.** The tests and the local runs use a small test oracle for that price.
 - **Crashes on the Logos stablecoin.** It judges safety from its redemption price. After a crash a position can be under
   water at the market price and still not be open to liquidation, and the engine does not handle that yet.
 - **Private liquidation and settlement.** Only bids have a private path.
@@ -162,8 +165,7 @@ state. One instruction is one transaction, so a refusal undoes all of it.
 
 ### Next steps
 
-1. Run the engine with the patched Logos 0.4 stablecoin on a sequencer, add private bids there, and offer the
-   liquidation hooks to Logos.
+1. Offer the liquidation hooks to Logos, so that its stablecoin needs no patches from us.
 2. Test the collateral price with the real Logos averaging oracle.
 3. Run the surplus auction, the debt auction and the protections on the public testnet, and publish the program
    addresses.
@@ -192,8 +194,9 @@ Run these from the repository root, on Linux or WSL Ubuntu, with Rust from `rust
 v04/scripts/e2e.sh
 ```
 
-It builds LEZ v0.4.1, deploys the programs and runs every auction and both private bids. Allow well over an hour, and
-keep port 3040 free. Private bids use development-mode proofs unless you set `E2E_PROOFS=real`.
+It builds LEZ v0.4.1, deploys the programs and runs every auction and both private bids, first with our test stablecoin
+and then with the patched Logos one. Allow about three hours, and keep port 3040 free. Private bids use development-mode
+proofs unless you set `E2E_PROOFS=real`. [v04/README.md](v04/README.md) shows how to run one part at a time.
 
 **Run the v0.2.4 demo**
 

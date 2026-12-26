@@ -10,8 +10,9 @@
 //! - Time passes by itself. The stablecoin accrues fees against the chain's clock at every
 //!   operation on debt, so a debt read before a transaction is not the debt the transaction sees.
 //!
-//! The collateral's price comes from the `price_probe` guest, which answers the standard price
-//! read with the price its signer stored. It is a test price source: nothing averages the price.
+//! The collateral's price has two sources. The `price_probe` guest answers the standard price
+//! read with the price its signer stored: a test source, and nothing averages the price. With
+//! [`Logos::deploy_priced`] and a window, it is upstream's averaging oracle ([`Average`]).
 
 mod lot;
 
@@ -34,7 +35,11 @@ use stablecoin_core::{Engine, Message, Position, StablecoinState};
 use twap_oracle_core::{OraclePrice, PriceReply};
 use upstream_token_core::{Message as TokenMessage, TokenState};
 
-use crate::{PROBE_FIXED, RawBytes, Setup, WHALE_COLLATERAL, ray_to_q64};
+use crate::{
+    Average, PROBE_FIXED, RawBytes, Setup, WHALE_COLLATERAL,
+    average::{Prices, Step},
+    ray_to_q64,
+};
 
 /// The deployed programs a run needs.
 #[derive(Debug, Clone, Copy)]
@@ -43,7 +48,7 @@ pub struct Programs {
     pub engine: AccountId,
     /// The patched stablecoin; one instance, initialised by the run.
     pub stablecoin: AccountId,
-    /// The `price_probe` guest.
+    /// The `price_probe` guest, or upstream's averaging oracle.
     pub price: AccountId,
 }
 
@@ -69,8 +74,10 @@ pub struct Logos {
     pub admin: Signer,
     /// The one account that can lift a freeze.
     pub freeze_authority: Signer,
-    /// The price source's account; its signer publishes.
+    /// The price source's account; its signer publishes, or reports to the averaging oracle.
     pub price: Signer,
+    /// The averaging oracle, if the price comes from it.
+    pub average: Option<Average>,
     pub whale: Signer,
     pub collateral_def: AccountId,
     pub stable_def: AccountId,
@@ -92,13 +99,33 @@ impl Logos {
     /// # Errors
     /// If the wallet does not hold the stablecoin's key, or a send fails.
     pub async fn deploy(live: &mut Live, p: Programs, setup: Setup) -> Res<Self> {
+        Self::deploy_priced(live, p, setup, None).await
+    }
+
+    /// [`Logos::deploy`], with the price averaged over `window_ms` by upstream's oracle if that
+    /// is set; the program `p.price` is then that oracle.
+    ///
+    /// # Errors
+    /// As [`Logos::deploy`].
+    pub async fn deploy_priced(
+        live: &mut Live,
+        p: Programs,
+        setup: Setup,
+        window_ms: Option<u64>,
+    ) -> Res<Self> {
         let definition = live.signer("collateral-def");
         let program = live.wallet_signer(p.stablecoin)?;
+        let price = live.signer("price");
         let s = Self {
             p,
             admin: live.signer("stable-admin"),
             freeze_authority: live.signer("stable-freeze"),
-            price: live.signer("price"),
+            average: window_ms.map(|window_ms| Average {
+                program: p.price,
+                source: price.account,
+                window_ms,
+            }),
+            price,
             whale: live.signer("whale"),
             collateral_def: definition.account,
             stable_def: stablecoin_definition(p.stablecoin),
@@ -108,8 +135,17 @@ impl Logos {
         live.run("token: collateral def", &create).await?;
         let initialize = s.initialize_plan(program.account, setup)?;
         live.run("stablecoin: Initialize", &initialize).await?;
-        s.publish(live, "price: at redemption", setup.redemption_ray)
-            .await?;
+        if let Some(average) = s.average {
+            let first = average.create(ray_to_q64(setup.redemption_ray));
+            live.run("oracle: the first price", &step_plan(&first)?)
+                .await?;
+            let open = average.open(s.stable_def, s.collateral_def);
+            live.run("oracle: open the window", &step_plan(&open)?)
+                .await?;
+        } else {
+            s.publish(live, "price: at redemption", setup.redemption_ray)
+                .await?;
+        }
         Ok(s)
     }
 
@@ -130,7 +166,8 @@ impl Logos {
     /// The price source: the oracle the stablecoin names.
     #[must_use]
     pub fn oracle(&self) -> Actor {
-        Actor::new(self.price.account, self.p.price)
+        let stored = Actor::new(self.price.account, self.p.price);
+        self.average.map_or(stored, |average| average.price())
     }
 
     /// What the stablecoin's fee accrual reaches past its engine.
@@ -150,8 +187,8 @@ impl Logos {
             freeze_authority_account_id: self.freeze_authority.account,
             token_program_id: self.p.token,
             collateral_definition_id: self.collateral_def,
-            market_price_oracle_id: self.price.account,
-            market_price_oracle_program_id: self.p.price,
+            market_price_oracle_id: self.oracle().account_id,
+            market_price_oracle_program_id: self.oracle().program_account_id,
             initial_stability_fee_per_millisecond: setup.fee_per_ms,
             initial_controller_proportional_gain: setup.proportional_gain,
             initial_controller_integral_gain: 0,
@@ -201,11 +238,22 @@ impl Logos {
         )
     }
 
-    /// Sends [`Logos::publish_plan`].
+    /// Sends [`Logos::publish_plan`]. On the averaging oracle the source reports `price_ray`, which
+    /// is then recorded, and the average is published.
     ///
     /// # Errors
-    /// If the send fails.
+    /// If a send fails.
     pub async fn publish(&self, live: &mut Live, label: &str, price_ray: u128) -> Res<()> {
+        if let Some(average) = self.average {
+            for step in [
+                average.report(ray_to_q64(price_ray)),
+                average.record(),
+                average.publish(),
+            ] {
+                live.run(label, &step_plan(&step)?).await?;
+            }
+            return Ok(());
+        }
         let pl = self.publish_plan(live, price_ray).await?;
         live.run(label, &pl).await
     }
@@ -442,6 +490,19 @@ impl Logos {
 
     // ── Reading the chain ────────────────────────────────────────────────────────
 
+    /// What the averaging oracle's actors hold.
+    ///
+    /// # Errors
+    /// If the sequencer fails, or the price does not come from an average.
+    pub async fn prices(&self, live: &Live) -> Res<Prices> {
+        let average = self.average.ok_or("the price is not an average")?;
+        let mut states = Vec::new();
+        for actor in [average.tick(), average.observations(), average.price()] {
+            states.push(live.raw_state(actor).await?.unwrap_or_default());
+        }
+        Ok(Prices::decode(&states).ok_or("the oracle's actors hold something else")?)
+    }
+
     async fn stable_state(&self, live: &Live, actor: Actor) -> Res<Option<StablecoinState>> {
         let Some(bytes) = live
             .raw_state(actor)
@@ -513,6 +574,31 @@ impl Logos {
     /// As [`Logos::coins`].
     pub async fn fees_minted(&self, live: &Live) -> Res<u128> {
         self.coins(live, surplus_holding(self.p.stablecoin)).await
+    }
+}
+
+/// The plan of a message to the averaging oracle.
+///
+/// # Errors
+/// If the message does not encode.
+pub fn step_plan(step: &Step) -> Res<Plan> {
+    let marks = if step.signed { vec![step.root] } else { vec![] };
+    plan(step.root, step.actors.clone(), marks, vec![], &step.message)
+}
+
+/// The averaging window from `LOGOS_AVERAGE_WINDOW_MS`, if the price is to be an average.
+///
+/// # Errors
+/// If it is set to something that is not a number.
+pub fn average_window_from_env() -> Res<Option<u64>> {
+    match std::env::var("LOGOS_AVERAGE_WINDOW_MS") {
+        Ok(value) => {
+            let ms = value.parse();
+            Ok(Some(ms.map_err(|err| {
+                format!("LOGOS_AVERAGE_WINDOW_MS: {err}")
+            })?))
+        }
+        Err(_) => Ok(None),
     }
 }
 

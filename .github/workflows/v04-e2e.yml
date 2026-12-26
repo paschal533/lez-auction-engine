@@ -5,8 +5,8 @@ name: v04-e2e
 # The private bid (ADR-093) then runs against a second, fresh sequencer in risc0 dev mode
 # (E2E_PROOFS=dev): no real proof of it is made, and only that sequencer accepts dev-mode receipts.
 # A second job, `logos`, does the same with the Logos stablecoin and our liquidation hooks: the
-# public stages `logos` and `logos-system` on a sequencer with dev mode off, then the two private
-# bids on a second one in dev mode. Its own runner, because it builds the patched stablecoin's crate
+# public stages `logos`, `logos-system` and `logos-average` on a sequencer with dev mode off, then the
+# two private bids on a second one in dev mode. Its own runner, because it builds the patched stablecoin's crate
 # as well.
 # It takes one stage per call, so each stage is its own step (the sequencer keeps running between
 # them). A cold run builds LEZ (sequencer and wallet, cached below) and the guests, then waits on
@@ -150,9 +150,9 @@ jobs:
           if-no-files-found: warn
   logos:
     runs-on: ubuntu-22.04
-    # Not run on a hosted runner when this was written. The step budgets sum to 325. The four logos
+    # Not run on a hosted runner when this was written. The step budgets sum to 340. The five logos
     # stages have two to three times what they took on a four-core Linux machine (2026-12-26).
-    timeout-minutes: 345
+    timeout-minutes: 355
     env:
       RISC0_DEV_MODE: "0"
     steps:
@@ -203,11 +203,14 @@ jobs:
         run: v04/scripts/e2e.sh deploy
       # Fetches upstream's pinned commit, applies patches/stablecoin-v04 and builds that stablecoin.
       - name: logos (a collateral auction and the freeze)
-        timeout-minutes: 45
+        timeout-minutes: 40
         run: v04/scripts/e2e.sh logos
       - name: logos-system (the debt and surplus auctions)
-        timeout-minutes: 45
+        timeout-minutes: 40
         run: v04/scripts/e2e.sh logos-system
+      - name: logos-average (a collateral auction on the Logos price average)
+        timeout-minutes: 35
+        run: v04/scripts/e2e.sh logos-average
       # The private bids get their own sequencer, in dev mode. Its files go to a second directory, because
       # `up` empties $E2E_HOME and the logs above are still needed.
       - name: restart the sequencer in dev mode for the private bids
@@ -222,11 +225,11 @@ jobs:
         env: { E2E_HOME: "${{ runner.temp }}/e2e-private" }
         run: v04/scripts/e2e.sh deploy
       - name: logos-private
-        timeout-minutes: 40
+        timeout-minutes: 35
         env: { E2E_HOME: "${{ runner.temp }}/e2e-private" }
         run: v04/scripts/e2e.sh logos-private
       - name: logos-direct
-        timeout-minutes: 40
+        timeout-minutes: 35
         env: { E2E_HOME: "${{ runner.temp }}/e2e-private" }
         run: v04/scripts/e2e.sh logos-direct
       - name: disk space left
@@ -238,7 +241,7 @@ jobs:
       - name: e2e summary
         if: always()
         run: |
-          for f in e2e/sequencer e2e/logos e2e/logos-system e2e-private/sequencer e2e-private/logos-private e2e-private/logos-direct; do
+          for f in e2e/sequencer e2e/logos e2e/logos-system e2e/logos-average e2e-private/sequencer e2e-private/logos-private e2e-private/logos-direct; do
             { echo "### $f.log (last 50 lines)"; echo '```'; tail -n 50 "$RUNNER_TEMP/$f.log" 2>/dev/null || echo "missing $f.log"; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
           done
       # Explicit files only: never $E2E_HOME itself (the wallet directory holds the throwaway keys).
@@ -250,6 +253,7 @@ jobs:
             ${{ env.E2E_HOME }}/sequencer.log
             ${{ env.E2E_HOME }}/logos.log
             ${{ env.E2E_HOME }}/logos-system.log
+            ${{ env.E2E_HOME }}/logos-average.log
             ${{ env.E2E_HOME }}/programs.env
             ${{ runner.temp }}/e2e-private/sequencer.log
             ${{ runner.temp }}/e2e-private/logos-private.log

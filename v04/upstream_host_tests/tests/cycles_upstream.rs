@@ -1,9 +1,9 @@
 //! Plan 16 step 5, task 9: the cycles of the upstream kind's transactions, each built by the
 //! SDK and simulated on the chain against the real stablecoin. A figure is the whole
 //! transaction: the engine's guest, the stablecoin's, the token's, the clock's and the price
-//! source's (a probe guest here, not upstream's TWAP oracle). Each row is printed and must
-//! simulate and fit the gas cap; `Liquidate` and `ObserveFeed` must also fit the owner's budgets
-//! (decision D4). Run with `--nocapture` to see them; `v04/CYCLES.md` records them.
+//! source's (a probe guest, except in `the_same_rows_on_the_logos_price_average`). Each row is
+//! printed and must simulate and fit the gas cap; `Liquidate` and `ObserveFeed` must also fit the
+//! owner's budgets (decision D4). Run with `--nocapture` to see them; `v04/CYCLES.md` records them.
 
 use engine_core::{host::HostKind, msg::EngineMsg};
 use harness::{Chain, Key};
@@ -177,16 +177,43 @@ fn setup_rows_and_a_liquidation_without_accrued_fees() {
 /// inside it), then a partial bid, the bid that completes the auction and the owner's claim.
 #[test]
 fn a_liquidation_after_a_day_of_fees_then_bids_and_the_claim() {
-    let mut w = UpstreamWorld::new_with(Setup {
+    after_a_day_of_fees(UpstreamWorld::new_with(Setup {
         fee_per_ms: FEE_PER_MS,
         ..Setup::default()
-    });
+    }));
+}
+
+/// The same transactions with the price from upstream's averaging oracle, and what its keeper
+/// sends first: an entry into the ring, then the publish. The ring always has its full size, so
+/// both cost the same however long the window has been open.
+#[test]
+fn the_same_rows_on_the_logos_price_average() {
+    let setup = Setup {
+        fee_per_ms: FEE_PER_MS,
+        ..Setup::default()
+    };
+    after_a_day_of_fees(UpstreamWorld::averaged(setup, DAY_MS));
+}
+
+fn after_a_day_of_fees(mut w: UpstreamWorld) {
     let d = deployment(&w);
     let owner = w.open_position("owner", COLLATERAL, DEBT);
     let lender = w.open_position("lender", 4 * COLLATERAL, 2 * DEBT);
     w.raise_ratio();
     w.set_now_ms(T0 + DAY_MS);
-    w.publish_ray(RAY);
+    if let Some(average) = w.average {
+        for (name, step) in [
+            ("oracle: RecordTick", average.record()),
+            ("oracle: PublishPrice", average.publish()),
+        ] {
+            let (cycles, outcome) = w.chain.cycles(step.root, &step.actors, &[], &step.message);
+            outcome.unwrap_or_else(|err| panic!("{name} does not simulate: {err:?}"));
+            println!("CYCLES | {name} | {cycles} |");
+            w.oracle_step(&step).expect("it applies");
+        }
+    } else {
+        w.publish_ray(RAY);
+    }
     let keeper_key = w.keeper_key.clone();
     let observe = plan_observe_feed(&d, w.collateral_def, w.now_ms).expect("observe plan");
     row(

@@ -46,9 +46,9 @@ use sdk::{
 };
 
 impl ahead::Republish for Setup {
-    async fn price_plan(&self, live: &Live) -> Res<(Plan, &Signer)> {
+    async fn price_plans(&self, live: &Live) -> Res<Vec<(Plan, Option<&Signer>)>> {
         let plan = self.publish_plan(live, RAY / 2, 0).await?;
-        Ok((plan, &self.publisher))
+        Ok(vec![(plan, Some(&self.publisher))])
     }
 }
 

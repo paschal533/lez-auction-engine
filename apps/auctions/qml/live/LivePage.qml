@@ -10,8 +10,10 @@ import "../common/Format.js" as Format
 // The Live auctions tab (board v3): the list on the left (AppManagerView's 200px column), the selected
 // auction's panel on the right. There is no overview poll (R28): the screen reads `view live`, the selected
 // `auction` and `overview` (for the oracle) when it is shown, after a transaction lane reaches done, and after
-// a rescan. Rescan (`liveRescan`) pages `rescan` until `done`, one page at a time; a page reporting `restarted`
-// (the localnet was replaced, Review Focus 5) empties the list at once instead of keeping stale auctions.
+// a rescan. A done lane also starts a rescan, because "Bids so far" is the scan cursor's count and not chain
+// state, so a bid counts only once the scan reaches its block. Rescan (`liveRescan`) pages `rescan` until `done`,
+// one page at a time; a page reporting `restarted` (the localnet was replaced, Review Focus 5) empties the list
+// at once instead of keeping stale auctions.
 Item {
     id: root
     objectName: "livePage"
@@ -45,7 +47,11 @@ Item {
         property var detailNotice: null
         property string detailPrefix: ""
         property int generation: 0
+        // The last detail read asked for; an older reply for the same auction must not replace a newer one.
+        property int detailRead: 0
         property bool rescanning: false
+        // Set when a lane reached done while a rescan paged, which may have read the head before the bid's block.
+        property bool catchUpAgain: false
         property var lastPage: null
 
         function failure(reply, err) {
@@ -89,6 +95,27 @@ Item {
             loadOracle(gen)
         }
 
+        // After an included transaction, shows the chain state at once, then scans up to it for the bid count.
+        // The rescan's own refresh shows the count; if it fails, the first refresh still stands.
+        function catchUp() {
+            if (rescanning) {
+                catchUpAgain = true
+                return
+            }
+            refresh()
+            rescanPage(true)
+        }
+
+        // Ends a rescan; true when a lane finished meanwhile and another one has started.
+        function endRescan() {
+            rescanning = false
+            if (!catchUpAgain)
+                return false
+            catchUpAgain = false
+            catchUp()
+            return true
+        }
+
         function select(id) {
             if (id === selectedId)
                 return
@@ -99,12 +126,13 @@ Item {
 
         function loadDetail() {
             const id = selectedId
+            const read = ++detailRead
             if (!root.backend || id.length === 0) {
                 auction = null
                 return
             }
             logos.watch(root.backend.view({ view: "auction", id: id }), function(reply) {
-                if (id !== selectedId) return
+                if (id !== selectedId || read !== detailRead) return
                 const bad = failure(reply)
                 if (bad) {
                     setDetailNotice(qsTr("Auction"), bad)
@@ -113,7 +141,7 @@ Item {
                 setDetailNotice("", null)
                 auction = reply
             }, function(err) {
-                if (id === selectedId) setDetailNotice(qsTr("Auction"), failure(null, err))
+                if (id === selectedId && read === detailRead) setDetailNotice(qsTr("Auction"), failure(null, err))
             })
         }
 
@@ -152,22 +180,19 @@ Item {
             logos.watch(root.backend.rescan({}), function(reply) {
                 const bad = failure(reply)
                 if (bad) {
-                    rescanning = false
-                    setListNotice(qsTr("Rescan"), bad)
+                    if (!endRescan()) setListNotice(qsTr("Rescan"), bad)
                     return
                 }
                 lastPage = reply
                 if (reply.restarted)
                     clearList()
                 if (reply.done) {
-                    rescanning = false
-                    refresh()
+                    if (!endRescan()) refresh()
                     return
                 }
                 rescanPage(false)
             }, function(err) {
-                rescanning = false
-                setListNotice(qsTr("Rescan"), failure(null, err))
+                if (!endRescan()) setListNotice(qsTr("Rescan"), failure(null, err))
             })
         }
     }
@@ -263,7 +288,7 @@ Item {
                 oracle: d.oracle
                 accounts: root.accounts
                 activeAccount: root.activeAccount
-                onLaneDone: d.refresh()
+                onLaneDone: d.catchUp()
             }
         }
     }

@@ -225,10 +225,10 @@ The table is counted from the source, and CI fails if it goes out of date.
 | Shared crates | 344 |
 | CLI | 85 |
 | Fuzz + Kani proofs | 8 |
-| Basecamp QML | 162 |
+| Basecamp QML | 165 |
 | Core module C++ | 51 |
 | Python tooling | 118 |
-| **Total** | 2669 |
+| **Total** | 2672 |
 <!-- test-counts:end -->
 
 424 of the v0.2.4 tests are Logos's own and came with the programs we vendored. The eight Kani proofs are counted here

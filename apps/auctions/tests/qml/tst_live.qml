@@ -402,8 +402,68 @@ TestCase {
         const lane = findChild(p, "txLane")
         lane.poll()
         compare(lane.state, "done")
-        tryVerify(function() { return callsOf("view", "live").length === before + 1 })
+        // Once for the chain state, once after the rescan the bid count needs.
+        tryVerify(function() { return callsOf("view", "live").length === before + 2 })
         verify(callsOf("view", "overview").length > overviewsBefore)
+    }
+
+    // Places a bid and lets its lane reach done, as the node includes it.
+    function includeBid(p) {
+        findChild(openBidDialog(p), "txConfirm").clicked()
+        statusReply = { txId: "tx1", state: "included", step: 0, steps: 1 }
+        findChild(p, "txLane").poll()
+        compare(findChild(p, "txLane").state, "done")
+    }
+
+    function bidsShown(p) { return findChild(p, "factBids").displayValue }
+
+    // The count is the scan cursor's, so the view keeps the old one until a rescan has read the bid's block.
+    function test_an_included_bid_is_counted_without_a_rescan_click() {
+        const p = createPage()
+        deferRescan = true
+        compare(bidsShown(p), "0")
+        auctionReply.raised = "100000"
+        includeBid(p)
+        compare(callsOf("rescan").length, 1, "the done lane started a rescan")
+        compare(findChild(p, "factLeftToRaise").value, "560000", "the raise shows before the scan has caught up")
+        deferred.shift()(Fixtures.load("scan"))
+        compare(callsOf("rescan").length, 2, "it pages until done")
+        auctionReply.bids = 1
+        deferred.shift()(Fixtures.load("scan_done"))
+        tryVerify(function() { return bidsShown(p) === "1" })
+        verify(!p.rescanning)
+    }
+
+    // The rescan under way may have read the chain's head before the bid's block, so one more follows it.
+    function test_a_bid_included_during_a_rescan_scans_once_more() {
+        const p = createPage()
+        const dialog = openBidDialog(p)
+        deferRescan = true
+        findChild(p, "liveRescan").activate()
+        findChild(dialog, "txConfirm").clicked()
+        statusReply = { txId: "tx1", state: "included", step: 0, steps: 1 }
+        findChild(p, "txLane").poll()
+        compare(callsOf("rescan").length, 1, "no overlapping rescan")
+        deferred.shift()(Fixtures.load("scan_done"))
+        compare(callsOf("rescan").length, 2)
+        auctionReply.bids = 1
+        deferred.shift()(Fixtures.load("scan_done"))
+        tryVerify(function() { return bidsShown(p) === "1" })
+        compare(callsOf("rescan").length, 2, "and then it stops")
+        verify(!p.rescanning)
+    }
+
+    // A failed scan leaves the count as it was and says so; the raise is still current.
+    function test_a_failed_rescan_after_a_bid_keeps_the_new_raise() {
+        const p = createPage()
+        rescanQueue = [{ error: "the node did not answer", kind: "chain" }]
+        auctionReply.raised = "100000"
+        includeBid(p)
+        verify(!p.rescanning)
+        compare(findChild(p, "factLeftToRaise").value, "560000")
+        const notice = findChild(p, "liveNotice")
+        tryCompare(notice, "shown", true)
+        compare(notice.message, "Rescan: the node did not answer")
     }
 
     // The second bid of the story must not read the first bid's "done" as its own.

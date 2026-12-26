@@ -200,6 +200,7 @@ Rectangle {
                             unit: qsTr("stable")
                         }
                         Fact {
+                            objectName: "factBids"
                             Layout.fillWidth: true
                             label: qsTr("Bids so far")
                             value: root.hasAuction ? String(root.auction.bids) : ""

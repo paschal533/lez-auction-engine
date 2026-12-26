@@ -4,6 +4,10 @@ name: v04-e2e
 # `system` and `tier2` examples against it. They send public transactions only.
 # The private bid (ADR-093) then runs against a second, fresh sequencer in risc0 dev mode
 # (E2E_PROOFS=dev): no real proof of it is made, and only that sequencer accepts dev-mode receipts.
+# A second job, `logos`, does the same with the Logos stablecoin and our liquidation hooks: the
+# public stages `logos` and `logos-system` on a sequencer with dev mode off, then the two private
+# bids on a second one in dev mode. Its own runner, because it builds the patched stablecoin's crate
+# as well.
 # It takes one stage per call, so each stage is its own step (the sequencer keeps running between
 # them). A cold run builds LEZ (sequencer and wallet, cached below) and the guests, then waits on
 # 15 s blocks; plan for well over an hour cold.
@@ -14,6 +18,7 @@ on:
       - "v04/**"
       - "crates/auction_core/**"
       - "crates/auction_engine_params/**"
+      - "patches/stablecoin-v04/**"
       - ".github/workflows/v04-e2e.yml"
   schedule:
     - cron: "13 5 * * 0"
@@ -142,4 +147,111 @@ jobs:
             ${{ runner.temp }}/e2e-private/sequencer.log
             ${{ runner.temp }}/e2e-private/private.log
             ${{ runner.temp }}/e2e-private/direct.log
+          if-no-files-found: warn
+  logos:
+    runs-on: ubuntu-22.04
+    # Not run on a hosted runner when this was written. The step budgets sum to 325. The four logos
+    # stages have two to three times what they took on a four-core Linux machine (2026-12-26).
+    timeout-minutes: 345
+    env:
+      RISC0_DEV_MODE: "0"
+    steps:
+      - uses: actions/checkout@v4
+        with: { persist-credentials: false }
+      # The runner context is not available in job-level env, so the paths are exported here.
+      - name: e2e.sh paths
+        run: |
+          {
+            echo "LEZ_DIR=$HOME/lez-spikes/lez-v041"
+            echo "LEZ_TARGET=$HOME/lez-target/lez-v041"
+            echo "CARGO_TARGET_DIR=$HOME/lez-target/v041"
+            echo "E2E_HOME=$RUNNER_TEMP/e2e"
+            echo "LEZ_PROGRAMS_DIR=$RUNNER_TEMP/lez-programs"
+          } >> "$GITHUB_ENV"
+      - run: scripts/ci/free-disk.sh
+      - run: sudo apt-get update && sudo apt-get install -y --no-install-recommends clang libclang-dev pkg-config libssl-dev libpcsclite-dev build-essential
+      # Reads v04/rust-toolchain.toml (channel 1.98.1, rustfmt and clippy in the default profile).
+      - name: Rust 1.98.1 from the toolchain file
+        working-directory: v04
+        run: |
+          rustup toolchain install || rustup toolchain install 1.98.1 --profile default
+          cargo --version | grep -q "1.98.1"
+      - uses: ./.github/actions/install-risc0
+        with: { r0vm: "3.1.0" }
+      # Restore only: the v04 job owns the `v04-lez-v041` cache (save-if: false, as in real-proofs.yml).
+      - uses: Swatinem/rust-cache@v2
+        with: { workspaces: v04, shared-key: v04-lez-v041, save-if: false }
+      # The cache holds the two LEZ binaries only. The clone is not cached: e2e.sh clones for the
+      # sequencer and wallet configs and skips the build when the binaries exist.
+      - name: restore the LEZ v0.4.1 sequencer and wallet binaries
+        id: lez-cache
+        uses: actions/cache/restore@v4
+        with:
+          path: |
+            ~/lez-target/lez-v041/release/sequencer_service
+            ~/lez-target/lez-v041/release/wallet
+          key: lez-v041-${{ hashFiles('v04/scripts/e2e.sh', 'v04/rust-toolchain.toml') }}-ubuntu-22.04-v1
+      # up: LEZ build (cache miss), guests and their deploy-limit check, examples, sequencer start,
+      # wallet and payer.
+      - name: up (LEZ, guests, examples, sequencer, wallet)
+        id: lez
+        timeout-minutes: 75
+        env: { E2E_PROOFS: real }
+        run: v04/scripts/e2e.sh up
+      - name: deploy the guests
+        timeout-minutes: 30
+        run: v04/scripts/e2e.sh deploy
+      # Fetches upstream's pinned commit, applies patches/stablecoin-v04 and builds that stablecoin.
+      - name: logos (a collateral auction and the freeze)
+        timeout-minutes: 45
+        run: v04/scripts/e2e.sh logos
+      - name: logos-system (the debt and surplus auctions)
+        timeout-minutes: 45
+        run: v04/scripts/e2e.sh logos-system
+      # The private bids get their own sequencer, in dev mode. Its files go to a second directory, because
+      # `up` empties $E2E_HOME and the logs above are still needed.
+      - name: restart the sequencer in dev mode for the private bids
+        timeout-minutes: 20
+        env: { E2E_PROOFS: dev, E2E_HOME: "${{ runner.temp }}/e2e-private" }
+        run: |
+          v04/scripts/e2e.sh down
+          for _ in $(seq 1 60); do pgrep -x sequencer_servi >/dev/null || break; sleep 1; done
+          v04/scripts/e2e.sh up
+      - name: deploy the guests again
+        timeout-minutes: 30
+        env: { E2E_HOME: "${{ runner.temp }}/e2e-private" }
+        run: v04/scripts/e2e.sh deploy
+      - name: logos-private
+        timeout-minutes: 40
+        env: { E2E_HOME: "${{ runner.temp }}/e2e-private" }
+        run: v04/scripts/e2e.sh logos-private
+      - name: logos-direct
+        timeout-minutes: 40
+        env: { E2E_HOME: "${{ runner.temp }}/e2e-private" }
+        run: v04/scripts/e2e.sh logos-direct
+      - name: disk space left
+        if: always()
+        run: df -h /
+      - name: stop the sequencer
+        if: always()
+        run: v04/scripts/e2e.sh down
+      - name: e2e summary
+        if: always()
+        run: |
+          for f in e2e/sequencer e2e/logos e2e/logos-system e2e-private/sequencer e2e-private/logos-private e2e-private/logos-direct; do
+            { echo "### $f.log (last 50 lines)"; echo '```'; tail -n 50 "$RUNNER_TEMP/$f.log" 2>/dev/null || echo "missing $f.log"; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
+          done
+      # Explicit files only: never $E2E_HOME itself (the wallet directory holds the throwaway keys).
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: v04-e2e-logos
+          path: |
+            ${{ env.E2E_HOME }}/sequencer.log
+            ${{ env.E2E_HOME }}/logos.log
+            ${{ env.E2E_HOME }}/logos-system.log
+            ${{ env.E2E_HOME }}/programs.env
+            ${{ runner.temp }}/e2e-private/sequencer.log
+            ${{ runner.temp }}/e2e-private/logos-private.log
+            ${{ runner.temp }}/e2e-private/logos-direct.log
           if-no-files-found: warn

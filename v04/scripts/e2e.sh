@@ -37,14 +37,20 @@
 #      last claim. It checks that no transaction names the bidder and that no two share a bid's
 #      alias (expects "public ok:", "direct ok:" and "direct complete"; once per `up`, like the
 #      private stage),
-#  11. stop the sequencer by its exact process name.
+#  11. the Logos stablecoin with our liquidation hooks (patches/stablecoin-v04): fetch upstream's
+#      pinned commit, apply the patches and build that stablecoin. Four stages run on it, each with
+#      a new deployment, because a stablecoin can be initialised once, and a test price source (the
+#      `price_probe` guest). `logos` is a collateral auction and the freeze on new debt,
+#      `logos-system` the debt and the surplus auction, `logos-private` and `logos-direct` the two
+#      private bids. The examples are in v04/upstream_host_tests/examples,
+#  12. stop the sequencer by its exact process name.
 # `e2e.sh` (or `e2e.sh all`) runs every step; `up`, `deploy`, `slice`, `system`, `tier2`, `private`,
-# `direct`, `down` run them in stages. Exits non-zero on any failed step. Runs locally and on hosted CI
+# `direct`, `logos`, `logos-system`, `logos-private`, `logos-direct`, `down` run them in stages. Exits non-zero on any failed step. Runs locally and on hosted CI
 # (.github/workflows/v04-e2e.yml, which runs the stages as separate steps): it needs a few GB of
-# LEZ build and about 75 minutes of 15 s blocks (the tier2 stage alone about 29, including the 4 minute delay
+# LEZ build and about two hours of 15 s blocks (the tier2 stage alone about 29, including the 4 minute delay
 # wait: 60 s of slack plus the 180 s delay; estimates; the private stage took 8m32s in dev mode on 2026-12-24).
 #
-# Proofs (the private and direct stages): E2E_PROOFS=dev (the default) proves in risc0 dev mode, which makes no
+# Proofs (the four private bid stages): E2E_PROOFS=dev (the default) proves in risc0 dev mode, which makes no
 # real proof, and `up` starts the sequencer with RISC0_DEV_MODE=1, whose verifier then accepts
 # dev-mode receipts (LEZ v0.4.1 `Proof::is_valid_for`; LEZ's own integration tests run this way).
 # E2E_PROOFS=real proves for real and starts the sequencer with dev mode off: much slower (2 h 12 min for the
@@ -57,6 +63,8 @@
 #   CARGO_TARGET_DIR  target dir for v04           (default ~/lez-target/v041)
 #   E2E_HOME       sequencer home + wallet, wiped  (default ~/lez-e2e/v041)
 #   ENV_SH         sourced first (libclang, libpcsclite sysroot; default ~/lez-spikes/s1/env.sh if present)
+#   LEZ_PROGRAMS_DIR  the clone the logos stages build the stablecoin from: exactly the pin plus the
+#                  patches (default ~/lez-spikes/lez-programs-patched, made if absent)
 #   RUN_TAG        passed to the examples: fresh session keys per tag
 #   E2E_PROOFS     dev (default) or real: how the private stage proves, and the sequencer's
 #                  RISC0_DEV_MODE (see above)
@@ -91,12 +99,15 @@ LEZ_TARGET="${LEZ_TARGET:-$HOME/lez-target/lez-v041}"
 export CARGO_TARGET_DIR="${CARGO_TARGET_DIR:-$HOME/lez-target/v041}"
 export CARGO_BUILD_JOBS="${CARGO_BUILD_JOBS:-2}"
 E2E_HOME="${E2E_HOME:-$HOME/lez-e2e/v041}"
+LEZ_PROGRAMS_DIR="${LEZ_PROGRAMS_DIR:-$HOME/lez-spikes/lez-programs-patched}"
 BIN="$LEZ_TARGET/release"
 GUESTS="$CARGO_TARGET_DIR/riscv-guest/methods/v04-guests/riscv32im-risc0-zkvm-elf/release"
 # Upstream's token guest (lez-programs at the rev pinned in v04/Cargo.toml, package `token-methods`).
 # risc0_build writes it here when that package is built: the harness embeds it, and the harness is
 # a dev-dependency of the SDK, so building the SDK examples builds it.
 UPSTREAM_TOKEN_GUESTS="$CARGO_TARGET_DIR/riscv-guest/token-methods/token-guest/riscv32im-risc0-zkvm-elf/release"
+# The patched stablecoin's guest, written when v04/upstream_host_tests is built.
+LOGOS_GUESTS="$CARGO_TARGET_DIR/riscv-guest/stablecoin-methods/stablecoin-guest/riscv32im-risc0-zkvm-elf/release"
 RPC_PORT=3040
 export SEQUENCER_URL="http://127.0.0.1:$RPC_PORT"
 # Funding key used by S8's setup; standalone mode never posts to Bedrock, any valid key works.
@@ -121,7 +132,11 @@ dev_mode() { if [[ "$1" == dev ]]; then echo 1; else echo 0; fi; }
 # guest_elf <guest>: the raw user ELF risc0_build wrote for a deployed guest; its program binary,
 # which the wallet deploys, is beside it as `<elf>.bin`.
 guest_elf() {
-  if [[ "$1" == token ]]; then echo "$UPSTREAM_TOKEN_GUESTS/token"; else echo "$GUESTS/$1"; fi
+  case "$1" in
+    token) echo "$UPSTREAM_TOKEN_GUESTS/token" ;;
+    stablecoin) echo "$LOGOS_GUESTS/stablecoin" ;;
+    *) echo "$GUESTS/$1" ;;
+  esac
 }
 
 # The checkout is always needed (sequencer and wallet configs), even when the binaries are reused
@@ -173,7 +188,7 @@ start_sequencer() {
       setsid nohup "$BIN/sequencer_service" start seq_home >> sequencer.log 2>&1 < /dev/null & )
   echo "sequencer proofs: $E2E_PROOFS (RISC0_DEV_MODE=$(dev_mode "$E2E_PROOFS"))"
   for _ in $(seq 1 60); do
-    if ss -ltn | grep -q ":$RPC_PORT "; then echo "sequencer up ($E2E_HOME/sequencer.log)"; return; fi
+    if (exec 3<>"/dev/tcp/127.0.0.1/$RPC_PORT") 2>/dev/null; then echo "sequencer up ($E2E_HOME/sequencer.log)"; return; fi
     sleep 2
   done
   die "the sequencer did not come up; see $E2E_HOME/sequencer.log"
@@ -255,6 +270,48 @@ run_example() {
   fi
 }
 
+# Builds the patched stablecoin and the examples that run on it, in the crate outside the workspace
+# that can hold them (v04/upstream_host_tests).
+build_logos() {
+  if [[ ! -d "$LEZ_PROGRAMS_DIR" ]]; then
+    # Into a new directory first, so that a fetch that fails leaves nothing that looks like a clone.
+    local fresh
+    mkdir -p "$(dirname "$LEZ_PROGRAMS_DIR")"
+    fresh="$(mktemp -d "$LEZ_PROGRAMS_DIR.XXXXXX")" || die "cannot create $LEZ_PROGRAMS_DIR"
+    bash "$HERE/fetch-patched-stablecoin.sh" "$fresh" || die "could not make the patched clone (left in $fresh)"
+    mv -- "$fresh" "$LEZ_PROGRAMS_DIR"
+  fi
+  bash "$HERE/upstream-host-tests.sh" --link-only "$LEZ_PROGRAMS_DIR"
+  ( cd "$V04/upstream_host_tests" && cargo build --locked --examples )
+  local g
+  for g in stablecoin price_probe; do
+    [[ -f "$(guest_elf "$g").bin" && -f "$(guest_elf "$g")" ]] || die "missing guest $(guest_elf "$g") or its .bin"
+  done
+  bash "$HERE/check-elf-limits.sh" "$(guest_elf stablecoin)" "$(guest_elf price_probe)" \
+    || die "a guest is over LEZ's deploy limits"
+}
+
+# run_logos <example> <log name> <marker>...: a new stablecoin and price source on the running
+# sequencer, then the example, which must print "<example> complete" and a line for every marker.
+run_logos() {
+  local example="$1" log="$E2E_HOME/$2.log" marker lead=90
+  shift 2
+  build_logos
+  STABLECOIN_PROGRAM=$(deploy stablecoin); PRICE_PROGRAM=$(deploy price_probe)
+  export STABLECOIN_PROGRAM PRICE_PROGRAM
+  if [[ "$E2E_PROOFS" == real ]]; then lead=2700; fi
+  if ! ( cd "$V04/upstream_host_tests" && RISC0_DEV_MODE="$(dev_mode "$E2E_PROOFS")" \
+      DIRECT_LEAD_S="${DIRECT_LEAD_S:-$lead}" cargo run -q --locked --example "$example" ) 2>&1 | tee "$log"; then
+    die "the $example example failed (log $log)"
+  fi
+  grep -q "^$example complete\$" "$log" || die "no '$example complete' in $log"
+  for marker in "$@"; do grep -q "^$marker ok: " "$log" || die "no '$marker ok:' in $log"; done
+}
+logos() { step "the Logos stablecoin: a collateral auction and the freeze"; run_logos logos logos auction freeze; }
+logos_system() { step "the Logos stablecoin: the debt and surplus auctions"; run_logos logos_system logos-system "debt auction" "surplus auction" system; }
+logos_private() { step "the Logos stablecoin: the private bid"; LOGOS_BID=one-time run_logos logos_private logos-private private; }
+logos_direct() { step "the Logos stablecoin: the private bid in one transaction"; LOGOS_BID=direct run_logos logos_private logos-direct public direct; }
+
 load_env() {
   [[ -f "$E2E_HOME/programs.env" ]] || die "no $E2E_HOME/programs.env: run '$0 up' and '$0 deploy' first"
   set -a; source "$E2E_HOME/programs.env"; set +a
@@ -276,8 +333,9 @@ case "${1:-all}" in
     step "the Tier 2 risk features"; run_example tier2
     step "the private bid"; run_example private
     step "the private bid in one transaction"; run_example direct
+    logos; logos_system; logos_private; logos_direct
     step "stop the sequencer"; stop_sequencer; trap - EXIT
-    echo "e2e: slice complete, system complete, tier2 complete, private complete, direct complete" ;;
+    echo "e2e: slice complete, system complete, tier2 complete, private complete, direct complete, logos stages complete" ;;
   # Stages, for a session that cannot hold one long command: the sequencer keeps running between
   # them (no EXIT trap); `down` stops it.
   up) up; trap - EXIT; printf 'PAYER=%s\nE2E_PROOFS=%s\n' "$PAYER" "$E2E_PROOFS" > "$E2E_HOME/programs.env" ;;
@@ -287,6 +345,10 @@ case "${1:-all}" in
   tier2) load_env; step "the Tier 2 risk features"; run_example tier2; echo "e2e: tier2 complete" ;;
   private) load_env; step "the private bid"; run_example private; echo "e2e: private complete" ;;
   direct) load_env; step "the private bid in one transaction"; run_example direct; echo "e2e: direct complete" ;;
+  logos) load_env; logos; echo "e2e: logos complete" ;;
+  logos-system) load_env; logos_system; echo "e2e: logos-system complete" ;;
+  logos-private) load_env; logos_private; echo "e2e: logos-private complete" ;;
+  logos-direct) load_env; logos_direct; echo "e2e: logos-direct complete" ;;
   down) step "stop the sequencer"; stop_sequencer ;;
-  *) echo "usage: $0 [all|up|deploy|slice|system|tier2|private|direct|down]" >&2; exit 2 ;;
+  *) echo "usage: $0 [all|up|deploy|slice|system|tier2|private|direct|logos|logos-system|logos-private|logos-direct|down]" >&2; exit 2 ;;
 esac

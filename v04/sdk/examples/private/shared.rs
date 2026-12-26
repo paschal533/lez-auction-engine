@@ -71,7 +71,7 @@ pub fn proving_mode() -> &'static str {
 
 /// The next private key set of the wallet's key tree (deterministic from the stored seed; the new
 /// account is not written back to the wallet's storage).
-pub fn key_set(keyring: &mut Wallet) -> Res<PrivateSecrets> {
+fn key_set(keyring: &mut Wallet) -> Res<PrivateSecrets> {
     let (p, index) = keyring.create_new_account_private(None);
     let chain = keyring
         .storage()
@@ -88,6 +88,15 @@ pub fn key_set(keyring: &mut Wallet) -> Res<PrivateSecrets> {
         return Err("the wallet's key set derives another private account".into());
     }
     Ok(secrets)
+}
+
+/// Two private key sets of the wallet's key tree, `P` and `Q`, after the first `used`. The
+/// derivation is deterministic, so every example that runs on one wallet names its own.
+pub fn key_sets(keyring: &mut Wallet, used: usize) -> Res<[PrivateSecrets; 2]> {
+    for _ in 0..used {
+        let _skipped = key_set(keyring)?;
+    }
+    Ok([key_set(keyring)?, key_set(keyring)?])
 }
 
 /// The latest notes of `accounts`, as the prover holds them, are in state: each commitment has a

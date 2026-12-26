@@ -30,7 +30,7 @@ mod sending;
 mod settings;
 mod timed;
 
-pub use holdings::Bidder;
+pub use holdings::{Bidder, definition_plan, ensure_holding, holding_plan};
 pub use settings::{
     confirm_depth, derive_key_with, env_ms, inclusion_timeout, payer_floor, session_secret,
     timed_resends,
@@ -285,6 +285,23 @@ impl Live {
         let account = public_account_id(&key);
         self.keys.insert(account, key.clone());
         Signer { key, account }
+    }
+
+    /// The signer of `account` with the wallet's own key, for an account the wallet made, such as
+    /// a deployed program's; it signs every later send.
+    ///
+    /// # Errors
+    /// If the wallet holds no key for `account`.
+    pub fn wallet_signer(&mut self, account: AccountId) -> Res<Signer> {
+        let key = self
+            .wallet
+            .storage()
+            .key_chain()
+            .pub_account_secret(account)
+            .cloned()
+            .ok_or_else(|| format!("the wallet holds no key for {account}"))?;
+        self.keys.insert(account, key.clone());
+        Ok(Signer { key, account })
     }
 
     /// `accounts` read from the sequencer now.

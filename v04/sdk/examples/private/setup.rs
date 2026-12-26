@@ -1,37 +1,30 @@
-//! What the private bid needs before it starts: the engine on the session's fixtures, a funded
-//! holder whose native money and stablecoin are shielded into the bidder's private account `P`,
-//! and an owner's position liquidated as auction 0.
+//! What the private bid needs before it starts, on any [`Host`]: a funded holder whose native
+//! money and stablecoin are shielded into the bidder's private account `P`, and an owner's position
+//! liquidated as auction 0.
 //!
 //! The holder is a public account that pays its own shield fees. Between its two shields `P`
 //! makes itself a stablecoin holding, which upstream's token wants before it can be paid. All
 //! three are proved and sent by the SDK's live prover like every other private transaction of the
 //! stage.
 
-use auction_engine_params::args::{CollateralArgs, EngineParamsArgs};
-use engine_core::actors::{config_actor, record_actor};
+use engine_core::actors::record_actor;
 use engine_core::state::LiquidationRecordState;
 use lee::{AccountId, Actor, native_token};
-use mock_host_core::is_unsafe;
 use sdk::{
-    Deployment, InitArgs, LiquidateArgs,
+    Deployment, LiquidateArgs,
     private::{
         Asset, Entry, InboxFee, PrivateAccount, PrivateFee, PrivateKeys, PrivatePlan, Role,
         plan_open_private,
     },
     session::{
-        Live, MIN_CR_RAY, RAY, Res, Setup, Signer, clock, plan,
+        Live, Res, Signer, ensure_holding, plan,
         private::{PrivateSent, Prover, fee_inbox},
     },
 };
 use upstream_token_core::Message;
 
-use crate::shared::fresh;
+use crate::{host::Host, shared::fresh};
 
-/// The engine config's salt.
-const SALT: u64 = 1;
-/// The liquidated position (the slice's scenario): collateral 500,000, debt 600,000.
-pub const COLLATERAL: u128 = 500_000;
-pub const DEBT: u128 = 600_000;
 /// What the holder's own position mints it, and what it shields of that.
 const HOLDER_FUNDS: u128 = 1_000_000;
 pub const SHIELDED: u128 = 300_000;
@@ -43,68 +36,17 @@ pub struct Native {
     pub shielded: u128,
 }
 
-/// `Init`, `SetCollateral` and the host bound to the config actor.
-pub async fn engine_up(live: &mut Live, s: &Setup, slack_ms: u64) -> Res<Deployment> {
-    let admin = live.signer("admin");
-    let args = InitArgs {
-        salt: SALT,
-        params: EngineParamsArgs::defaults_for_tests(),
-        host: s.params,
-        token: s.p.token,
-        stable_def: s.stable_def,
-        oracle: s.oracle,
-        clock: clock(),
-        slack_ms,
-        ref_oracle: None,
-        protocol_genesis: None,
-        ext: risk_core::EngineExtArgs::legacy(),
-        clock_granularity_ms: live.clock_granularity_ms,
-        host_kind: sdk::HostKind::Mock,
-    };
-    let init = sdk::plan_init(s.p.engine, admin.account, args)?;
-    live.run("engine: Init", &init).await?;
-    let config = config_actor(s.p.engine, admin.account, SALT);
-    let snapshot = live.snapshot(&[config.account_id]).await?;
-    let d = Deployment::load(&snapshot, s.p.engine, config.account_id)?;
-    let set_at = |now_ms| {
-        let collateral = CollateralArgs::defaults_for_tests();
-        sdk::plan_set_collateral(&d, s.collateral_def, collateral, now_ms)
-    };
-    live.run_timed("engine: SetCollateral", slack_ms, set_at)
-        .await?;
-    s.bind(live, d.config).await?;
-    Ok(d)
-}
-
-/// The owner's position, opened at the safe price.
-pub async fn open_owner(live: &mut Live, s: &Setup) -> Res<(Signer, AccountId)> {
-    let owner = live.signer("owner");
-    let position = s.open_position(live, &owner, COLLATERAL, DEBT).await?;
-    Ok((owner, position))
-}
-
-/// The unsafe price, then 0.5, then the keeper liquidates `owner`'s position. Returns the
-/// auction's nonce.
+/// The host makes `owner`'s position unsafe and the keeper liquidates it. Returns the auction's
+/// nonce.
 pub async fn liquidate(
     live: &mut Live,
-    s: &Setup,
+    s: &impl Host,
     d: &Deployment,
     owner: &Signer,
     position: AccountId,
     slack_ms: u64,
 ) -> Res<u64> {
-    // The slice's scenario price, `debt / collateral * 3/4`.
-    let price = DEBT
-        .checked_mul(RAY)
-        .and_then(|scaled| scaled.checked_mul(3))
-        .and_then(|scaled| scaled.checked_div(4))
-        .and_then(|scaled| scaled.checked_div(COLLATERAL))
-        .ok_or("the unsafe price overflows")?;
-    if !is_unsafe(COLLATERAL, DEBT, price, MIN_CR_RAY) {
-        return Err("the position is not unsafe at the scenario price".into());
-    }
-    s.publish(live, "oracle: unsafe price", price).await?;
-    s.publish(live, "oracle: price 0.5", RAY / 2).await?;
+    s.make_unsafe(live).await?;
     let record = record_actor(d.engine, d.config.account_id, position);
     let nonce = match live.raw_state(record).await? {
         None => 0,
@@ -116,12 +58,12 @@ pub async fn liquidate(
     };
     // The keeper's own account is the collateral holding its reward is paid to.
     let keeper = live.signer("keeper");
-    s.ensure_holding(live, &keeper, s.collateral_def).await?;
-    let host_actors = s.seized_actors(owner.account);
+    ensure_holding(live, d.token, &keeper, s.collateral_def()).await?;
+    let host_actors = s.host_actors(d, owner.account);
     let liquidate_at = |now_ms| {
         let args = LiquidateArgs {
             keeper: keeper.account,
-            collateral_def: s.collateral_def,
+            collateral_def: s.collateral_def(),
             position,
             nonce,
             now_ms,
@@ -169,7 +111,7 @@ fn shield_plan(
 /// opens its stablecoin holding in between. Returns the three transactions.
 pub async fn shield(
     live: &mut Live,
-    s: &Setup,
+    s: &impl Host,
     d: &Deployment,
     (prover, keys): (&mut Prover, &PrivateKeys),
     money: Native,

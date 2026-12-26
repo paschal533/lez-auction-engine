@@ -1,6 +1,6 @@
-//! Harness-only price source for the standard price read (`ReadPrice`, lez-programs): it answers
-//! with whatever bytes its signer stored, so a test can give the engine an exact price, a wrong
-//! pair, a reply that is not a price, or no reply. Never deployed.
+//! Test price source for the standard price read (`ReadPrice`, lez-programs): it answers with
+//! whatever bytes its signer stored, so a test can give the engine an exact price, a wrong pair,
+//! a reply that is not a price, or no reply. Deployed only by `e2e.sh`, on a local sequencer.
 //!
 //! - A root message its account signed is stored as the state. The first byte is the mode:
 //!   [`SILENT`] answers nothing; [`FIXED`] answers the read with the bytes after it;

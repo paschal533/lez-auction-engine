@@ -1,10 +1,13 @@
 mod common;
 
 use auction_ffi::ctx::Ctx;
-use auction_ffi::{envelope, view};
+use auction_ffi::{envelope, prepare, view};
 use auction_sdk::decode::Reader;
 use auction_sdk::quote;
-use auction_sdk::testing::standard::{self, ENGINE, R, T0};
+use auction_sdk::testing::{
+    standard::{self, ENGINE, R, T0},
+    OVERLONG_ID,
+};
 use serde_json::{json, Value};
 
 use common::{world, World};
@@ -264,6 +267,27 @@ fn auction_view_needs_an_id() {
         kind_of(run(&w, json!({ "view": "auction", "id": "not-base58!" }))),
         "bad_request"
     );
+}
+
+#[test]
+fn a_damaged_account_id_is_refused_wherever_a_request_carries_one() {
+    let w = scanned("localnet");
+    for req in [
+        json!({ "view": "auction", "id": OVERLONG_ID }),
+        json!({ "view": "position", "id": OVERLONG_ID }),
+        json!({ "view": "quote_bid", "auction": OVERLONG_ID, "coin_in_max": "1" }),
+        json!({ "view": "quote_liquidation", "position": OVERLONG_ID }),
+    ] {
+        assert_eq!(kind_of(run(&w, req.clone())), "bad_request", "{req}");
+    }
+    // `prepare` takes an id or a wallet label, and this is neither.
+    let observe = json!({ "action": "observe_feed", "caller": OVERLONG_ID });
+    assert_eq!(kind_of(prepare::handle(&w.ctx, &observe)), "keystore");
+    let mut json = w.json.clone();
+    json.config = Some(OVERLONG_ID.to_owned());
+    let fx = standard::standard();
+    let ctx = Ctx::with_chain(Box::new(fx.chain), fx.deployment, &json);
+    assert_eq!(kind_of(ctx.map(|_| Value::Null)), "bad_request");
 }
 
 #[test]

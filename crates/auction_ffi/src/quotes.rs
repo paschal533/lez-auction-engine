@@ -44,6 +44,7 @@ fn dec(v: u128) -> Value {
 
 #[derive(Deserialize)]
 struct BidRequest {
+    #[serde(deserialize_with = "auction_sdk::account_id::deserialize")]
     auction: AccountId,
     #[serde(with = "auction_sdk::dec")]
     coin_in_max: u128,
@@ -117,6 +118,7 @@ pub fn liquidation_json(q: &LiquidationQuoteView) -> Value {
 
 #[derive(Deserialize)]
 struct PositionRequest {
+    #[serde(deserialize_with = "auction_sdk::account_id::deserialize")]
     position: AccountId,
 }
 

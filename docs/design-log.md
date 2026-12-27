@@ -982,8 +982,15 @@ Ruling (supersedes the Task 11 "deeper-than-depth fork is impossible" ruling): t
 **Amended (Plan 3b, Task 2)**
 `rescan --from N` applies the same rule as `scan` to an anchorless cursor past block 2: it is discarded (`NoAnchor`), so its ids are dropped and the CLI notes the skipped blocks 1..N-1 (Plan 3a N2; `start_at_resets_an_anchorless_cursor_past_the_anchor_block`, golden test `rescan_from_on_a_cursor_without_anchor_notes_the_reset_and_the_gap`).
 
+**Amended (2026-12-27, first hosted fuzz run)**
+`cursor_json` crashed on a cursor whose position id was 147 `1`s and a `3`. The panic is in `base58` 0.2.0, the decoder behind `AccountId::from_str`: a text of more than 132 characters that begins with enough `1`s underflows an index. An ordinary release build panics too, on a slice range, so no wrong id ever came out. The same text reached the decoder from the command line, the deployment file, the wallet file and the FFI (which caught the panic and answered `kind: "panic"`).
+
+Options: (A) check the length before the decoder, in one function that every caller uses; (B) decode with another library (`bs58` is in the lock file already); (C) patch `base58`. Ruling: (A). The longest id has 44 characters, so nothing valid is refused, and one decoder still says what an id is. (B) would be a second opinion on that, and (C) a fork to maintain for one line. The input is `testing::OVERLONG_ID`, and the fuzz target stays as it is.
+
+`load_cursor` now reads the ids too, and reports a cursor with a damaged one as corrupt. Before, `rescan --from 1` started from the ids in the file, so it kept the damaged one and could not repair the list commands (golden test `a_cursor_with_a_damaged_id_is_an_error_and_rescan_from_1_repairs_it`).
+
 **Status**
-Accepted (Plan 3a, Task 11); amended (Plan 3a final review, Plan 3b Task 2)
+Accepted (Plan 3a, Task 11); amended (Plan 3a final review, Plan 3b Task 2); amended 2026-12-27
 
 ---
 

@@ -826,3 +826,14 @@ fn tracking_round_trips_as_json_with_decimal_strings() {
     let back: Tracking = serde_json::from_value(json).expect("back");
     assert_eq!(back, t);
 }
+
+#[test]
+fn tracking_with_a_damaged_signer_is_refused() {
+    let fx = standard::standard();
+    let dir = tempfile::tempdir().expect("tmp");
+    let t = track_begin(&fx.chain, &id(k::CALLER), dir.path(), &fast()).expect("begin");
+    let mut json = serde_json::to_value(&t).expect("json");
+    json["signer"] = crate::testing::OVERLONG_ID.into();
+    let e = serde_json::from_value::<Tracking>(json).expect_err("not an id");
+    assert!(e.to_string().contains("at most 44 characters"), "{e}");
+}

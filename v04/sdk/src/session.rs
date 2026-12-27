@@ -135,7 +135,26 @@ pub struct Row {
 pub fn env_account(name: &str) -> Res<AccountId> {
     let raw = env::var(name).map_err(|_| format!("{name} is not set"))?;
     let raw = raw.trim().trim_start_matches("Public/");
-    AccountId::from_str(raw).map_err(|err| format!("{name}={raw}: {err:?}").into())
+    account_id(raw).map_err(|err| format!("{name}={raw}: {err}").into())
+}
+
+/// The longest base58 text of 32 bytes: 58^43 < 2^256 < 58^44.
+const MAX_ACCOUNT_ID_CHARS: usize = 44;
+
+/// The account id that `text` spells in base58 (no `Public/`). Use this, not `AccountId::from_str`, on a
+/// text from outside: a text longer than any id is refused before it reaches the decoder (`base58`
+/// 0.2.0), which can panic on one. The v0.2.4 SDK has the same check (`auction_sdk::parse_account_id`).
+///
+/// # Errors
+/// If `text` is not an account id.
+pub fn account_id(text: &str) -> Result<AccountId, String> {
+    if text.len() > MAX_ACCOUNT_ID_CHARS {
+        return Err(format!(
+            "an account id has at most {MAX_ACCOUNT_ID_CHARS} characters, this has {}",
+            text.chars().count()
+        ));
+    }
+    AccountId::from_str(text).map_err(|err| err.to_string())
 }
 
 /// `SLACK_MS` from the environment, else [`DEFAULT_SLACK_MS`].
@@ -741,7 +760,8 @@ impl Setup {
 
 #[cfg(test)]
 mod tests {
-    use super::derive_key;
+    use super::{account_id, derive_key};
+    use lee::AccountId;
 
     /// `sha256("t/admin")` as `sha256sum` printed it before the secret was added: the local
     /// derivation, and so every local account id, must not move.
@@ -755,5 +775,19 @@ mod tests {
             .map(|byte| format!("{byte:02x}"))
             .collect();
         assert_eq!(hex, T_ADMIN_KEY);
+    }
+
+    #[test]
+    fn a_text_that_is_no_account_id_is_refused_and_never_panics() {
+        for bytes in [[0; 32], [1; 32], [0xFF; 32]] {
+            let id = AccountId::new(bytes);
+            assert_eq!(account_id(&id.to_string()), Ok(id));
+        }
+        // The first is what the v0.2.4 `cursor_json` fuzz target found on 2026-12-27.
+        for ones in [147, 0, 31, 32, 44, 45, 132, 133, 300] {
+            let text = "1".repeat(ones) + "3";
+            assert_eq!(account_id(&text).is_ok(), ones == 31, "{text}");
+        }
+        assert!(account_id("not base58!").is_err());
     }
 }

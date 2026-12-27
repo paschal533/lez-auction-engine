@@ -2,7 +2,7 @@ mod common;
 
 use auction_ffi::ctx::Ctx;
 use auction_ffi::{envelope, track};
-use auction_sdk::testing::{id, standard::k};
+use auction_sdk::testing::{id, standard::k, OVERLONG_ID};
 use auction_sdk::{BlockSummary, Chain, SdkError, SdkResult};
 use lee_core::account::{Account, AccountId, Nonce};
 use serde_json::{json, Value};
@@ -207,6 +207,7 @@ fn tx_ops_refuse_malformed_requests() {
     let results = [
         track::begin(&w.ctx, &json!({})),
         track::begin(&w.ctx, &json!({ "signer": "not base58!" })),
+        track::begin(&w.ctx, &json!({ "signer": OVERLONG_ID })),
         track::poll(&w.ctx, &json!({ "tracking": { "signer": 1 } })),
         track::end(&w.json, &json!({ "outcome": "included" })),
     ];
@@ -371,4 +372,15 @@ fn a_failed_tx_begin_leaves_no_lock_file() {
         "the lock existed mid-call"
     );
     assert!(!lock.exists(), "the failed tx_begin left its lock behind");
+}
+
+#[test]
+fn tx_poll_and_tx_end_refuse_a_tracking_with_a_damaged_signer() {
+    let w = world("localnet");
+    let mut t = begin(&w).expect("begin");
+    t["signer"] = OVERLONG_ID.into();
+    let polled = track::poll(&w.ctx, &json!({ "tracking": t }));
+    assert_eq!(kind_of(polled), "bad_request");
+    let ended = track::end(&w.json, &json!({ "tracking": t, "outcome": "included" }));
+    assert_eq!(kind_of(ended), "bad_request");
 }

@@ -464,16 +464,12 @@ pub struct Tracking {
 
 mod signer_text {
     use lee_core::account::AccountId;
-    use serde::{Deserialize, Deserializer, Serializer};
+    use serde::Serializer;
+
+    pub use crate::account_id::deserialize;
 
     pub fn serialize<S: Serializer>(v: &AccountId, s: S) -> Result<S::Ok, S::Error> {
         s.collect_str(v)
-    }
-
-    pub fn deserialize<'de, D: Deserializer<'de>>(d: D) -> Result<AccountId, D::Error> {
-        String::deserialize(d)?
-            .parse::<AccountId>()
-            .map_err(serde::de::Error::custom)
     }
 }
 

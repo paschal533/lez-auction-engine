@@ -12,6 +12,7 @@ use auction_sdk::{
     error::SdkResult,
     keystore::Keystore,
     ops::{Accounts, Prepared},
+    parse_account_id,
     plan::Plan,
     verify::{verify_config, VerifiedConfig},
 };
@@ -75,7 +76,7 @@ impl<C: Chain> Env<C> {
 
     /// `account` as the SDK's resolver (`ops::Accounts`).
     pub fn resolve(&self, arg: &str) -> SdkResult<AccountId> {
-        if let Ok(id) = arg.parse::<AccountId>() {
+        if let Ok(id) = parse_account_id(arg) {
             return Ok(id);
         }
         let path = Keystore::default_path(self.wallet_home.as_deref())?;

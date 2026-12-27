@@ -23,6 +23,8 @@ use lee::{PrivateKey, PublicKey};
 use lee_core::account::AccountId;
 use serde_json::Value;
 
+use crate::account_id::parse_account_id;
+
 pub const HOME_ENV: &str = "LEE_WALLET_HOME_DIR";
 
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
@@ -132,7 +134,7 @@ impl Keystore {
             let account = |field: &str| {
                 body.get(field)
                     .and_then(Value::as_str)
-                    .and_then(|s| s.parse::<AccountId>().ok())
+                    .and_then(|s| parse_account_id(s).ok())
                     .ok_or_else(|| {
                         malformed(format!("account entry {i}: missing or invalid {field}"))
                     })
@@ -172,8 +174,7 @@ impl Keystore {
             .and_then(Value::as_object)
         {
             for raw in shared.keys() {
-                let id: AccountId = raw
-                    .parse()
+                let id = parse_account_id(raw)
                     .map_err(|_| malformed("shared_private_accounts: invalid account id".into()))?;
                 private.insert(id);
             }
@@ -186,8 +187,7 @@ impl Keystore {
                     .and_then(|o| o.iter().next())
                     .and_then(|(k, v)| v.as_str().map(|s| (k.as_str(), s)))
                     .ok_or_else(|| malformed(format!("label {label} is malformed")))?;
-                let id: AccountId = raw
-                    .parse()
+                let id = parse_account_id(raw)
                     .map_err(|_| malformed(format!("label {label}: invalid account id")))?;
                 match kind {
                     "Public" => {}
@@ -211,8 +211,7 @@ impl Keystore {
     pub fn resolve(&self, label_or_id: &str) -> Result<AccountId, KeystoreError> {
         let id = match self.labels.get(label_or_id) {
             Some(id) => *id,
-            None => label_or_id
-                .parse::<AccountId>()
+            None => parse_account_id(label_or_id)
                 .map_err(|_| KeystoreError::UnknownLabel(label_or_id.to_owned()))?,
         };
         if self.private.contains(&id) {
@@ -400,6 +399,37 @@ mod tests {
         assert!(matches!(
             store(bad_private),
             Err(KeystoreError::Malformed { .. })
+        ));
+    }
+
+    #[test]
+    fn a_wallet_file_or_argument_with_a_damaged_account_id_is_refused() {
+        let bad = crate::testing::OVERLONG_ID;
+        let good = keystore_json(&[("keeper", 51)]);
+        for (text, reason) in [
+            (
+                good.replace(&id(51).to_string(), bad),
+                "account entry 0: missing or invalid account_id",
+            ),
+            (
+                format!(
+                    r#"{{"key_chain":{{"accounts":[],"shared_private_accounts":{{"{bad}":{{}}}}}}}}"#
+                ),
+                "shared_private_accounts: invalid account id",
+            ),
+            (
+                format!(
+                    r#"{{"key_chain":{{"accounts":[]}},"labels":{{"x":{{"Public":"{bad}"}}}}}}"#
+                ),
+                "label x: invalid account id",
+            ),
+        ] {
+            let e = store(&text).expect_err("damaged id").to_string();
+            assert!(e.ends_with(reason), "{e}");
+        }
+        assert!(matches!(
+            store(&good).expect("parses").resolve(bad),
+            Err(KeystoreError::UnknownLabel(_))
         ));
     }
 }

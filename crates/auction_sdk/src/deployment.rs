@@ -6,6 +6,7 @@ use std::path::Path;
 use lee_core::{account::AccountId, program::ProgramId};
 use serde::{Deserialize, Serialize};
 
+use crate::account_id::parse_account_id;
 use crate::error::{SdkError, SdkResult};
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -73,8 +74,7 @@ impl Deployment {
         let pid =
             |s: &str, what: &str| program_id_from_hex(s).map_err(|e| bad(format!("{what}: {e}")));
         let acct = |s: &str, what: &str| {
-            s.parse::<AccountId>()
-                .map_err(|_| bad(format!("{what} is not a base58 account id")))
+            parse_account_id(s).map_err(|_| bad(format!("{what} is not a base58 account id")))
         };
         Ok(Self {
             network: f.network.clone(),
@@ -130,5 +130,25 @@ mod tests {
         assert!(program_id_from_hex("abcd").is_err());
         let e = Deployment::from_json("{\"network\":1}", "x.json").expect_err("bad json");
         assert!(e.to_string().contains("x.json"));
+    }
+
+    #[test]
+    fn a_deployment_with_a_damaged_account_id_is_refused_by_field() {
+        let program = "00".repeat(32);
+        for field in ["engine_admin", "config"] {
+            let text = serde_json::json!({
+                "network": "localnet",
+                "sequencer_url": "http://127.0.0.1:3040",
+                "engine_program_id": program,
+                "host_program_id": program,
+                "token_program_id": program,
+                field: crate::testing::OVERLONG_ID,
+            });
+            let e = Deployment::from_json(&text.to_string(), "x.json").expect_err("damaged id");
+            assert_eq!(
+                e.to_string(),
+                format!("deployment file x.json: {field} is not a base58 account id")
+            );
+        }
     }
 }

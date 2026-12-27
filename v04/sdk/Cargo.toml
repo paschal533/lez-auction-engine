@@ -26,8 +26,9 @@ wallet.workspace = true
 tokio = { workspace = true, features = ["time"] }
 # The addresses of upstream's stablecoin (`upstream`), which are sha256 seeds; the session's derived keys.
 sha2.workspace = true
-# The examples' live session (`session`, behind the `session` feature): the mock host's messages and the clock.
-mock_host_core = { workspace = true, optional = true }
+# The mock host's messages: the scan reads its position openings, the session sends them.
+mock_host_core.workspace = true
+# The examples' live session (`session`, behind the `session` feature).
 clock_core = { workspace = true, optional = true }
 
 [dev-dependencies]
@@ -36,8 +37,8 @@ tokio = { workspace = true, features = ["rt-multi-thread", "macros", "time", "te
 
 [features]
 default = []
-# The e2e examples' live session (`sdk::session`); pulls in the mock host.
-session = ["dep:mock_host_core", "dep:clock_core"]
+# The e2e examples' live session (`sdk::session`).
+session = ["dep:clock_core"]
 
 [[example]]
 name = "slice"

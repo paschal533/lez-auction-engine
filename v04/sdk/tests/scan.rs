@@ -5,11 +5,12 @@ use std::collections::{BTreeMap, BTreeSet};
 use borsh::BorshSerialize;
 use engine_core::msg::EngineMsg;
 use lee::{AccountId, Actor};
-use sdk::SdkError;
+use mock_host_core::{HostMsg, position_id};
 use sdk::scan::{
-    ANCHOR_BLOCK, BlockSource, BlockSummary, Cursor, Found, ScanSettings, ScanTargets, TxSummary,
-    collect, scan, scan_page,
+    ANCHOR_BLOCK, BlockSource, BlockSummary, Cursor, Found, HostTarget, ScanSettings, ScanTargets,
+    TxSummary, collect, scan, scan_page,
 };
+use sdk::{HostKind, SdkError};
 
 const ENGINE: AccountId = AccountId::new([0xE0; 32]);
 const CONFIG: AccountId = AccountId::new([0xC0; 32]);
@@ -22,6 +23,7 @@ fn targets() -> ScanTargets {
     ScanTargets {
         engine: ENGINE,
         config: CONFIG,
+        host: None,
     }
 }
 
@@ -505,6 +507,127 @@ fn collect_finds_liquidate_bid_surplus_debt() {
     );
     assert_eq!(found.surplus, BTreeSet::from([6]));
     assert_eq!(found.debt, BTreeSet::from([7]));
+}
+
+const HOST: AccountId = AccountId::new([0xB0; 32]);
+const HOST_PARAMS: AccountId = AccountId::new([0xB1; 32]);
+const OWNER: AccountId = AccountId::new([0xB2; 32]);
+
+fn with_host(kind: HostKind) -> ScanTargets {
+    ScanTargets {
+        host: Some(HostTarget {
+            kind,
+            actor: Actor::new(HOST_PARAMS, HOST),
+        }),
+        ..targets()
+    }
+}
+
+/// `message` as `account`'s root call to `program`.
+fn root_call(account: AccountId, program: AccountId, message: &impl BorshSerialize) -> TxSummary {
+    TxSummary {
+        root_to: Some(Actor::new(account, program)),
+        ..tx_to(program, borsh::to_vec(message).expect("encodes"), false)
+    }
+}
+
+fn open(params: AccountId, owner: AccountId) -> HostMsg {
+    HostMsg::Proxy {
+        params,
+        message: Box::new(HostMsg::OpenPosition {
+            owner,
+            collateral: 5,
+        }),
+    }
+}
+
+#[test]
+fn collect_finds_the_positions_opened_at_the_host() {
+    let found = |tx: TxSummary, t: &ScanTargets| {
+        collect(&Found::default(), &block_with(vec![tx]), t).opened
+    };
+    let mock = with_host(HostKind::Mock);
+    let opening = root_call(OWNER, HOST, &open(HOST_PARAMS, OWNER));
+    let position = BTreeSet::from([position_id(HOST, OWNER)]);
+    assert_eq!(found(opening.clone(), &mock), position);
+    assert_eq!(found(opening.clone(), &targets()), BTreeSet::new());
+    let reverted = TxSummary {
+        reverted: true,
+        ..opening
+    };
+    let generate = HostMsg::Proxy {
+        params: HOST_PARAMS,
+        message: Box::new(HostMsg::GenerateDebt {
+            normalized_debt: 5,
+            to: OWNER,
+        }),
+    };
+    for (why, tx) in [
+        ("reverted", reverted),
+        (
+            "other params",
+            root_call(OWNER, HOST, &open(OTHER_CONFIG, OWNER)),
+        ),
+        (
+            "another owner",
+            root_call(OWNER, HOST, &open(HOST_PARAMS, POSITION_A)),
+        ),
+        (
+            "another host",
+            root_call(OWNER, ENGINE, &open(HOST_PARAMS, OWNER)),
+        ),
+        ("not an opening", root_call(OWNER, HOST, &generate)),
+    ] {
+        assert_eq!(found(tx, &mock), BTreeSet::new(), "{why}");
+    }
+}
+
+/// On upstream's stablecoin a position lives on its owner's account, whatever the message.
+#[test]
+fn collect_takes_the_account_of_a_root_call_to_the_stablecoin() {
+    let t = with_host(HostKind::UpstreamStablecoin);
+    let txs = vec![
+        root_call(OWNER, HOST, &1_u8),
+        root_call(HOST_PARAMS, HOST, &1_u8),
+    ];
+    let found = collect(&Found::default(), &block_with(txs), &t);
+    assert_eq!(found.opened, BTreeSet::from([OWNER]));
+}
+
+#[test]
+fn collect_counts_each_applied_bid_once() {
+    let bid = |config: AccountId, hash: u8, reverted: bool| {
+        let msg = EngineMsg::Bid {
+            bidder: OWNER,
+            collateral_to: OWNER,
+            config,
+            collateral_def: COLLATERAL,
+            position: POSITION_A,
+            nonce: 1,
+            max_debt_in: 1,
+            min_collateral_out: 0,
+            now_ms: 0,
+        };
+        TxSummary {
+            hash: [hash; 32],
+            reverted,
+            ..tx(&msg)
+        }
+    };
+    let txs = vec![
+        bid(CONFIG, 1, false),
+        bid(CONFIG, 2, false),
+        bid(CONFIG, 3, true),
+        bid(OTHER_CONFIG, 4, false),
+    ];
+    let once = collect(&Found::default(), &block_with(txs.clone()), &targets());
+    let twice = collect(&once, &block_with(txs), &targets());
+    let bids = BTreeMap::from([((POSITION_A, 1), BTreeSet::from([[1; 32], [2; 32]]))]);
+    assert_eq!(once.bids, bids);
+    assert_eq!(
+        twice.bids, bids,
+        "a block scanned again counts nothing twice"
+    );
 }
 
 #[test]

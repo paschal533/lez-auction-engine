@@ -45,8 +45,13 @@
 #      (the `price_probe` guest). `logos-average` is a collateral auction priced by Logos's own
 #      averaging oracle. The examples are in v04/upstream_host_tests/examples,
 #  12. stop the sequencer by its exact process name.
+# One more stage is not part of `all`, because it checks nothing by itself: `clients` leaves a network
+# that the clients can be used on (docs/architecture/client-v04.md): the engine with its protocol
+# token, three positions and accounts with money, imported into the wallet under their names. It
+# writes deployment.json, positions.json and ids.tsv (names and account ids) into $E2E_HOME/clients. The
+# accounts' secrets derive from RUN_TAG, so anyone can work them out; use them on a local network only.
 # `e2e.sh` (or `e2e.sh all`) runs every step; `up`, `deploy`, `slice`, `system`, `tier2`, `private`,
-# `direct`, `logos`, `logos-system`, `logos-average`, `logos-private`, `logos-direct`, `down` run them in stages. Exits non-zero on any failed step. Runs locally and on hosted CI
+# `direct`, `logos`, `logos-system`, `logos-average`, `logos-private`, `logos-direct`, `clients`, `down` run them in stages. Exits non-zero on any failed step. Runs locally and on hosted CI
 # (.github/workflows/v04-e2e.yml, which runs the stages as separate steps): it needs a few GB of
 # LEZ build and about two hours of 15 s blocks (the tier2 stage alone about 29, including the 4 minute delay
 # wait: 60 s of slack plus the 180 s delay; estimates; the private stage took 8m32s in dev mode on 2026-12-24).
@@ -332,6 +337,26 @@ logos_average() { step "the Logos stablecoin: a collateral auction on the Logos 
 logos_private() { step "the Logos stablecoin: the private bid"; LOGOS_BID=one-time run_logos logos_private logos-private private; }
 logos_direct() { step "the Logos stablecoin: the private bid in one transaction"; LOGOS_BID=direct run_logos logos_private logos-direct public direct; }
 
+# The network for the clients (auction_ffi's `localnet` example), then its accounts into the wallet,
+# each under its own name; the fee payer is named `payer`.
+clients() {
+  export CLIENTS_DIR="$E2E_HOME/clients"
+  local log="$E2E_HOME/clients.log" name secret id
+  rm -f "$CLIENTS_DIR/ids.tsv"
+  if ! ( cd "$V04" && cargo run -q --locked -p auction_ffi --features localnet --example localnet ) 2>&1 | tee "$log"; then
+    die "the localnet example failed (log $log)"
+  fi
+  grep -q '^localnet complete$' "$log" || die "no 'localnet complete' in $log"
+  while IFS=$'\t' read -r name secret; do
+    id="$(wallet account import public --secret "$secret" | grep -oE 'Public/[1-9A-HJ-NP-Za-km-z]+' | head -1)"
+    [[ -n "$id" ]] || die "the wallet did not import $name"
+    wallet account label --account-id "$id" --label "$name" > /dev/null || die "the wallet did not name $name"
+    echo "$name $id"
+    printf '%s\t%s\n' "$name" "${id#Public/}" >> "$CLIENTS_DIR/ids.tsv"
+  done < "$CLIENTS_DIR/accounts.tsv"
+  wallet account label --account-id "$PAYER" --label payer > /dev/null || die "the wallet did not name the payer"
+}
+
 load_env() {
   [[ -f "$E2E_HOME/programs.env" ]] || die "no $E2E_HOME/programs.env: run '$0 up' and '$0 deploy' first"
   set -a; source "$E2E_HOME/programs.env"; set +a
@@ -371,6 +396,7 @@ case "${1:-all}" in
   logos-average) load_env; logos_average; echo "e2e: logos-average complete" ;;
   logos-private) load_env; logos_private; echo "e2e: logos-private complete" ;;
   logos-direct) load_env; logos_direct; echo "e2e: logos-direct complete" ;;
+  clients) load_env; step "a network for the clients"; clients; echo "e2e: clients ready ($E2E_HOME/clients/deployment.json)" ;;
   down) step "stop the sequencer"; stop_sequencer ;;
-  *) echo "usage: $0 [all|up|deploy|slice|system|tier2|private|direct|logos|logos-system|logos-average|logos-private|logos-direct|down]" >&2; exit 2 ;;
+  *) echo "usage: $0 [all|up|deploy|slice|system|tier2|private|direct|logos|logos-system|logos-average|logos-private|logos-direct|clients|down]" >&2; exit 2 ;;
 esac

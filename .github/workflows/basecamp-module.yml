@@ -1,11 +1,14 @@
 name: basecamp-module
 # The Auctions app's Basecamp parts: the auction_engine core module's unit tests (mocked auction_ffi and
-# lez_core) and the app's QML tests (offscreen, against the design system Basecamp master ships).
+# lez_core) and the app's QML tests (offscreen, against the design system Basecamp master ships), all on LEZ
+# v0.2.4. A second job runs the unit tests of the same module on LEZ 0.4 (v04/module).
 on:
   push:
     paths:
       - "crates/auction_ffi/**"
       - "modules/**"
+      - "v04/module/**"
+      - "v04/auction_ffi/include/**"
       - "apps/**"
       - "scripts/basecamp/**"
       - "flake.*"
@@ -14,6 +17,8 @@ on:
     paths:
       - "crates/auction_ffi/**"
       - "modules/**"
+      - "v04/module/**"
+      - "v04/auction_ffi/include/**"
       - "apps/**"
       - "scripts/basecamp/**"
       - "flake.*"
@@ -45,3 +50,20 @@ jobs:
         run: nix build ./modules/auction_engine#unit-tests -L --no-link
       - name: Auctions app QML tests
         run: scripts/basecamp/qml-tests.sh
+  # The 0.4 module (ADR-098): the same mocks, on the builder that made lez_core 0.8.1. The Rust library behind it is
+  # tested in v04.yml, which also fails when the header this job compiles against is out of date.
+  module-v04-tests:
+    runs-on: ubuntu-22.04
+    timeout-minutes: 120
+    steps:
+      - uses: actions/checkout@v4
+        with: { persist-credentials: false }
+      - run: scripts/ci/free-disk.sh
+      - uses: cachix/install-nix-action@v31
+        with:
+          extra_nix_config: |
+            experimental-features = nix-command flakes
+            extra-substituters = https://cache.nix.logos.co/public https://logos-co.cachix.org
+            extra-trusted-public-keys = public:l4HrXgL4nw246+LBh2SOJyhz64BoGegOYLheT/iIAPU= logos-co.cachix.org-1:12K8609ho1pCt0erUQrOrs/KmOuhWq/EhVwhzQRb35E=
+      - name: auction_engine unit tests on 0.4
+        run: nix build ./v04/module#unit-tests -L --no-link

@@ -116,15 +116,7 @@ async fn collateral_auction(live: &mut Live, lot: &Lot<'_>, owner: &Borrower) ->
     )?;
     check(settled.leftover_claimable > 0, "there is a leftover")?;
 
-    let to = owner.collateral.account;
-    let had = s.collateral(live, to).await?;
-    let claim = sdk::plan_claim_leftover(lot.d, (lot.position, to), lot.position, 0)?;
-    live.run("engine: ClaimLeftover", &claim).await?;
-    check(
-        s.collateral(live, to).await?.checked_sub(had) == Some(settled.leftover_claimable),
-        "the owner holds the leftover",
-    )?;
-    check(lot.vault(live).await? == 0, "the auction's vault is empty")?;
+    lot.claim(live, owner).await?;
     println!(
         "auction ok: raised {} debt and {} penalty for {} collateral, leftover {} claimed",
         settled.debt_raised,

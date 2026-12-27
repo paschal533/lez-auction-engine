@@ -14,6 +14,9 @@
 //! oracle's price there but not another oracle's. So the last price published before the proof must
 //! still be young enough at that moment (`max_oracle_age_ms`, an hour here).
 //!
+//! With `LOGOS_AVERAGE_WINDOW_MS` set the price comes from Logos's averaging oracle, as in
+//! `examples/logos_average.rs`, and anyone can publish it again before the moment.
+//!
 //! Environment: as `examples/logos.rs`, and `DIRECT_LEAD_S`, `DIRECT_SECOND_BID` as the `direct`
 //! example. Proofs: with `RISC0_DEV_MODE=1` no real proof is made.
 
@@ -39,7 +42,7 @@ use sdk::{
 };
 use upstream_host_tests::{
     RAY, Setup,
-    live::{Logos, Programs},
+    live::{Logos, Programs, average_window_from_env, step_plan},
 };
 
 use crate::{ahead::Republish, host::Host};
@@ -95,8 +98,18 @@ impl Host for Logos {
 }
 
 impl Republish for Logos {
-    async fn price_plan(&self, live: &Live) -> Res<(Plan, &Signer)> {
-        Ok((self.publish_plan(live, RAY).await?, &self.price))
+    async fn price_plans(&self, live: &Live) -> Res<Vec<(Plan, Option<&Signer>)>> {
+        let Some(average) = self.average else {
+            return Ok(vec![(
+                self.publish_plan(live, RAY).await?,
+                Some(&self.price),
+            )]);
+        };
+        // The live price has not changed, so nobody has to report it again, or sign.
+        Ok(vec![
+            (step_plan(&average.record())?, None),
+            (step_plan(&average.publish())?, None),
+        ])
     }
 }
 
@@ -107,7 +120,8 @@ async fn main() -> Res<()> {
     let run_tag = std::env::var("RUN_TAG").unwrap_or_else(|_| "e2e".into());
     let kind = std::env::var("LOGOS_BID").unwrap_or_else(|_| "one-time".into());
     let mut live = Live::connect(format!("{run_tag}/logos-{kind}"), granularity_ms)?;
-    let host = Logos::deploy(&mut live, Programs::from_env()?, Setup::default()).await?;
+    let (programs, window) = (Programs::from_env()?, average_window_from_env()?);
+    let host = Logos::deploy_priced(&mut live, programs, Setup::default(), window).await?;
     // The wallet's first four private key sets belong to the `private` and `direct` examples.
     match kind.as_str() {
         "one-time" => bid::private_bid(&mut live, &host, (slack_ms, 4)).await?,

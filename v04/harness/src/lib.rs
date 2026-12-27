@@ -353,6 +353,16 @@ impl Chain {
             .force_insert_account(CLOCK_PROGRAM_ACCOUNT_ID, account);
     }
 
+    /// Puts `bytes` in the place of `actor`'s state, past every program: for a state that takes
+    /// thousands of transactions to reach.
+    pub fn set_raw_state(&mut self, actor: Actor, bytes: Vec<u8>) {
+        let account = self
+            .state
+            .get_account_by_id(actor.account_id)
+            .with_actor_state(actor.program_account_id, bytes.into());
+        self.state.force_insert_account(actor.account_id, account);
+    }
+
     /// The raw bytes of `actor`'s state, `None` if the account holds none for that program.
     pub fn raw_state(&self, actor: Actor) -> Option<Vec<u8>> {
         self.state

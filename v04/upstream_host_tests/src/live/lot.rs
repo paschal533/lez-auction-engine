@@ -115,4 +115,22 @@ impl Lot<'_> {
         println!("{label}: paid {raised:?} (debt {debt:?}, penalty {penalty:?}), got {sold:?}");
         Ok(after)
     }
+
+    /// The owner claims the leftover of the settled auction. Checks that it holds it and that the
+    /// vault is empty.
+    ///
+    /// # Errors
+    /// If the send or a check fails.
+    pub async fn claim(&self, live: &mut Live, owner: &Borrower) -> Res<()> {
+        let to = owner.collateral.account;
+        let due = self.state(live).await?.leftover_claimable;
+        let had = self.s.collateral(live, to).await?;
+        let claim = sdk::plan_claim_leftover(self.d, (self.position, to), self.position, 0)?;
+        live.run("engine: ClaimLeftover", &claim).await?;
+        check(
+            self.s.collateral(live, to).await?.checked_sub(had) == Some(due),
+            "the owner holds the leftover",
+        )?;
+        check(self.vault(live).await? == 0, "the auction's vault is empty")
+    }
 }

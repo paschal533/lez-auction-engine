@@ -48,8 +48,9 @@ Four things to know when reading it.
 - **The Logos stablecoin has no liquidation instruction yet.** We test it with hooks we wrote, kept as patches in
   [`patches/stablecoin-v04`](patches/stablecoin-v04) and [`patches/stablecoin`](patches/stablecoin). We have not
   submitted them to Logos yet.
-- **The 0.4 runs with the Logos stablecoin are local.** They used a sequencer on one machine and prices we set ourselves.
-  The [evidence page](docs/evidence/README.md) has the figures and what the runs do not show.
+- **The 0.4 runs with the Logos stablecoin are local.** They used a sequencer on one machine and prices we made up. One
+  collateral auction and one kind of private bid ran on Logos's own price average, the other runs on a small test price
+  source. The [evidence page](docs/evidence/README.md) has the figures and what the runs do not show.
 - **The 0.4 testnet run is one collateral auction**, with our own token and oracle programs. It settled on 19 December
   2026, after the network had replaced the block with our final bid four days earlier and we had to bid again. The engine
   has moved to the Logos token since, and that version has not run on the public testnet.
@@ -79,7 +80,7 @@ at zero is off.
 |---|---|
 | [Discount cap by health](v04/risk_core/src/health.rs) | The less unsafe a position is, the smaller the largest discount it can be sold at. |
 | [Liquidation in parts](v04/risk_core/src/chunk.rs) | A large position can be sold in parts that the system has room for. |
-| [Price-spike check](v04/risk_core/src/twap.rs) | Liquidation is refused when the price strays too far from the engine's own average. It is off on the Logos stablecoin, which is meant to supply an averaged price. |
+| [Price-spike check](v04/risk_core/src/twap.rs) | Liquidation is refused when the price strays too far from the engine's own average. It is off on the Logos stablecoin, whose price is already an average when it comes from the Logos price oracle. |
 | [Pause levels](v04/risk_core/src/pause.rs) and [grace period](v04/risk_core/src/grace.rs) | New liquidations can stop while bids go on, and they wait after a feed outage. |
 | [Bids on a stale feed](v04/risk_core/src/stale.rs) | Live auctions keep selling for a limited time at the last good average, never below a floor. Also off on the Logos stablecoin. |
 | [Tighten now, loosen later](v04/risk_core/src/loosen.rs) | An admin change that weakens a limit waits and can be cancelled. One that only tightens limits applies at once. Some settings [follow other rules](docs/architecture/overview.md#protections). |
@@ -153,7 +154,11 @@ state. One instruction is one transaction, so a refusal undoes all of it.
   published yet.
 - **The Logos 0.4 stablecoin on a public testnet.** The engine has run with it on a local sequencer only.
 - **Real proofs of a private bid with the Logos stablecoin.** Those runs used development-mode proofs.
-- **The real Logos price average for collateral.** The tests and the local runs use a small test oracle for that price.
+- **A late price.** The Logos average reacts slowly, over eight and a half hours or more on 15-second blocks. After a fast
+  crash an auction can wait hours for a bidder, and after a recovery it can sell too cheaply. The average also looks fresh
+  when its source has stopped reporting, and it needs a keeper that records the price at every step. The
+  [evidence page](docs/evidence/README.md#the-logos-price-average) explains all three.
+- **The Logos price average fed by a trading pool.** We ran it with a key reporting the prices.
 - **Crashes on the Logos stablecoin.** It judges safety from its redemption price. After a crash a position can be under
   water at the market price and still not be open to liquidation, and the engine does not handle that yet.
 - **Private liquidation and settlement.** Only bids have a private path.
@@ -166,7 +171,8 @@ state. One instruction is one transaction, so a refusal undoes all of it.
 ### Next steps
 
 1. Offer the liquidation hooks to Logos, so that its stablecoin needs no patches from us.
-2. Test the collateral price with the real Logos averaging oracle.
+2. Test the Logos price average with a trading pool as its source, and choose settings that keep auctions selling when
+   the price is late.
 3. Run the surplus auction, the debt auction and the protections on the public testnet, and publish the program
    addresses.
 4. Generate the IDL, then move the core module, the command line tool and the app to 0.4.
@@ -223,7 +229,7 @@ The table is counted from the source, and CI fails if it goes out of date.
 <!-- test-counts:begin -->
 | Area | Tests |
 |---|---:|
-| 0.4 engine (v04/) | 1050 |
+| 0.4 engine (v04/) | 1062 |
 | v0.2.4 programs | 851 |
 | Shared crates | 344 |
 | CLI | 85 |
@@ -231,7 +237,7 @@ The table is counted from the source, and CI fails if it goes out of date.
 | Basecamp QML | 165 |
 | Core module C++ | 51 |
 | Python tooling | 118 |
-| **Total** | 2672 |
+| **Total** | 2684 |
 <!-- test-counts:end -->
 
 424 of the v0.2.4 tests are Logos's own and came with the programs we vendored. The eight Kani proofs are counted here

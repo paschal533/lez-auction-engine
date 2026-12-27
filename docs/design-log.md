@@ -2855,3 +2855,55 @@ All on 2026-12-26, on one Linux machine with four cores, against a standalone LE
 Asked for by the owner on 2026-12-26. Builds on ADR-092, ADR-093 and ADR-094.
 
 ---
+
+## ADR-096: The Collateral Price From Logos's Averaging Oracle: It Works, It Is Late, and It Can Look Fresh After Its Source Stopped (Builds on ADR-089, ADR-092 and ADR-095)
+
+**Context**
+Every run with the Logos stablecoin had taken the collateral's price from `price_probe`, a test guest that repeats what its signer stored. Upstream means that price to come from its own averaging oracle (`twap_oracle`), and the engine turns its own average and its spike check off on this host for that reason (ADR-089). On 2026-12-26 the owner asked for the engine to be run with it. The predictions were written before anything ran.
+
+How upstream's oracle works. A source, a key or a program such as a trading pool, reports a spot price. Anyone may record that price into a ring of 2,048 entries, at most once per window / 2,048. Anyone may publish the average of the ring to the price actor, which is refused when the newest entry is older than four of those steps. The published price is stamped with the time of publishing.
+
+**Options**
+- (A) Swap the test source for the averaging oracle in every stage. The freeze needs the market at 1.1 within minutes, which an average will not do, and the other stages would only be slower.
+- (B) One stage of its own, `logos-average`, and the averaging oracle as a setting for the two private bids. Chosen.
+
+**Decision**
+(B). The engine, the token, the patches and every deployed image stay as they were.
+- **`logos_average`** is a collateral auction whose price is averaged while it runs. Every published price is compared with the ring on the chain, and every bid with what that price buys at the auction's discount of the moment.
+- **The source is a key** that reports prices we made up. A trading pool as the source was not run.
+- **`LOGOS_PRICE=average`** runs `logos-private` and `logos-direct` on the average. Recording and publishing need no signature, so whoever sends a bid proved ahead can refresh the price for it.
+- **In process**, `v04/upstream_host_tests/tests/market_average.rs` has eleven tests, and `cycles_upstream.rs` the costs.
+
+**What we learned**
+- **The engine needs no change to use it.** An auction on the average is, field for field, the auction the test source gives when it quotes the same number at the same time.
+- **The window's name is not the time it covers.** A full ring averages its 2,048 entries, however far apart they are. With one entry per 15 s block that is 8 hours and 32 minutes, for a window called 34 minutes too. Steps round up to whole blocks, so a 9 hour window, whose step is 15.8 s, gets an entry every other block and covers about 17 hours. Much longer windows cover about what they say if somebody records at every step, and more if not.
+- **A short window is hard to publish.** Under about 2 hours and 8 minutes, four steps are shorter than a 15 s block, so the publish has to land in the same block as the record.
+- **The price is late.** After a fast crash the engine asks near the old price and nobody bids until the average or the discount catches up. After a fast recovery it sells too cheaply, up to the band. The figures are below. The health cap reads the same late price (ADR-092, D6). Right after a crash it therefore does no better than one from the redemption price, and from about three hours on it does again (53 % against 19 % of lots sold within three hours).
+- **A dead source looks alive.** The time stamp says when the average was published. If the source stops reporting while someone goes on recording and publishing, the price stays fresh for the engine and the stablecoin for ever, and `max_oracle_age_ms` never bites. For a pool that is right, since no trade means no new price. For a key it hides an outage. The current-tick actor holds the time of the last report, so a monitor can see it. The standard price read does not carry it, so the engine cannot.
+- **A price nobody publishes does go stale**, and liquidations and bids stop until someone records and publishes, which anyone may do. A record, a publish and the liquidation are three transactions, because upstream takes the first two only as root messages.
+- **One false report does little only where every step is recorded.** An entry moves by at most a factor of about 2.5, and one entry among hundreds is under half a percent. But an entry counts the live price for all the time since the entry before it. After an hour nobody recorded, one false report that lasted a block moved an 8.5 hour average by 11 %.
+
+**Guidance for whoever deploys with this price**
+- Choose the window so that a step is just under a whole number of blocks, and run a keeper that records at every step and publishes before the price ages out. Treat a gap in the records like an outage.
+- Let the discount climb further than the 10 % of the test settings. In simulation, 2 % rising to 20 % over 90 minutes, with the floor of the health cap at 20 %, sold every lot within three hours of a 17 % crash. Both settings are needed. The cost is that a bidder without competition can wait for the 20 %.
+- Watch the time of the source's last report when the source is a key, and use the pause level if it stops.
+
+**Evidence**
+All on 2026-12-26, on one Linux machine with four cores, against a standalone LEZ v0.4.1 sequencer. Public transactions carry no proof.
+- `logos-average` at 15 s blocks, the sequencer with `RISC0_DEV_MODE=0`: 12 minutes. The market moved from 1.00 to 1.08 at once and the published average followed from 1.0000 to 1.0441 in seven publishes, each equal to the mean of the ring on the chain. The partial bid paid the average of 1.0360 and the final one 1.0441, both to the unit at the auction's discount of the moment. The auction raised 3,000,000 of debt and 300,000 of penalty for 3,512,651 of collateral, and the owner claimed 5,487,298. A publish with an entry older than four steps was refused in simulation. It also passed twice at 2 s blocks.
+- `LOGOS_PRICE=average` with `logos-direct` at 2 s blocks, in dev mode: both bids landed on a price that anyone published again before their moment. The live price never moved in that run.
+- `market_average.rs`: eleven tests, in process. The full ring was also filled once with 2,528 real records.
+- Cost: `Liquidate` after a day of fees 1,110,816 cycles against 1,106,929 on the test source, a bid 3,939 more. A keeper pays 552,414 for a record and 369,719 for a publish (`v04/CYCLES.md`).
+- The deploy limits: the oracle is 360,436 bytes in memory and 4 segments to load, against limits of 4 MiB and 8.
+- Simulation, 400 random markets a case, bidders who need 1 %, the average over 8.5 hours, the settings of the D6 benchmark. After a 17 % crash ten minutes before the seizure no lot sold within three hours (all at the market price) and half of those that sold took more than 7.4 hours. After a recovery from +17 % the borrower gave up 13.2 % of what the bidder paid (2.4 % at the market price). With 2 % to 20 % and a floor of 20 % every lot sold within three hours, and a lone patient bidder in a calm market took 25 % (5.3 % today).
+- Trying to break it: a window of 34 minutes on 15 s blocks stops the stage with the oracle's own refusal, `observations are stale`; a stranger's report is refused; a stablecoin that changes to this oracle while an auction runs stops its bids until the engine's admin accepts it.
+- Not run: hosted CI, a public testnet, a trading pool as the source.
+
+**What this does not show**
+- A trading pool as the source, a full ring on a sequencer, a public testnet, real proofs of a private bid with this price.
+- Real prices or real bidders. The simulation uses random markets, and the margins bidders need are assumptions.
+
+**Status**
+Asked for by the owner on 2026-12-26. The engine was not changed. Builds on ADR-089, ADR-092 and ADR-095.
+
+---

@@ -1327,5 +1327,26 @@ the accrual was 8,192 ms younger, which was the worst for an engine that compoun
   were set on the old rows, so they now leave 752,376 and 661,465 of room, which is loose for a regression gate.
 - The mock kind's budgets were not changed and all hold.
 - **Not measured here:** a bid at the costliest gaps, a system auction with a standard reference price (`ref_scale` 2,
-  decision D7), the real averaging oracle as the collateral's price source, a real proof. A sequencer: the runs of
+  decision D7), a real proof. The averaging oracle as the collateral's price source is in the next section. A sequencer: the runs of
   2026-12-26 print the cycles of every transaction, simulated just before it was sent (ADR-095 in `docs/design-log.md`).
+
+## The upstream kind on the Logos price average (ADR-096, 2026-12-26)
+
+The same scenario as the rows "1 day of fees" and the two bids after it, with the collateral's price from upstream's
+averaging oracle in place of the probe. In-process, dev mode, simulated on the chain
+(`the_same_rows_on_the_logos_price_average`, `v04/upstream_host_tests/tests/cycles_upstream.rs`).
+
+| Transaction | Probe | Logos average | Change | Share of the gas cap |
+|---|---|---|---|---|
+| ObserveFeed (1 day) | 249,273 | 253,212 | +3,939 | 2.5 % |
+| Liquidate (1 day of fees) | 1,106,929 | 1,110,816 | +3,887 | 11.1 % |
+| Bid (partial) | 510,655 | 514,594 | +3,939 | 5.1 % |
+| Bid (final) | 641,985 | 645,924 | +3,939 | 6.5 % |
+| RecordTick, sent by a keeper | none | 552,414 | | 5.5 % |
+| PublishPrice, sent by a keeper | none | 369,719 | | 3.7 % |
+
+- **Reading the average costs the engine nothing worth counting.** The price actor holds one price. The ring of 2,048
+  entries, 32,861 bytes, is loaded to record and to publish only.
+- **The keeper pays for the ring.** It always has its full size, so a record costs the same on the first day as later. At
+  one record for every 15 s block that is 5,760 records a day, 5.5 % of what one block may execute each time.
+- **Not measured here:** the costliest gaps with this price source, a trading pool as the source.

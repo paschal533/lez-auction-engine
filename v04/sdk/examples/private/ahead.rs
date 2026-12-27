@@ -31,8 +31,9 @@ use crate::{
 
 /// A host whose price can be published again while a proved bid waits for its moment.
 pub trait Republish: Host {
-    /// A new publication of the price the auction runs at, and who signs it.
-    async fn price_plan(&self, live: &Live) -> Res<(Plan, &Signer)>;
+    /// What publishes the price the auction runs at once more: one transaction or several, in
+    /// order, each with its signer if it needs one.
+    async fn price_plans(&self, live: &Live) -> Res<Vec<(Plan, Option<&Signer>)>>;
 }
 
 /// Each bid: at most this much stablecoin, for at least one unit of collateral.
@@ -195,22 +196,22 @@ async fn until(live: &Live, ms: u64) -> Res<()> {
     Ok(())
 }
 
-/// Publishes the price and waits for its block only, not for the confirmation depth: on a chain that
+/// Publishes the price and waits for each block only, not for the confirmation depth: on a chain that
 /// needs one, the bid's moment would pass meanwhile.
 async fn publish_now(live: &Live, s: &impl Republish) -> Res<()> {
-    let (price, publisher) = s.price_plan(live).await?;
     let (client, wallet, payer) = (&live.client, live.wallet(), live.payer);
     let payer_key = wallet.storage().key_chain().pub_account_secret(payer);
-    let keys = [
-        payer_key.ok_or(SdkError::MissingKey(payer))?,
-        &publisher.key,
-    ];
-    let sent = send_signed(client, wallet, &price, payer, &keys).await?;
-    let block = confirm(&live.client, sent.hash, POLL, inclusion_timeout()?, 0).await?;
-    println!(
-        "oracle: price at the bid   tx {} block {block:>4}",
-        HashType(sent.hash)
-    );
+    let payer_key = payer_key.ok_or(SdkError::MissingKey(payer))?;
+    for (plan, publisher) in s.price_plans(live).await? {
+        let mut keys = vec![payer_key];
+        keys.extend(publisher.map(|signer| &signer.key));
+        let sent = send_signed(client, wallet, &plan, payer, &keys).await?;
+        let block = confirm(client, sent.hash, POLL, inclusion_timeout()?, 0).await?;
+        println!(
+            "oracle: price at the bid   tx {} block {block:>4}",
+            HashType(sent.hash)
+        );
+    }
     Ok(())
 }
 

@@ -1,6 +1,7 @@
 //! The world of the upstream host kind (Plan 16 step 5): upstream's token, upstream's stablecoin
 //! with the four hook patches, a price source that answers the standard price read, and the
-//! engine, on one [`harness::Chain`].
+//! engine, on one [`harness::Chain`]. [`UpstreamWorld::averaged`] has upstream's averaging oracle
+//! in the price source's place.
 //!
 //! The stablecoin is installed at the account of a key the world holds, because its `Initialize`
 //! is a root message at the program's own account, signed by it. Two instances are installed so a
@@ -11,6 +12,7 @@
 //! `Init` and `SetCollateral` with [`HostKind::UpstreamStablecoin`] and has the stablecoin's
 //! admin bind the engine's config actor as the liquidation engine.
 
+pub mod average;
 pub mod engine;
 pub mod live;
 pub mod stable;
@@ -25,6 +27,7 @@ use lee_core::program::TransactionEvent;
 use twap_oracle_core::{OraclePrice, PriceReply};
 use upstream_token_core::{Message as TokenMessage, TokenHolding, TokenState};
 
+pub use average::Average;
 pub use stable::{Owner, Stable};
 
 /// 1e27: the engine's RAY and the stablecoin's `FIXED_POINT_ONE`.
@@ -87,7 +90,10 @@ pub struct UpstreamWorld {
     pub other: Stable,
     /// The price actor the stablecoin names and the engine reads.
     pub oracle: Actor,
+    /// Signs for the price source.
     pub oracle_key: Key,
+    /// Upstream's averaging oracle, if the price comes from it ([`UpstreamWorld::averaged`]).
+    pub average: Option<Average>,
     pub collateral_def: AccountId,
     /// Holds the collateral supply.
     pub whale: AccountId,
@@ -121,6 +127,10 @@ impl UpstreamWorld {
     /// [`UpstreamWorld::bare`] with `setup`.
     #[must_use]
     pub fn bare_with(setup: Setup) -> Self {
+        Self::build(setup, None)
+    }
+
+    fn build(setup: Setup, window_ms: Option<u64>) -> Self {
         let (stable_key, other_key) = (
             Chain::label_key("stablecoin"),
             Chain::label_key("stablecoin-2"),
@@ -149,12 +159,21 @@ impl UpstreamWorld {
         let stable = Stable::new(&mut chain, "stablecoin", token);
         let other = Stable::new(&mut chain, "stablecoin-2", token);
         let config = config_actor(engine, admin, SALT);
+        let average = window_ms.map(|window_ms| Average {
+            program: chain.program("twap_oracle"),
+            source: oracle_account,
+            window_ms,
+        });
         let mut w = Self {
             engine,
             token,
             relay: chain.program("relay"),
-            oracle: Actor::new(oracle_account, chain.program("price_probe")),
+            oracle: average.map_or_else(
+                || Actor::new(oracle_account, chain.program("price_probe")),
+                |average| average.price(),
+            ),
             oracle_key,
+            average,
             stable,
             other,
             collateral_def,
@@ -187,7 +206,15 @@ impl UpstreamWorld {
         let first = w.stable.clone();
         w.initialize_stable(&first, setup)
             .expect("the stablecoin is initialised");
-        w.publish_ray(setup.redemption_ray);
+        if let Some(average) = w.average {
+            let (coin, collateral) = (w.stable.definition(), w.collateral_def);
+            w.oracle_step(&average.create(ray_to_q64(setup.redemption_ray)))
+                .expect("the source reports its first price");
+            w.oracle_step(&average.open(coin, collateral))
+                .expect("the window opens");
+        } else {
+            w.publish_ray(setup.redemption_ray);
+        }
         w
     }
 
@@ -201,14 +228,25 @@ impl UpstreamWorld {
     /// [`UpstreamWorld::new`] with `setup`.
     #[must_use]
     pub fn new_with(setup: Setup) -> Self {
-        let mut w = Self::bare_with(setup);
+        Self::bare_with(setup).with_engine()
+    }
+
+    /// [`UpstreamWorld::new_with`], with the collateral's price from upstream's averaging oracle
+    /// over a window of `window_ms`. The window opens at the redemption price.
+    #[must_use]
+    pub fn averaged(setup: Setup, window_ms: u64) -> Self {
+        Self::build(setup, Some(window_ms)).with_engine()
+    }
+
+    fn with_engine(mut self) -> Self {
+        let w = &mut self;
         w.init().expect("the engine is initialised");
         w.set_collateral(Self::collateral_args(), risk_core::RiskArgs::legacy())
             .expect("the collateral is configured");
         let (stable, config) = (w.stable.clone(), w.config);
         w.bind(&stable, config)
             .expect("the stablecoin binds the config actor");
-        w
+        self
     }
 
     /// `account`'s actor of the token program.
@@ -268,6 +306,28 @@ impl UpstreamWorld {
     #[must_use]
     pub fn balance(&self, account: AccountId) -> u128 {
         self.holding(account).map_or(0, |holding| holding.balance)
+    }
+
+    // ── The averaging oracle ─────────────────────────────────────────────────────
+
+    /// Sends `step`, signed by the price source if it asks for that.
+    pub fn oracle_step(&mut self, step: &average::Step) -> Sent {
+        let key = self.oracle_key.clone();
+        let signers = if step.signed { vec![&key] } else { vec![] };
+        self.chain
+            .send(step.root, &step.actors, &signers, &step.message)
+    }
+
+    /// What the averaging oracle's actors hold.
+    ///
+    /// # Panics
+    /// If the price does not come from an average.
+    #[must_use]
+    pub fn prices(&self) -> average::Prices {
+        let a = self.average.expect("the averaging oracle");
+        let states =
+            [a.tick(), a.observations(), a.price()].map(|actor| self.chain.raw_state(actor));
+        average::Prices::decode(&states.map(Option::unwrap_or_default)).expect("the oracle's state")
     }
 
     // ── The price source ─────────────────────────────────────────────────────────

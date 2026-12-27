@@ -11,9 +11,8 @@ use auction_cli::{
     error::CliError,
     run,
 };
-use auction_sdk::{deployment::Deployment, rpc::RpcChain};
+use auction_sdk::{deployment::Deployment, parse_account_id, rpc::RpcChain};
 use clap::Parser;
-use lee_core::account::AccountId;
 
 fn fail(e: &CliError) -> ExitCode {
     eprintln!("error: {e}");
@@ -35,12 +34,7 @@ fn main() -> ExitCode {
     if let Some(note) = deployment_note(&cli.command, &cli.deployment, &deployment.network) {
         eprintln!("{note}");
     }
-    let config = match cli
-        .config
-        .as_deref()
-        .map(str::parse::<AccountId>)
-        .transpose()
-    {
+    let config = match cli.config.as_deref().map(parse_account_id).transpose() {
         Ok(c) => c,
         Err(_) => {
             return fail(&CliError::Usage(

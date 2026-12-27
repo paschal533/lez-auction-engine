@@ -8,6 +8,7 @@ use auction_sdk::{
     chain::{BlockSummary, Chain},
     confirm::ConfirmSettings,
     deployment::Deployment,
+    parse_account_id,
     rpc::{ReadRetry, RpcChain},
     verify::{verify_chain_identity, verify_config, VerifiedConfig},
     SdkError, SdkResult,
@@ -148,7 +149,7 @@ impl Ctx {
             .config
             .as_deref()
             .map(|c| {
-                c.parse::<AccountId>()
+                parse_account_id(c)
                     .map_err(|_| FfiError::bad("ctx.config is not a base58 account id"))
             })
             .transpose()?;

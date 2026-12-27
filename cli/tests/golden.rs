@@ -5,7 +5,7 @@
 mod common;
 use auction_sdk::{
     deployment::Deployment,
-    testing::{standard, STANDARD_LABELS},
+    testing::{standard, OVERLONG_ID, STANDARD_LABELS},
 };
 use common::*;
 
@@ -192,6 +192,37 @@ fn a_corrupt_cursor_is_an_error_and_rescan_from_1_repairs_it() {
     let later = c.run(&["rescan", "--from", "2"]);
     assert!(later.ends_with("exit: 1\n"), "{later}");
     check("cursor_corrupt", &broken);
+}
+
+#[test]
+fn a_cursor_with_a_damaged_id_is_an_error_and_rescan_from_1_repairs_it() {
+    let c = Case::new();
+    c.write_cursor(&format!(
+        r#"{{"last_block":0,"last_hash":"","auctions":[],"positions":["{OVERLONG_ID}"]}}"#
+    ));
+    for args in [
+        ["list-at-risk"].as_slice(),
+        &["list-auctions"],
+        &["rescan"],
+        &["rescan", "--from", "2"],
+    ] {
+        let out = c.run(args);
+        assert!(out.contains("corrupt cursor ("), "{args:?}: {out}");
+        assert!(out.contains("rescan --from 1"), "{args:?}: {out}");
+        assert!(out.ends_with("exit: 1\n"), "{args:?}: {out}");
+    }
+    let repaired = c.run(&["rescan", "--from", "1"]);
+    assert_eq!(value(&repaired, "positions"), "2");
+    let listed = c.run(&["list-at-risk"]);
+    assert!(listed.ends_with("exit: 0\n"), "{listed}");
+}
+
+#[test]
+fn a_damaged_account_argument_is_an_unknown_label() {
+    let c = Case::new();
+    let out = c.run(&["quote-liquidation", "--position", OVERLONG_ID]);
+    assert!(out.contains("no wallet account is labelled `111"), "{out}");
+    assert!(out.ends_with("exit: 4\n"), "{out}");
 }
 
 #[test]

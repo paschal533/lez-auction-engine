@@ -53,6 +53,7 @@ Each row has a test against a local mock HTTP server (`rpc_tests.rs`, no externa
 | `plan` (builders) | 7 | one builder per engine instruction (Shared Reference S1 lists, checked against `idl/auction_engine-idl.json`); fresh recipient holdings added as signers; slots from the config (ADR-030); `bid` vs `bid_with_settlement` chosen by the caller from `BidQuote::needs_settlement` (ADR-029) |
 | `plan_host` | 7 | stablecoin (incl. signed `i128` controller gains and `set_market_price_oracle`, enum index 10 / IDL position 16, accounts `[admin, protocol_parameters, new_oracle]`), token and twap_oracle builders used by the CLI admin/host/dev commands; encoded by enum index, never the IDL position |
 | `oracle` | 3b-10 | localnet price publisher support (ADR-050): `collateral_args_from_state` (the stored config as `set_collateral_config` arguments), `check_new_price` (the engine's own `feed::observe` + `feed::require_live` on a hypothetical oracle, so a price outside `[R/2, 2R]` is refused before signing) and `free_oracle_window` (next unused price-account window, at most `MAX_WINDOW_PROBES` reads) |
+| `account_id` | | `parse_account_id`: the one way in for an account id written as text |
 | `keystore` | 9 | the wallet's `storage.json` read directly; labels or base58 ids; keys verified against their ids; private accounts refused |
 | `tx` | 9 | `KeySource`, `sign(plan, nonces, keys)` |
 | `confirm` | 10 | nonce-polling confirmation (Included / Dropped after 5 blocks), one in-flight transaction per signer via a lock file, `submit` = lock + sign + send + confirm |
@@ -109,6 +110,14 @@ Lock: `<state dir>/locks/<signer>.lock` holds `{nonce, height, owner}`. It is cr
 - Within a scan every block must extend the previous one (`prev_hash`) and the node must return every requested block; otherwise the scan fails and the cursor is not advanced. Work is bounded per request by `batch` (default 100 blocks).
 - `save_cursor` writes a uniquely named temp file next to the cursor (fsynced) and renames it over the cursor; a failed write removes the temporary file. `load_cursor` returns the genesis cursor for a missing file and `SdkError::Io` for an unparsable one.
 
+## Account ids from outside
+
+Every account id that comes from outside is read with `parse_account_id` (`account_id.rs`), or `account_id::deserialize` in a serde struct, never with `str::parse` or the `Deserialize` of `AccountId`: command line arguments, the deployment file, the wallet file, the scanner cursor and the requests of the FFI. The decoder is `base58` 0.2.0, which panics on a text of more than 132 characters that begins with enough `1`s, in debug and in release builds. It never returns a wrong id. The longest id has 44 characters, so `parse_account_id` refuses a longer text before the decoder sees it, and everything shorter is still read by `AccountId::from_str`. `v04/sdk` has the same check (`session::account_id`).
+
+`load_cursor` also reads the ids in the file. One that is not an account id makes the cursor corrupt, like a file that is not JSON, and `rescan --from 1` rebuilds it. Before, a rescan kept such an id and every list failed on it.
+
+Not covered: two developer examples under the frozen `programs/` (`localnet_tool`, `stablecoin_pdas`), which stop on any bad argument.
+
 ## Fuzzing
 
 The SDK reads untrusted input: the node's account bytes, the wallet storage file, the scanner cursor file and the deployment JSON. `fuzz/` is a separate crate (its own workspace, excluded from the root one, nightly toolchain, `libfuzzer-sys`) with five `cargo-fuzz` targets. Each must never panic; `quote_bid` also checks invariant 3.
@@ -117,7 +126,7 @@ The SDK reads untrusted input: the node's account bytes, the wallet storage file
 |--------|-------|----------|
 | `keystore_parse` | any bytes read as wallet storage text | `Keystore::parse` returns a keystore or a typed error (its message is formatted, key material is never printed). |
 | `deployment_json` | any bytes read as a deployment file | `Deployment::from_json` returns a deployment or a typed error. |
-| `cursor_json` | any bytes read as a scanner cursor file | Deserialising a `Cursor` and reading `auction_ids()` and `position_ids()` never panics. |
+| `cursor_json` | any bytes read as a scanner cursor file | Deserialising a `Cursor` and reading `auction_ids()` and `position_ids()` never panics. Its first find, on 2026-12-27, is the test constant `OVERLONG_ID`. |
 | `decode_accounts` | any bytes as the data of an account owned by the engine | `Reader::{config, coll_config, accounting, auction, surplus_auction, debt_auction, record_count}` each return a state or a typed error. |
 | `quote_bid` | `coin_in_max` (0 to about 2 targets) and `min_out` (0 to about 2 lots) as 16-bit fractions of the standard live auction's target and lot, a clock offset, and an oracle price from 0.5 R to 1.5 R (the feed band is 0.9 R to 1.1 R); one input in 256 uses raw `u128` amounts and a price from 0 to about 6.5 R. The fixture is built once per process; each input resets only the clock and the oracle. | `quote_bid` returns an error or a fill with `charged <= coin_in_max`, `collateral_out >= min_out` and `collateral_out <= collateral_left` (invariant 3, spec 5.13). About one input in five reaches the assertions (a quote, not an error). |
 

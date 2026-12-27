@@ -1,7 +1,7 @@
 //! Scanner tests against the standard fixture (moved out of `scan.rs` to keep it focused).
 
 use super::*;
-use crate::testing::standard;
+use crate::testing::{standard, OVERLONG_ID};
 use crate::verify::verify_config;
 
 fn setup() -> (standard::Fixture, ScanTargets) {
@@ -348,4 +348,30 @@ fn a_failed_save_leaves_no_temporary_file() {
     );
     let names: Vec<_> = std::fs::read_dir(dir.path()).expect("dir").collect();
     assert_eq!(names.len(), 1, "no temporary file left behind");
+}
+
+#[test]
+fn a_cursor_with_a_damaged_id_is_corrupt_until_it_is_rebuilt() {
+    let dir = tempfile::tempdir().expect("tmp");
+    let path = dir.path().join("cursor.json");
+    // The first is the input of the fuzz run that found the crash: `Cursor` also reads as an array.
+    for text in [
+        format!(r#"[1,"",",",{{}},[],["{OVERLONG_ID}"]]"#),
+        format!(r#"{{"last_block":0,"last_hash":"","auctions":["{OVERLONG_ID}"],"positions":[]}}"#),
+        r#"{"last_block":0,"last_hash":"","auctions":["not base58!"],"positions":[]}"#.to_owned(),
+    ] {
+        let c: Cursor = serde_json::from_str(&text).expect("well-formed JSON");
+        assert!(
+            matches!(
+                (c.auction_ids(), c.position_ids()),
+                (Err(SdkError::Scan(_)), Ok(_)) | (Ok(_), Err(SdkError::Scan(_)))
+            ),
+            "{text}"
+        );
+        std::fs::write(&path, &text).expect("write");
+        let e = load_cursor(&path).expect_err("corrupt").to_string();
+        assert!(e.contains("cursor.json: corrupt cursor ("), "{e}");
+        assert!(e.contains("rescan --from 1"), "{e}");
+        assert!(e.len() < 400, "the damaged text is cut short: {e}");
+    }
 }

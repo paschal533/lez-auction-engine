@@ -14,6 +14,7 @@ use auction_sdk::{
         LiquidateRequest, OraclePublishRequest, Prepared, SettleDebtRequest, SettleEmptyRequest,
         TakeRequest, TokenTransferRequest, Touch,
     },
+    parse_account_id,
     verify::VerifiedConfig,
     Chain, Plan, SdkError, SdkResult,
 };
@@ -322,7 +323,7 @@ fn disable_protocol_token<C: Chain + ?Sized>(
 
 /// A base58 account id, or a wallet label (which needs the wallet).
 fn account(ctx: &Ctx, arg: &str) -> SdkResult<AccountId> {
-    if let Ok(id) = arg.parse::<AccountId>() {
+    if let Ok(id) = parse_account_id(arg) {
         return Ok(id);
     }
     let path = Keystore::default_path(ctx.wallet_home.as_deref())?;

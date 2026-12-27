@@ -3,6 +3,7 @@
 //! verification, nonce-based confirmation and block-scan discovery. Public transactions only.
 #![forbid(unsafe_code)]
 
+pub mod account_id;
 pub mod addresses;
 pub mod chain;
 pub mod confirm;
@@ -31,6 +32,7 @@ pub mod views;
 /// Version of this crate, reported by the FFI (`auction_ffi_version`).
 pub const VERSION: &str = env!("CARGO_PKG_VERSION");
 
+pub use account_id::{parse_account_id, ParseAccountIdError};
 pub use chain::{BlockSummary, Chain, TxSummary};
 pub use error::{SdkError, SdkResult};
 pub use plan::Plan;

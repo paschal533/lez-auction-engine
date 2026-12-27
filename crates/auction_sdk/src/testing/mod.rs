@@ -22,6 +22,10 @@ use token_core::TokenHolding;
 use crate::chain::{BlockSummary, Chain, TxSummary};
 use crate::error::{SdkError, SdkResult};
 
+/// Not an account id: 147 `1`s and a `3`, as the `cursor_json` fuzz target found it on 2026-12-27.
+/// `str::parse::<AccountId>` panics on it, in debug and in release builds.
+pub const OVERLONG_ID: &str = "1111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111113";
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum SendMode {
     /// Applied: signer nonces +1 and a new block with the transaction.

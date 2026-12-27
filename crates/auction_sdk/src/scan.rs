@@ -19,6 +19,7 @@ use lee_core::{account::AccountId, program::ProgramId};
 use serde::{Deserialize, Serialize};
 
 use crate::{
+    account_id::parse_account_id,
     chain::{BlockSummary, Chain},
     encode::{variant_index, words},
     error::{SdkError, SdkResult},
@@ -60,8 +61,10 @@ pub struct Cursor {
 fn parse_ids(set: &BTreeSet<String>) -> SdkResult<Vec<AccountId>> {
     set.iter()
         .map(|s| {
-            s.parse::<AccountId>()
-                .map_err(|_| SdkError::Scan(format!("cursor holds an invalid account id {s}")))
+            // The text can be of any length, so only its start is shown.
+            parse_account_id(s).map_err(|e| {
+                SdkError::Scan(format!("cursor holds an invalid account id {s:.44} ({e})"))
+            })
         })
         .collect()
 }
@@ -466,10 +469,16 @@ pub fn load_cursor(path: &Path) -> SdkResult<Cursor> {
             })
         }
     };
-    serde_json::from_str(&text).map_err(|e| SdkError::Io {
+    let corrupt = |reason: String| SdkError::Io {
         path: path.display().to_string(),
-        reason: format!("corrupt cursor ({e}); delete it or run `rescan --from 1`"),
-    })
+        reason: format!("corrupt cursor ({reason}); delete it or run `rescan --from 1`"),
+    };
+    let cursor: Cursor = serde_json::from_str(&text).map_err(|e| corrupt(e.to_string()))?;
+    // Well-formed JSON can hold a damaged id. A rescan keeps the ids it finds here, so an id that no
+    // list can read has to be refused now, while `rescan --from 1` still rebuilds the file.
+    cursor.auction_ids().map_err(|e| corrupt(e.to_string()))?;
+    cursor.position_ids().map_err(|e| corrupt(e.to_string()))?;
+    Ok(cursor)
 }
 
 /// Per-process, per-call suffix so concurrent writers never share a temporary file.

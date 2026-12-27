@@ -252,6 +252,7 @@ pub fn at_risk(ctx: &Ctx) -> Result<Value, FfiError> {
 
 #[derive(Deserialize)]
 struct IdRequest {
+    #[serde(deserialize_with = "auction_sdk::account_id::deserialize")]
     id: AccountId,
 }
 

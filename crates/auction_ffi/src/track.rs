@@ -3,8 +3,10 @@
 
 use std::path::Path;
 
-use auction_sdk::confirm::{poll_once, track_begin, track_end, Outcome, Poll, Tracking};
-use lee_core::account::AccountId;
+use auction_sdk::{
+    confirm::{poll_once, track_begin, track_end, Outcome, Poll, Tracking},
+    parse_account_id,
+};
 use serde::Deserialize;
 use serde_json::{json, Value};
 
@@ -32,9 +34,7 @@ struct EndReq {
 /// `tx_begin {ctx, signer}` -> the `Tracking`.
 pub fn begin(ctx: &Ctx, req: &Value) -> Result<Value, FfiError> {
     let r: BeginReq = parse(req)?;
-    let signer: AccountId = r
-        .signer
-        .parse()
+    let signer = parse_account_id(&r.signer)
         .map_err(|_| FfiError::bad("signer is not a base58 account id"))?;
     let t = track_begin(ctx.chain.as_ref(), &signer, &ctx.lock_dir(), &ctx.confirm)?;
     serde_json::to_value(&t).map_err(|e| FfiError::bad(e.to_string()))

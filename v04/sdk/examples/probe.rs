@@ -34,7 +34,7 @@
 //! account's state, the storage base fee, the node's program names). The exit code is non-zero
 //! only if the node cannot be reached at all.
 
-use std::{env, process::ExitCode, str::FromStr};
+use std::{env, process::ExitCode};
 
 use borsh::BorshDeserialize;
 use clock_core::ClockAccountData;
@@ -42,7 +42,7 @@ use lee::AccountId;
 use lee_core::program::{PROGRAM_LOADER_ACCOUNT_ID, ProgramHeader};
 use sdk::{
     scan::{BlockSource, BlockSummary},
-    session::{Res, clock},
+    session::{Res, account_id, clock},
 };
 use sequencer_service_rpc::{RpcClient as _, SequencerClient, SequencerClientBuilder};
 
@@ -191,7 +191,7 @@ async fn probe_clock(client: &SequencerClient) {
 async fn probe_programs(client: &SequencerClient, list: &str) {
     for raw in list.split(',').map(str::trim).filter(|s| !s.is_empty()) {
         let raw = raw.trim_start_matches("Public/");
-        let Ok(id) = AccountId::from_str(raw) else {
+        let Ok(id) = account_id(raw) else {
             println!("program {raw} image unknown");
             eprintln!("PROGRAMS entry {raw} is not an account id");
             continue;

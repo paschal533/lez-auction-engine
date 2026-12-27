@@ -1,0 +1,21 @@
+[package]
+name = "idl_gen"
+version = "0.1.0"
+edition.workspace = true
+license.workspace = true
+publish = false
+
+[lints]
+workspace = true
+
+# SPEL's own generator and decoder, at its release for LEZ v0.4.1. No program and no client build
+# depends on this crate.
+[dependencies]
+spel-framework-core = { git = "https://github.com/logos-co/spel.git", tag = "v0.8.1", features = ["idl-gen"] }
+serde_json = "1"
+
+[dev-dependencies]
+auction_engine_params = { workspace = true }
+borsh = { workspace = true }
+engine_core = { workspace = true }
+lee_core = { workspace = true }

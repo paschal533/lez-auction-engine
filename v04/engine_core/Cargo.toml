@@ -14,6 +14,11 @@ borsh = { version = "1.5.7", features = ["derive"] }
 auction_core = { path = "../../crates/auction_core" }
 auction_engine_params = { path = "../params", features = ["borsh"] }
 risk_core = { path = "../risk_core", features = ["borsh"] }
+# Read by the IDL generator, linked by nothing (idl_gen/README.md).
+lee_shapes = { path = "../idl_gen/lee_shapes", optional = true }
+
+[features]
+idl = ["dep:lee_shapes"]
 
 [dev-dependencies]
 clock_core.workspace = true

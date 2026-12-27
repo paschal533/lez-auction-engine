@@ -165,7 +165,7 @@ state. One instruction is one transaction, so a refusal undoes all of it.
 - **An existing protocol token on 0.4.** The 0.4 engine creates its own, and the RFP asks for both.
 - **A liquidator bot.** The 0.4 SDK can find auctions but can't yet find positions at risk.
 - **Several collateral types and many auctions at once on 0.4.** Both are tested on v0.2.4 only.
-- **An interface description (IDL) for the 0.4 engine**, and a way to replace its admin.
+- **A way to replace the admin** of the 0.4 engine.
 - **Formal verification.** Eight Kani proofs are written and none has been run.
 
 ### Next steps
@@ -175,7 +175,7 @@ state. One instruction is one transaction, so a refusal undoes all of it.
    the price is late.
 3. Run the surplus auction, the debt auction and the protections on the public testnet, and publish the program
    addresses.
-4. Generate the IDL, then move the core module, the command line tool and the app to 0.4.
+4. Move the core module, the command line tool and the app to 0.4.
 5. Build private liquidation and settlement, and make the proofs faster.
 6. Test two collateral types and many auctions at once on 0.4.
 7. Build the liquidator bot and support an existing protocol token.
@@ -229,7 +229,7 @@ The table is counted from the source, and CI fails if it goes out of date.
 <!-- test-counts:begin -->
 | Area | Tests |
 |---|---:|
-| 0.4 engine (v04/) | 1063 |
+| 0.4 engine (v04/) | 1070 |
 | v0.2.4 programs | 851 |
 | Shared crates | 353 |
 | CLI | 87 |
@@ -237,7 +237,7 @@ The table is counted from the source, and CI fails if it goes out of date.
 | Basecamp QML | 165 |
 | Core module C++ | 51 |
 | Python tooling | 118 |
-| **Total** | 2696 |
+| **Total** | 2703 |
 <!-- test-counts:end -->
 
 424 of the v0.2.4 tests are Logos's own and came with the programs we vendored. The eight Kani proofs are counted here
@@ -263,7 +263,7 @@ case we could build used 18.5 %. Every row is in [v04/CYCLES.md](v04/CYCLES.md).
 | **Rust** | 1.98.1 | 1.94.0 |
 | **risc0** | 3.1.0 | 3.0.5 |
 | **Logos programs** (`lez-programs`) | `1bcbaa2`, token and patched stablecoin | `64c01210`, vendored |
-| **SPEL** | Not used yet | `1ef0500f` |
+| **SPEL** | `v0.8.1`, for the [interface description](v04/idl_gen/README.md) | `1ef0500f` |
 | **`lez_core`** | Not used, the SDK signs with LEZ's own wallet crate | 0.4.1 |
 
 The [dependencies page](docs/dependencies.md) says what happens if one of them is late or changes, and where each
@@ -290,8 +290,8 @@ interface is isolated.
   [state machine](docs/architecture/core.md), [arithmetic](docs/architecture/math.md),
   [stablecoin hooks](docs/architecture/hooks.md), [parameters](docs/architecture/f8-parameters.md),
   [refusal codes](docs/architecture/refusal-codes.md), [design log](docs/design-log.md)
-- **Clients.** [0.4 SDK](v04/README.md), [v0.2.4 SDK](docs/architecture/sdk.md), [command line tool](cli/README.md),
-  [Basecamp app](docs/architecture/basecamp-app.md)
+- **Clients.** [0.4 SDK](v04/README.md), [0.4 interface description](v04/idl_gen/README.md),
+  [v0.2.4 SDK](docs/architecture/sdk.md), [command line tool](cli/README.md), [Basecamp app](docs/architecture/basecamp-app.md)
 - **Running it.** [Demo](DEMO.md), [local network](docs/architecture/localnet.md),
   [0.4 testnet](docs/architecture/testnet-v04.md), [legacy testnet](docs/architecture/testnet-legacy.md),
   [deployments](DEPLOYMENTS.md), [CI](docs/architecture/ci.md)

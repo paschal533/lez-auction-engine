@@ -2914,3 +2914,35 @@ All on 2026-12-26, on one Linux machine with four cores, against a standalone LE
 Asked for by the owner on 2026-12-26. The engine was not changed. Builds on ADR-089, ADR-092 and ADR-095.
 
 ---
+
+## ADR-097: The 0.4 IDL Comes From SPEL v0.8.1, Read From the Core Crate and Checked Against the Engine's Own Types (Design Note Task 15)
+
+**Context**
+RFP-014 asks for an IDL made with SPEL. The v0.2.4 engine has one. For 0.4 it waited for a SPEL that supports LEZ v0.4.1. SPEL v0.8.1 (2026-12-04) does. It has retired the guest framework, so a program is written against `lee_core` directly, as ours is, and the IDL is read from the source of the program's core crate. Its format (version 2) lists messages, state types, events and types. It names no accounts, because on the actor model the caller chooses them.
+
+**Options**
+- (A) Ask everyone who changes a message to install the `spel` tool and run it by hand.
+- (B) A small crate, `v04/idl_gen`, that calls SPEL's own generator as a library, and a test that compares the result with the committed file. Chosen.
+- (C) Write the generator ourselves. SPEL's is the format's reference, so a second one could only disagree with it.
+
+**Decision**
+(B). `v04/idl/auction_engine-idl.json` is generated and committed.
+- **One message enum, all of it.** SPEL suggests leaving a program's internal messages out. Ours share one enum with the ones a transaction sends, and a tag is the position in that enum, so all 54 are listed. A client sends 21 of them, and a test pins which.
+- **Seven state types.** Each kind of actor holds its own struct, told apart by an 8-byte tag at its start.
+- **`Actor`.** SPEL v0.8.1 has no name for `lee_core`'s `Actor` and reads types only from `path` dependencies. `v04/idl_gen/lee_shapes` holds a copy it can read, with a test that both encode the same. `engine_core` names it as an optional dependency that no build turns on.
+- **No events.** The engine sends none, so none are listed.
+
+**Evidence**
+On 2026-12-27, on one Linux machine.
+- For each of the 54 messages and 7 states, 200 random values were written from the IDL alone. The engine's own types read every one and wrote the same bytes back.
+- The two argument structs with hand-written encodings are checked field by field, by name.
+- Trying to break it: a field of the wrong width in the IDL fails two tests, and two swapped fields in a hand-written encoding fail the test by name.
+- All eleven programs of the workspace, built before and after the change on one machine, are the same byte for byte.
+
+**What this does not show**
+- Nobody has built a client from this IDL yet. SPEL's own client generator is not ported to 0.4, and `spel send` was not run against the engine.
+
+**Status**
+Asked for by the owner on 2026-12-27. The engine was not changed.
+
+---

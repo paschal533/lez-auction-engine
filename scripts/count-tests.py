@@ -10,7 +10,8 @@ usage: count-tests.py [--root DIR] [--markdown] [--check FILE]
 Each Rust fn is counted once, by its attribute: #[test], #[tokio::test] (any #[path::test]) go to the
 area of their directory (v04/, programs/, crates/, cli/, fuzz/); #[kani::proof] goes to fuzz_kani
 wherever it is. Rust files elsewhere (tools/, spikes/) are not counted. QML: `function test_` in
-apps/**/tests/qml/*.qml. C++: LOGOS_TEST( / TEST( / `void test` in modules/**/tests. Python: `def test_`
+apps/**/tests/qml/*.qml. C++: LOGOS_TEST( / TEST( / `void test` in modules/**/tests
+and v04/module/tests. Python: `def test_`
 in scripts/tests/*.py. Directories named target, node_modules, .git, corpus, artifacts, .superpowers
 are skipped.
 """
@@ -115,7 +116,8 @@ def count(root):
                 counts[area] += hits(RUST_TEST, full, True)
         elif rel.endswith(".qml") and parts[0] == "apps" and "tests" in parts and parts[-2] == "qml":
             counts["qml"] += hits(QML_TEST, full)
-        elif rel.endswith((".cpp", ".cc", ".h")) and parts[0] == "modules" and "tests" in parts[:-1]:
+        elif rel.endswith((".cpp", ".cc", ".h")) and "tests" in parts[:-1] \
+                and (parts[0] == "modules" or parts[:2] == ["v04", "module"]):
             counts["cpp"] += hits(CPP_TEST, full)
         elif rel.endswith(".py") and rel.startswith("scripts/tests/") and len(parts) == 3:
             counts["python"] += hits(PY_TEST, full)

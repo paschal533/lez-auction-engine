@@ -92,7 +92,9 @@ class CountTest(unittest.TestCase):
     def test_cpp_macros(self):
         self.write("modules/m/tests/a_test.cpp", "LOGOS_TEST(one) {}\nLOGOS_TEST(two) {}\n")
         self.write("modules/m/tests/harness.h", "#define LOGOS_TEST(name) void name()\n")
-        self.assertEqual(ct.count(self.root)["cpp"], 2)
+        self.write("v04/module/tests/b_test.cpp", "LOGOS_TEST(three) {}\n")
+        self.write("v04/engine/tests/c_test.cpp", "LOGOS_TEST(elsewhere) {}\n")
+        self.assertEqual(ct.count(self.root)["cpp"], 3)
 
     def test_check_detects_stale_block(self):
         fresh = ct.markdown(ct.count(self.root))

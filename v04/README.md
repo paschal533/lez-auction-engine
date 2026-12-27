@@ -3,7 +3,7 @@
 A separate cargo workspace (the root one, on LEZ v0.2.4, lists `v04` in `exclude`). Design:
 [`docs/v04-port-design.md`](../docs/v04-port-design.md); plans: Plan 5 (the liquidation slice), Plan 6
 (holdings per owner and definition, system auctions and solvency), Plans 9 to 11 (Tier 2), Plan 13 (the
-re-port from LEZ v0.4.0-rc1 to v0.4.1), Plan 14 (the private bid); decisions: ADR-056 to ADR-094 in
+re-port from LEZ v0.4.0-rc1 to v0.4.1), Plan 14 (the private bid); decisions: ADR-056 to ADR-098 in
 [`docs/design-log.md`](../docs/design-log.md) (the v0.4.1 port: ADR-083 to ADR-085; the private bid: ADR-087,
 ADR-093, ADR-094).
 
@@ -19,6 +19,8 @@ ADR-093, ADR-094).
 | `sdk/examples/slice.rs` | the slice end to end on a live sequencer |
 | `sdk/examples/system.rs` | `settle_debt`, one debt auction, one surplus auction and `check_solvency` on a live sequencer |
 | `sdk/examples/tier2.rs`, `sdk/examples/private.rs`, `sdk/examples/direct.rs` | the Tier 2 steps, the private bid, and the private bid in one transaction, on a live sequencer |
+| `auction_ffi` | the library behind the clients, with a C interface: reads, quotes and plans, never signs ([client-v04.md](../docs/architecture/client-v04.md)) |
+| `module` | the Logos core module on top of it, built with Nix; it sends through `lez_core` 0.8.1 with its signing fix |
 | `upstream_host_tests` | a crate outside this workspace that builds the patched Logos stablecoin: the engine's tests against it, in-process, and its live examples (`logos`, `logos_system`, `logos_private`) |
 | `scripts/e2e.sh` | standalone sequencer, deploy, run the examples |
 | `CYCLES.md` | cycles and fees per instruction |
@@ -70,7 +72,7 @@ estimate; not re-timed since the delay stage was added; the private stage took 8
 
 ```bash
 v04/scripts/e2e.sh              # from the repository root; or in stages: up, deploy, slice, system, tier2, private, direct,
-                                # logos, logos-system, logos-average, logos-private, logos-direct, down
+                                # logos, logos-system, logos-average, logos-private, logos-direct, clients, down
 ```
 
 `e2e.sh` builds (or reuses) LEZ v0.4.1's `sequencer_service` (standalone) and `wallet`, builds the
@@ -85,6 +87,11 @@ run, ADR-085), runs
 `$E2E_HOME/programs.env`) but not the slice: the system example derives its keys from `RUN_TAG` + `/system`,
 so it creates its own token definitions, oracle, mock-host params and engine config on the same deployed
 programs.
+
+The `clients` stage checks nothing by itself, so `all` leaves it out. After `up` and `deploy` it sets up a network that
+the clients can be used on: an engine, three positions and funded accounts, imported into the wallet under their names.
+It writes `$E2E_HOME/clients/deployment.json`, the file the core module reads
+([client-v04.md](../docs/architecture/client-v04.md)).
 
 The `private` stage (`cargo run -p sdk --features session --example private`, ADR-093) runs the private
 bid through the SDK on the Logos token: a holder shields native money and stablecoin into a private account

@@ -1946,6 +1946,7 @@ dependencies = [
  "borsh",
  "clock_core",
  "lee_core",
+ "lee_shapes",
  "mock_host_core",
  "proptest",
  "risk_core",
@@ -2928,6 +2929,18 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "b9e0384b61958566e926dc50660321d12159025e767c18e043daf26b70104c39"
 
 [[package]]
+name = "idl_gen"
+version = "0.1.0"
+dependencies = [
+ "auction_engine_params",
+ "borsh",
+ "engine_core",
+ "lee_core",
+ "serde_json",
+ "spel-framework-core",
+]
+
+[[package]]
 name = "idna"
 version = "1.1.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -3562,6 +3575,14 @@ dependencies = [
  "serde",
  "serde_with",
  "thiserror 2.0.18",
+]
+
+[[package]]
+name = "lee_shapes"
+version = "0.1.0"
+dependencies = [
+ "borsh",
+ "lee_core",
 ]
 
 [[package]]
@@ -7507,6 +7528,24 @@ dependencies = [
  "log",
  "rand 0.8.6",
  "sha1",
+]
+
+[[package]]
+name = "spel-framework-core"
+version = "0.8.1"
+source = "git+https://github.com/logos-co/spel.git?tag=v0.8.1#2258072f167dbde78ce0d5566bcc5b06ed8b4675"
+dependencies = [
+ "base58",
+ "borsh",
+ "lee_core",
+ "proc-macro2",
+ "quote",
+ "serde",
+ "serde_json",
+ "sha2 0.10.9",
+ "syn 2.0.117",
+ "thiserror 1.0.69",
+ "toml",
 ]
 
 [[package]]

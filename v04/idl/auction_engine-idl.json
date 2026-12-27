@@ -1,0 +1,3136 @@
+{
+  "version": "2",
+  "name": "auction_engine",
+  "messages": [
+    {
+      "name": "Init",
+      "tag": 0,
+      "docs": "0. Creates the config at the config actor, then `Accounting` and the protocol token's\n   definition `(protocol_def(E, K), T)`, mint authority `(K, T)`, its genesis supply sent to\n   `protocol_genesis.to` (none without a genesis). The config names that definition only\n   while `params.protocol_token_enabled`; `ref_oracle` fills the reference-oracle slot,\n   present iff `params.ref_oracle_enabled`. `ext` is the engine's reference-oracle and\n   relist parameters (Plan 10, R10-1). `clock_granularity_ms` is the step the clock's\n   timestamp is read at, `1..=slack_ms + 1` (ruling R13-2). `host_kind` is which program\n   `host` is (Plan 16 step 5), appended last.",
+      "fields": [
+        {
+          "name": "salt",
+          "type": "u64"
+        },
+        {
+          "name": "params",
+          "type": {
+            "defined": "EngineParamsArgs"
+          }
+        },
+        {
+          "name": "host",
+          "type": {
+            "defined": "Actor"
+          }
+        },
+        {
+          "name": "token",
+          "type": "account_id"
+        },
+        {
+          "name": "stable_def",
+          "type": "account_id"
+        },
+        {
+          "name": "oracle",
+          "type": {
+            "defined": "Actor"
+          }
+        },
+        {
+          "name": "clock",
+          "type": {
+            "defined": "Actor"
+          }
+        },
+        {
+          "name": "slack_ms",
+          "type": "u64"
+        },
+        {
+          "name": "ref_oracle",
+          "type": {
+            "option": {
+              "defined": "Actor"
+            }
+          }
+        },
+        {
+          "name": "protocol_genesis",
+          "type": {
+            "option": {
+              "defined": "ProtocolGenesis"
+            }
+          }
+        },
+        {
+          "name": "ext",
+          "type": {
+            "defined": "EngineExtArgs"
+          }
+        },
+        {
+          "name": "clock_granularity_ms",
+          "type": "u64"
+        },
+        {
+          "name": "host_kind",
+          "type": {
+            "defined": "HostKind"
+          }
+        }
+      ]
+    },
+    {
+      "name": "SetCollateral",
+      "tag": 1,
+      "docs": "1. Sets (or replaces) a collateral type's parameters, then observes the feed with the new\n   admin flag at the clock claim `now_ms` (row 2). `risk` is the type's Tier 2 parameters\n   (spec §3.1.6, §3.2.4), appended last.",
+      "fields": [
+        {
+          "name": "salt",
+          "type": "u64"
+        },
+        {
+          "name": "collateral_def",
+          "type": "account_id"
+        },
+        {
+          "name": "args",
+          "type": {
+            "defined": "CollateralArgs"
+          }
+        },
+        {
+          "name": "now_ms",
+          "type": "u64"
+        },
+        {
+          "name": "risk",
+          "type": {
+            "defined": "RiskArgs"
+          }
+        }
+      ]
+    },
+    {
+      "name": "Liquidate",
+      "tag": 2,
+      "docs": "2. Liquidates `position`; `nonce` is the expected auction number, `now_ms` the clock claim.",
+      "fields": [
+        {
+          "name": "config",
+          "type": "account_id"
+        },
+        {
+          "name": "collateral_def",
+          "type": "account_id"
+        },
+        {
+          "name": "position",
+          "type": "account_id"
+        },
+        {
+          "name": "nonce",
+          "type": "u64"
+        },
+        {
+          "name": "now_ms",
+          "type": "u64"
+        }
+      ]
+    },
+    {
+      "name": "Bid",
+      "tag": 3,
+      "docs": "3. A bid on the auction `(config, position, nonce)`, root at the collateral actor\n   `collateral_actor(E, config, collateral_def)`. `bidder` pays the charge from its own\n   holding `(bidder, T)`, so it must sign (rows 5-6); the collateral is paid to\n   `collateral_to`'s holding (the bidder itself, or any other account it names).",
+      "fields": [
+        {
+          "name": "bidder",
+          "type": "account_id"
+        },
+        {
+          "name": "collateral_to",
+          "type": "account_id"
+        },
+        {
+          "name": "config",
+          "type": "account_id"
+        },
+        {
+          "name": "collateral_def",
+          "type": "account_id"
+        },
+        {
+          "name": "position",
+          "type": "account_id"
+        },
+        {
+          "name": "nonce",
+          "type": "u64"
+        },
+        {
+          "name": "max_debt_in",
+          "type": "u128"
+        },
+        {
+          "name": "min_collateral_out",
+          "type": "u128"
+        },
+        {
+          "name": "now_ms",
+          "type": "u64"
+        }
+      ]
+    },
+    {
+      "name": "ClaimLeftover",
+      "tag": 4,
+      "docs": "4. The owner claims the leftover collateral of a settled auction, root at the owner's\n   proxy `(owner, E)` (row 8); it is paid to `to`'s holding (the owner itself, or any\n   other account it names), appended last.",
+      "fields": [
+        {
+          "name": "config",
+          "type": "account_id"
+        },
+        {
+          "name": "position",
+          "type": "account_id"
+        },
+        {
+          "name": "nonce",
+          "type": "u64"
+        },
+        {
+          "name": "to",
+          "type": "account_id"
+        }
+      ]
+    },
+    {
+      "name": "Seized",
+      "tag": 5,
+      "docs": "5. Host to auction: the position was seized (ruling R-P1). From the actor `(requested position, bound host program)` only.",
+      "fields": [
+        {
+          "name": "position",
+          "type": "account_id"
+        },
+        {
+          "name": "owner",
+          "type": "account_id"
+        },
+        {
+          "name": "collateral",
+          "type": "u128"
+        },
+        {
+          "name": "normalized_debt",
+          "type": "u128"
+        },
+        {
+          "name": "nominal_debt",
+          "type": "u128"
+        }
+      ]
+    },
+    {
+      "name": "LiqCtx",
+      "tag": 6,
+      "docs": "6. Collateral actor to config: observation done, the liquidation may go ahead (row 4 context).",
+      "fields": [
+        {
+          "name": "position",
+          "type": "account_id"
+        },
+        {
+          "name": "nonce",
+          "type": "u64"
+        },
+        {
+          "name": "keeper",
+          "type": "account_id"
+        },
+        {
+          "name": "now_ms",
+          "type": "u64"
+        },
+        {
+          "name": "price_ray",
+          "type": "u128",
+          "docs": "The bid price `P` (v0.2.4 `bid_price`) of this observation."
+        },
+        {
+          "name": "collateral",
+          "type": {
+            "defined": "CollateralState"
+          },
+          "docs": "The collateral actor's state after this observation."
+        },
+        {
+          "name": "min_cr_ray",
+          "type": "u128",
+          "docs": "The host's minimum collateral ratio, in RAY, of this observation (Plan 11)."
+        }
+      ]
+    },
+    {
+      "name": "Bump",
+      "tag": 7,
+      "docs": "7. Config to `position`'s record: auction number `nonce`; the record asserts\n   `nonce == count`, then increments.",
+      "fields": [
+        {
+          "name": "position",
+          "type": "account_id"
+        },
+        {
+          "name": "nonce",
+          "type": "u64"
+        }
+      ]
+    },
+    {
+      "name": "Open",
+      "tag": 8,
+      "docs": "8. Config to auction (empty state): creates it in `AwaitingSeize`, bound to `host`, with\n   what the host's `Seized` report is quoted against.",
+      "fields": [
+        {
+          "name": "position",
+          "type": "account_id"
+        },
+        {
+          "name": "nonce",
+          "type": "u64"
+        },
+        {
+          "name": "keeper",
+          "type": "account_id"
+        },
+        {
+          "name": "host",
+          "type": {
+            "defined": "Actor"
+          }
+        },
+        {
+          "name": "token",
+          "type": "account_id"
+        },
+        {
+          "name": "stable_def",
+          "type": "account_id"
+        },
+        {
+          "name": "now_ms",
+          "type": "u64"
+        },
+        {
+          "name": "price_ray",
+          "type": "u128"
+        },
+        {
+          "name": "collateral",
+          "type": {
+            "defined": "CollateralState"
+          }
+        },
+        {
+          "name": "global_cap",
+          "type": "u128"
+        },
+        {
+          "name": "global_reserved",
+          "type": "u128"
+        },
+        {
+          "name": "min_cr_ray",
+          "type": "u128",
+          "docs": "The host's minimum collateral ratio, in RAY, of this observation (Plan 11)."
+        }
+      ]
+    },
+    {
+      "name": "Reserve",
+      "tag": 9,
+      "docs": "9. Auction to collateral actor and config: reserve `amount` of cap for the auction.",
+      "fields": [
+        {
+          "name": "position",
+          "type": "account_id"
+        },
+        {
+          "name": "nonce",
+          "type": "u64"
+        },
+        {
+          "name": "amount",
+          "type": "u128"
+        }
+      ]
+    },
+    {
+      "name": "Release",
+      "tag": 10,
+      "docs": "10. Auction to collateral actor and config: release `amount` of cap at chain end.\n    `shortfall` is the debt this auction's chain end booked as unbacked; the collateral\n    actor adds it to its per-type ledger, the config ignores it.",
+      "fields": [
+        {
+          "name": "position",
+          "type": "account_id"
+        },
+        {
+          "name": "nonce",
+          "type": "u64"
+        },
+        {
+          "name": "amount",
+          "type": "u128"
+        },
+        {
+          "name": "shortfall",
+          "type": "u128"
+        }
+      ]
+    },
+    {
+      "name": "Settled",
+      "tag": 11,
+      "docs": "11. Auction to accounting `accounting_actor(E, config)`: the auction `(config, position,\n    nonce)` settled with these cumulative totals and this chain end (v0.2.4\n    `record_settled`).",
+      "fields": [
+        {
+          "name": "config",
+          "type": "account_id"
+        },
+        {
+          "name": "position",
+          "type": "account_id"
+        },
+        {
+          "name": "nonce",
+          "type": "u64"
+        },
+        {
+          "name": "debt_raised",
+          "type": "u128"
+        },
+        {
+          "name": "penalty_raised",
+          "type": "u128"
+        },
+        {
+          "name": "shortfall",
+          "type": "u128"
+        },
+        {
+          "name": "release",
+          "type": "u128"
+        },
+        {
+          "name": "leftover",
+          "type": "u128"
+        }
+      ]
+    },
+    {
+      "name": "Finish",
+      "tag": 12,
+      "docs": "12. Sentinel, the last message of a liquidation: the conversation must have reached its end."
+    },
+    {
+      "name": "BidCtx",
+      "tag": 13,
+      "docs": "13. Collateral actor to auction: a bid with its observation context (rows 5-6): the bid\n    price `P`, the clock claim, the type's pause total after this (live) observation, and\n    the type's current `min_bid` and `chost` (v0.2.4 quotes with the current parameters).\n    `bidder` pays, `collateral_to` is paid the collateral, as in the root `Bid`.",
+      "fields": [
+        {
+          "name": "bidder",
+          "type": "account_id"
+        },
+        {
+          "name": "collateral_to",
+          "type": "account_id"
+        },
+        {
+          "name": "position",
+          "type": "account_id"
+        },
+        {
+          "name": "nonce",
+          "type": "u64"
+        },
+        {
+          "name": "max_debt_in",
+          "type": "u128"
+        },
+        {
+          "name": "min_collateral_out",
+          "type": "u128"
+        },
+        {
+          "name": "price_ray",
+          "type": "u128"
+        },
+        {
+          "name": "now_ms",
+          "type": "u64"
+        },
+        {
+          "name": "paused_total_ms",
+          "type": "u64"
+        },
+        {
+          "name": "min_bid",
+          "type": "u128"
+        },
+        {
+          "name": "chost",
+          "type": "u128"
+        },
+        {
+          "name": "paused_since_ms",
+          "type": {
+            "option": "u64"
+          },
+          "docs": "The open pause clock of a D4 fallback bid (spec §3.2.3); `None` for a live bid."
+        },
+        {
+          "name": "fallback",
+          "type": "bool",
+          "docs": "Whether the price is the D4 fallback price (spec §3.2.3)."
+        }
+      ]
+    },
+    {
+      "name": "Proceed",
+      "tag": 14,
+      "docs": "14. Sentinel of the Read block: the replies are in, consume them."
+    },
+    {
+      "name": "Configure",
+      "tag": 15,
+      "docs": "15. Config to collateral actor (COLL seed): writes the validated `SetCollateral` with the\n    config's observe context, and sends nothing; `Observe` follows unseeded. On an\n    existing type a change that loosens anything (spec §3.8) is not written but queued in\n    the type's slot, due at the claim `now_ms` (checked by the `Observe` that follows) plus\n    `ctx.slack_ms` plus the config's `loosen_delay_ms` (`now_ms` and `loosen_delay_ms`\n    appended last).",
+      "fields": [
+        {
+          "name": "collateral_def",
+          "type": "account_id"
+        },
+        {
+          "name": "args",
+          "type": {
+            "defined": "CollateralArgs"
+          }
+        },
+        {
+          "name": "ctx",
+          "type": {
+            "defined": "ObserveCtx"
+          }
+        },
+        {
+          "name": "risk",
+          "type": {
+            "defined": "RiskArgs"
+          },
+          "docs": "The validated `SetCollateral` risk parameters (Plan 9 ruling R9-4)."
+        },
+        {
+          "name": "now_ms",
+          "type": "u64"
+        },
+        {
+          "name": "loosen_delay_ms",
+          "type": "u64"
+        }
+      ]
+    },
+    {
+      "name": "Probe",
+      "tag": 16,
+      "docs": "16. A seeded probe (ruling R-8b, kept by R13-7): its handler only asserts the receiver\n    holds a `kind` state and sends nothing, so an absent PDA fails with the engine's own\n    error. The real message follows it unseeded, as its next sibling. (LEZ v0.4.1\n    inherits no grant, so R-8b's reason is gone; the probes keep the conversations and\n    refusal texts unchanged.)",
+      "fields": [
+        {
+          "name": "kind",
+          "type": {
+            "defined": "ProbeKind"
+          }
+        }
+      ]
+    },
+    {
+      "name": "InitReads",
+      "tag": 17,
+      "docs": "17. After the seeded `Init` created the config: proxy to config, the config's reads and\n    the accounting's creation; config to accounting (ACCT seed), the creation itself."
+    },
+    {
+      "name": "Observe",
+      "tag": 18,
+      "docs": "18. After the seeded `Configure` wrote the parameters: config to collateral actor, observe\n    at the clock claim `now_ms`.",
+      "fields": [
+        {
+          "name": "now_ms",
+          "type": "u64"
+        }
+      ]
+    },
+    {
+      "name": "SettleEmpty",
+      "tag": 19,
+      "docs": "19. Root at the config `K = (config, E)`, permissionless (row 7; v0.2.4 `settle_empty`):\n    settles the auction `(config, position, nonce)` whose lot is empty. `K` sends a seeded\n    `Probe { Auction }`, then this message unseeded to the auction, which accepts it only\n    from `K` and ends with the same `Settled` / `Release` tail as a bid's chain end.",
+      "fields": [
+        {
+          "name": "config",
+          "type": "account_id"
+        },
+        {
+          "name": "position",
+          "type": "account_id"
+        },
+        {
+          "name": "nonce",
+          "type": "u64"
+        }
+      ]
+    },
+    {
+      "name": "SetEngineParams",
+      "tag": 20,
+      "docs": "20. Root at the admin's proxy (row 1; v0.2.4 `set_engine_params`): a seeded\n    `Probe { Config }`, then this message unseeded to the config, which validates and writes\n    the parameters, then asks the collateral actor of its recorded type (if any, behind a\n    seeded `Probe { Collateral }`) for `AssertCapAtMost`, and, if the protocol token, the\n    reference oracle or the system parameters change, the accounting for\n    `AssertSystemIdle`. The actors fixed at `Init` are not settable; `slack_ms` is, by\n    [`EngineMsg::SetSlack`]. `ext` replaces the engine's reference-oracle and relist\n    parameters; a change of `ext.ref_scale` is a locked-field change (R10-5).\n    A change that loosens anything (spec §3.8) is not written: it waits `loosen_delay_ms`\n    in the config's pending slot, due at the clock-checked claim `now_ms` (appended last)\n    plus the slack plus the delay, and sends no assertion; only\n    `protocol_token_ref_price` is written now.",
+      "fields": [
+        {
+          "name": "salt",
+          "type": "u64"
+        },
+        {
+          "name": "params",
+          "type": {
+            "defined": "EngineParamsArgs"
+          }
+        },
+        {
+          "name": "ref_oracle",
+          "type": {
+            "option": {
+              "defined": "Actor"
+            }
+          }
+        },
+        {
+          "name": "ext",
+          "type": {
+            "defined": "EngineExtArgs"
+          }
+        },
+        {
+          "name": "now_ms",
+          "type": "u64"
+        }
+      ]
+    },
+    {
+      "name": "ObserveFeed",
+      "tag": 21,
+      "docs": "21. Root at `collateral_actor(E, config, collateral_def)`, permissionless (row 3; v0.2.4\n    `observe_feed`): observes the feed at the clock claim `now_ms` and records the pause\n    clock; a stale feed is recorded, not refused.",
+      "fields": [
+        {
+          "name": "config",
+          "type": "account_id"
+        },
+        {
+          "name": "collateral_def",
+          "type": "account_id"
+        },
+        {
+          "name": "now_ms",
+          "type": "u64"
+        }
+      ]
+    },
+    {
+      "name": "AssertCapAtMost",
+      "tag": 22,
+      "docs": "22. Config to collateral actor: the type's cap must not exceed `global_cap`\n    (`TypeCapAboveGlobal`). Sends nothing.",
+      "fields": [
+        {
+          "name": "global_cap",
+          "type": "u128"
+        }
+      ]
+    },
+    {
+      "name": "AssertSystemIdle",
+      "tag": 23,
+      "docs": "23. Config to accounting: no surplus or debt auction may be live\n    (`ProtocolTokenLocked`). Sends nothing."
+    },
+    {
+      "name": "SettleDebt",
+      "tag": 24,
+      "docs": "24. Root at the config `K = (config, E)`, permissionless (row 9; v0.2.4 `settle_debt`):\n    `K` sends `System { SettleDebt }` to its accounting, which reads the buffer and burns\n    `min(amount, buffer, unbacked - debt_on_auction)` from it.",
+      "fields": [
+        {
+          "name": "config",
+          "type": "account_id"
+        },
+        {
+          "name": "amount",
+          "type": "u128"
+        }
+      ]
+    },
+    {
+      "name": "System",
+      "tag": 25,
+      "docs": "25. Config to its accounting `accounting_actor(E, config)`: run `op` with the config's\n    context at the clock claim `now_ms` (checked by `K` against the clock's reading,\n    ADR-083, for every op but `SettleDebt`). The accounting reads the buffer (and the\n    reference oracle), then acts at `Proceed`.",
+      "fields": [
+        {
+          "name": "op",
+          "type": {
+            "defined": "SystemOp"
+          }
+        },
+        {
+          "name": "now_ms",
+          "type": "u64"
+        },
+        {
+          "name": "ctx",
+          "type": {
+            "defined": "SystemCtx"
+          }
+        }
+      ]
+    },
+    {
+      "name": "StartSurplus",
+      "tag": 26,
+      "docs": "26. Root at the config `K`, permissionless (row 10; v0.2.4 `start_surplus_auction`): `K`\n    reads the clock to check the claim (ADR-083) and sends\n    `System { StartSurplus { nonce } }` to its accounting, which reads the buffer (and the\n    reference oracle), settles, moves the lot into the auction's vault and opens\n    `surplus_actor(E, config, nonce)`.",
+      "fields": [
+        {
+          "name": "config",
+          "type": "account_id"
+        },
+        {
+          "name": "nonce",
+          "type": "u64"
+        },
+        {
+          "name": "now_ms",
+          "type": "u64"
+        }
+      ]
+    },
+    {
+      "name": "TakeSurplus",
+      "tag": 27,
+      "docs": "27. Root at `K` (row 11; v0.2.4 `take_surplus`): `taker` pays protocol tokens from its own\n    holding (so it signs) for up to `amount_coin` stablecoin, paid to `coin_to`'s holding\n    (the taker itself, or any other account it names). `K` reads the clock to check the\n    claim (ADR-083), probes the auction and sends it `SurplusTake`.",
+      "fields": [
+        {
+          "name": "taker",
+          "type": "account_id"
+        },
+        {
+          "name": "coin_to",
+          "type": "account_id"
+        },
+        {
+          "name": "config",
+          "type": "account_id"
+        },
+        {
+          "name": "nonce",
+          "type": "u64"
+        },
+        {
+          "name": "amount_coin",
+          "type": "u128"
+        },
+        {
+          "name": "max_protocol_in",
+          "type": "u128"
+        },
+        {
+          "name": "now_ms",
+          "type": "u64"
+        }
+      ]
+    },
+    {
+      "name": "CloseSurplus",
+      "tag": 28,
+      "docs": "28. Root at `K`, permissionless (row 12; v0.2.4 `close_surplus_auction`): after the TTL\n    the vault's whole balance returns to the buffer. `K` reads the clock to check the\n    claim (ADR-083), probes the auction and sends it `SurplusClose`.",
+      "fields": [
+        {
+          "name": "config",
+          "type": "account_id"
+        },
+        {
+          "name": "nonce",
+          "type": "u64"
+        },
+        {
+          "name": "now_ms",
+          "type": "u64"
+        }
+      ]
+    },
+    {
+      "name": "SurplusOpen",
+      "tag": 29,
+      "docs": "29. Accounting to `surplus_actor(E, config, nonce)` (SURP seed, empty state; a leaf):\n    creates the live auction.",
+      "fields": [
+        {
+          "name": "config",
+          "type": "account_id"
+        },
+        {
+          "name": "nonce",
+          "type": "u64"
+        },
+        {
+          "name": "lot",
+          "type": "u128"
+        },
+        {
+          "name": "start_ms",
+          "type": "u64"
+        },
+        {
+          "name": "ref_ray",
+          "type": "u128"
+        }
+      ]
+    },
+    {
+      "name": "SurplusTake",
+      "tag": 30,
+      "docs": "30. Config to its surplus auction: a take with the config's context; `taker` pays,\n    `coin_to` is paid the stablecoin, as in the root `TakeSurplus`.",
+      "fields": [
+        {
+          "name": "taker",
+          "type": "account_id"
+        },
+        {
+          "name": "coin_to",
+          "type": "account_id"
+        },
+        {
+          "name": "amount_coin",
+          "type": "u128"
+        },
+        {
+          "name": "max_protocol_in",
+          "type": "u128"
+        },
+        {
+          "name": "now_ms",
+          "type": "u64"
+        },
+        {
+          "name": "ctx",
+          "type": {
+            "defined": "SystemCtx"
+          }
+        }
+      ]
+    },
+    {
+      "name": "SurplusClose",
+      "tag": 31,
+      "docs": "31. Config to its surplus auction: a close with the config's context.",
+      "fields": [
+        {
+          "name": "now_ms",
+          "type": "u64"
+        },
+        {
+          "name": "ctx",
+          "type": {
+            "defined": "SystemCtx"
+          }
+        }
+      ]
+    },
+    {
+      "name": "SurplusTaken",
+      "tag": 32,
+      "docs": "32. Surplus auction to its accounting: `protocol_burned` burned; `ended` if the lot is\n    gone.",
+      "fields": [
+        {
+          "name": "config",
+          "type": "account_id"
+        },
+        {
+          "name": "nonce",
+          "type": "u64"
+        },
+        {
+          "name": "protocol_burned",
+          "type": "u128"
+        },
+        {
+          "name": "ended",
+          "type": "bool"
+        },
+        {
+          "name": "now_ms",
+          "type": "u64"
+        }
+      ]
+    },
+    {
+      "name": "SurplusReturned",
+      "tag": 33,
+      "docs": "33. Surplus auction to its accounting: closed, `amount` returned to the buffer.",
+      "fields": [
+        {
+          "name": "config",
+          "type": "account_id"
+        },
+        {
+          "name": "nonce",
+          "type": "u64"
+        },
+        {
+          "name": "amount",
+          "type": "u128"
+        },
+        {
+          "name": "now_ms",
+          "type": "u64"
+        }
+      ]
+    },
+    {
+      "name": "StartDebt",
+      "tag": 34,
+      "docs": "34. Root at `K`, permissionless (row 13; v0.2.4 `start_debt_auction`): `K` reads the\n    clock to check the claim (ADR-083) and sends `System { StartDebt { nonce } }`; the\n    accounting reads the buffer (and the reference oracle), settles, reserves the lot and\n    opens `debt_actor(E, K, nonce)`.",
+      "fields": [
+        {
+          "name": "config",
+          "type": "account_id"
+        },
+        {
+          "name": "nonce",
+          "type": "u64"
+        },
+        {
+          "name": "now_ms",
+          "type": "u64"
+        }
+      ]
+    },
+    {
+      "name": "TakeDebt",
+      "tag": 35,
+      "docs": "35. Root at `K` (row 14; v0.2.4 `take_debt`): `taker` burns up to `amount_coin` of its own\n    stablecoin (so it signs) for at least `min_protocol_out` freshly minted protocol tokens,\n    minted to `protocol_to`'s holding (the taker itself, or any other account it names).",
+      "fields": [
+        {
+          "name": "taker",
+          "type": "account_id"
+        },
+        {
+          "name": "protocol_to",
+          "type": "account_id"
+        },
+        {
+          "name": "config",
+          "type": "account_id"
+        },
+        {
+          "name": "nonce",
+          "type": "u64"
+        },
+        {
+          "name": "amount_coin",
+          "type": "u128"
+        },
+        {
+          "name": "min_protocol_out",
+          "type": "u128"
+        },
+        {
+          "name": "now_ms",
+          "type": "u64"
+        }
+      ]
+    },
+    {
+      "name": "CloseDebt",
+      "tag": 36,
+      "docs": "36. Root at `K`, permissionless (row 15; v0.2.4 `close_debt_auction`): after the TTL the\n    untaken lot's reservation is released.",
+      "fields": [
+        {
+          "name": "config",
+          "type": "account_id"
+        },
+        {
+          "name": "nonce",
+          "type": "u64"
+        },
+        {
+          "name": "now_ms",
+          "type": "u64"
+        }
+      ]
+    },
+    {
+      "name": "DebtOpen",
+      "tag": 37,
+      "docs": "37. Accounting to `debt_actor(E, config, nonce)` (DEBT seed, empty state; a leaf).",
+      "fields": [
+        {
+          "name": "config",
+          "type": "account_id"
+        },
+        {
+          "name": "nonce",
+          "type": "u64"
+        },
+        {
+          "name": "lot",
+          "type": "u128"
+        },
+        {
+          "name": "start_amount",
+          "type": "u128"
+        },
+        {
+          "name": "start_ms",
+          "type": "u64"
+        }
+      ]
+    },
+    {
+      "name": "DebtTake",
+      "tag": 38,
+      "docs": "38. Config to its debt auction: a take with the config's context; `taker` pays,\n    `protocol_to` is minted the protocol tokens, as in the root `TakeDebt`.",
+      "fields": [
+        {
+          "name": "taker",
+          "type": "account_id"
+        },
+        {
+          "name": "protocol_to",
+          "type": "account_id"
+        },
+        {
+          "name": "amount_coin",
+          "type": "u128"
+        },
+        {
+          "name": "min_protocol_out",
+          "type": "u128"
+        },
+        {
+          "name": "now_ms",
+          "type": "u64"
+        },
+        {
+          "name": "ctx",
+          "type": {
+            "defined": "SystemCtx"
+          }
+        }
+      ]
+    },
+    {
+      "name": "DebtClose",
+      "tag": 39,
+      "docs": "39. Config to its debt auction: a close with the config's context.",
+      "fields": [
+        {
+          "name": "now_ms",
+          "type": "u64"
+        },
+        {
+          "name": "ctx",
+          "type": {
+            "defined": "SystemCtx"
+          }
+        }
+      ]
+    },
+    {
+      "name": "DebtTaken",
+      "tag": 40,
+      "docs": "40. Debt auction to its accounting: `filled` burned, `minted` minted; `ended` if the lot\n    is gone.",
+      "fields": [
+        {
+          "name": "config",
+          "type": "account_id"
+        },
+        {
+          "name": "nonce",
+          "type": "u64"
+        },
+        {
+          "name": "filled",
+          "type": "u128"
+        },
+        {
+          "name": "minted",
+          "type": "u128"
+        },
+        {
+          "name": "ended",
+          "type": "bool"
+        },
+        {
+          "name": "now_ms",
+          "type": "u64"
+        },
+        {
+          "name": "mint_bucket_cap",
+          "type": "u128",
+          "docs": "The mint bucket's capacity from the config's engine parameters (spec 3.7); 0 = off."
+        },
+        {
+          "name": "mint_bucket_period_ms",
+          "type": "u64",
+          "docs": "The mint bucket's refill period, ms."
+        }
+      ]
+    },
+    {
+      "name": "DebtClosed",
+      "tag": 41,
+      "docs": "41. Debt auction to its accounting: closed, `lot_left` released.",
+      "fields": [
+        {
+          "name": "config",
+          "type": "account_id"
+        },
+        {
+          "name": "nonce",
+          "type": "u64"
+        },
+        {
+          "name": "lot_left",
+          "type": "u128"
+        },
+        {
+          "name": "now_ms",
+          "type": "u64"
+        }
+      ]
+    },
+    {
+      "name": "Mint",
+      "tag": 42,
+      "docs": "42. Debt auction `nonce` to its config: mint `amount` to `to`. `K` accepts it only from\n    `debt_actor(E, K, nonce)` and sends the token's `Mint` at `(K, T)`, the mint authority.",
+      "fields": [
+        {
+          "name": "nonce",
+          "type": "u64"
+        },
+        {
+          "name": "to",
+          "type": "account_id"
+        },
+        {
+          "name": "amount",
+          "type": "u128"
+        }
+      ]
+    },
+    {
+      "name": "CheckSolvency",
+      "tag": 43,
+      "docs": "43. Root at `K`, permissionless (row 16; v0.2.4 `check_solvency`): `K` reads the clock\n    to check the claim (ADR-083) and sends `System { CheckSolvency }`; the accounting reads\n    the buffer (and the reference oracle), settles what it can, then refuses while a debt\n    auction is live (`RecoveryInProgress`) or, on a `Freeze` decision, sends\n    [`EngineMsg::Freeze`].",
+      "fields": [
+        {
+          "name": "config",
+          "type": "account_id"
+        },
+        {
+          "name": "now_ms",
+          "type": "u64"
+        }
+      ]
+    },
+    {
+      "name": "Freeze",
+      "tag": 44,
+      "docs": "44. Accounting to its config `K`: freeze new debt at the host. `K` accepts it only from\n    `accounting_actor(E, K)` and sends `EngineFreezeNewDebt` to its bound host."
+    },
+    {
+      "name": "SetSlack",
+      "tag": 45,
+      "docs": "45. Root at the admin's proxy (ADR-064): a seeded `Probe { Config }`, then this message\n    unseeded to the config, which checks the admin and\n    [`clock_in_range`](crate::check::clock_in_range), writes `slack_ms` and\n    `clock_granularity_ms` (ruling R13-2, appended last) and sends the recorded collateral\n    actor a [`EngineMsg::SlackUpdate`], if any. The system instructions copy the new\n    values from the config at their next relay. A wider slack or a finer granularity\n    (spec §3.8) waits in the pending slot like a loosening\n    `SetEngineParams`, due at the clock-checked claim `now_ms` (appended last) plus the\n    slack in force plus the delay.",
+      "fields": [
+        {
+          "name": "salt",
+          "type": "u64"
+        },
+        {
+          "name": "slack_ms",
+          "type": "u64"
+        },
+        {
+          "name": "clock_granularity_ms",
+          "type": "u64"
+        },
+        {
+          "name": "now_ms",
+          "type": "u64"
+        }
+      ]
+    },
+    {
+      "name": "SlackUpdate",
+      "tag": 46,
+      "docs": "46. Config to its recorded collateral actor, behind a seeded `Probe { Collateral }`, from\n    `SetSlack` (ADR-064): the collateral actor accepts it only from its own config, writes\n    `ctx.slack_ms` and `ctx.clock_granularity_ms` and sends nothing. Not sent while the\n    config has no collateral type.",
+      "fields": [
+        {
+          "name": "slack_ms",
+          "type": "u64"
+        },
+        {
+          "name": "clock_granularity_ms",
+          "type": "u64"
+        }
+      ]
+    },
+    {
+      "name": "SetPauseLevel",
+      "tag": 47,
+      "docs": "47. Root at the admin's proxy (ADR-073, spec §3.2.1): a seeded `Probe { Config }`, then\n    this message unseeded to the config, which checks the admin, `level <= 3`\n    (`InvalidConfig`) and that `collateral_def` is its recorded type\n    (`WrongAccount(\"collateral_def\")`), writes `ext.system_level`, and sends the collateral\n    actor a [`EngineMsg::PauseLevelUpdate`] behind a seeded `Probe { Collateral }`, then\n    `Observe { now_ms }` unseeded so the pause clock records the change.\n    Raising the level applies at once. Lowering it under a non-zero `loosen_delay_ms` is\n    queued in the config's slot instead, due at the claim plus `slack_ms` plus the delay.",
+      "fields": [
+        {
+          "name": "salt",
+          "type": "u64"
+        },
+        {
+          "name": "collateral_def",
+          "type": "account_id"
+        },
+        {
+          "name": "level",
+          "type": "u8"
+        },
+        {
+          "name": "now_ms",
+          "type": "u64"
+        }
+      ]
+    },
+    {
+      "name": "PauseLevelUpdate",
+      "tag": 48,
+      "docs": "48. Config to its recorded collateral actor, from `SetPauseLevel`: the collateral actor\n    accepts it only from its own config, writes `ext.pause_level` and sends nothing.",
+      "fields": [
+        {
+          "name": "level",
+          "type": "u8"
+        }
+      ]
+    },
+    {
+      "name": "ApplyPending",
+      "tag": 49,
+      "docs": "49. Root at the config `K = (config, E)`, permissionless (spec §3.8): applies the change\n    waiting in `target`'s slot once due at the claim `now_ms` (`ChangeNotDue`;\n    `NoPendingChange` when empty). The claim is checked against the clock (ADR-083): for\n    an engine or slack change `K` reads the clock itself; a pause-level change and the\n    collateral slot end with the `Observe { now_ms }` whose clock read checks it, so `K`\n    reads none there. `K` re-validates the change against the config as it is now,\n    keeping its current reference price; an engine change then runs `SetEngineParams`'s\n    assertions, a slack change its `SlackUpdate`.",
+      "fields": [
+        {
+          "name": "config",
+          "type": "account_id"
+        },
+        {
+          "name": "target",
+          "type": {
+            "defined": "PendingTarget"
+          }
+        },
+        {
+          "name": "now_ms",
+          "type": "u64"
+        }
+      ]
+    },
+    {
+      "name": "CancelPending",
+      "tag": 50,
+      "docs": "50. Root at the admin's proxy: a seeded `Probe { Config }`, then this message unseeded to\n    the config, which checks the admin and empties `target`'s slot (`NoPendingChange` when\n    it is empty).",
+      "fields": [
+        {
+          "name": "salt",
+          "type": "u64"
+        },
+        {
+          "name": "target",
+          "type": {
+            "defined": "PendingTarget"
+          }
+        }
+      ]
+    },
+    {
+      "name": "CollateralPending",
+      "tag": 51,
+      "docs": "51. Config to its recorded collateral actor, behind a seeded `Probe { Collateral }`, from\n    `ApplyPending` / `CancelPending` with the collateral target: the collateral actor\n    accepts it only from its own config and applies (due at `now_ms`, re-validated against\n    `global_cap`) or empties its slot (`NoPendingChange` when empty). Sends nothing; an\n    apply is followed by the config's `Observe { now_ms }`, which checks the claim.",
+      "fields": [
+        {
+          "name": "op",
+          "type": {
+            "defined": "CollateralPendingOp"
+          }
+        }
+      ]
+    },
+    {
+      "name": "AcceptHostOracle",
+      "tag": 52,
+      "docs": "52. Root at the admin's proxy (ADR-092, decision D2 as ruled): a seeded\n    `Probe { Config }`, then this message unseeded to the config, which checks the admin\n    and that its host kind takes an oracle change (`InvalidConfig` on the mock kind),\n    writes `oracle` as its price oracle with both reads pending, and reads the oracle\n    and the host once each, as `Init` does: the oracle must answer with a price and the\n    host's state must name exactly `oracle` (`OracleMismatch`), its stablecoin and its\n    token (`HostMismatch`). Its recorded collateral actor, if any, gets an\n    [`EngineMsg::OracleUpdate`]; `Proceed` ends it. Until the admin sends this the config\n    keeps the oracle it has, whatever the host names. Applies at once, with no delay: the\n    only oracle it can write is the one the host already judges health by.",
+      "fields": [
+        {
+          "name": "salt",
+          "type": "u64"
+        },
+        {
+          "name": "oracle",
+          "type": {
+            "defined": "Actor"
+          }
+        }
+      ]
+    },
+    {
+      "name": "OracleUpdate",
+      "tag": 53,
+      "docs": "53. Config to its recorded collateral actor, behind a seeded `Probe { Collateral }`, from\n    `AcceptHostOracle`: the collateral actor accepts it only from its own config, writes\n    `ctx.oracle` and sends nothing. Not sent while the config has no collateral type.",
+      "fields": [
+        {
+          "name": "oracle",
+          "type": {
+            "defined": "Actor"
+          }
+        }
+      ]
+    }
+  ],
+  "state_types": [
+    "ConfigState",
+    "CollateralState",
+    "AccountingState",
+    "LiquidationRecordState",
+    "AuctionState",
+    "SurplusAuctionState",
+    "DebtAuctionState"
+  ],
+  "types": [
+    {
+      "name": "AccountingExt",
+      "kind": "struct",
+      "fields": [
+        {
+          "name": "bucket",
+          "type": "u128",
+          "docs": "The mint bucket's level at `bucket_ts_ms`, in protocol-token units. Starts at 0. While the\nbucket is off (cap 0) it is neither refilled nor spent: it keeps its last level, which a\nlater switch-on clamps to the new cap."
+        },
+        {
+          "name": "bucket_ts_ms",
+          "type": "u64",
+          "docs": "The newest time the bucket has been credited up to, ms. Never moves back."
+        }
+      ]
+    },
+    {
+      "name": "AccountingState",
+      "kind": "struct",
+      "fields": [
+        {
+          "name": "tag",
+          "type": {
+            "array": [
+              "u8",
+              8
+            ]
+          }
+        },
+        {
+          "name": "unbacked_debt",
+          "type": "u128"
+        },
+        {
+          "name": "total_shortfall_booked",
+          "type": "u128"
+        },
+        {
+          "name": "total_penalty_collected",
+          "type": "u128"
+        },
+        {
+          "name": "total_debt_burned",
+          "type": "u128"
+        },
+        {
+          "name": "total_debt_settled",
+          "type": "u128"
+        },
+        {
+          "name": "surplus_nonce",
+          "type": "u64"
+        },
+        {
+          "name": "debt_nonce",
+          "type": "u64"
+        },
+        {
+          "name": "host_frozen_by_engine",
+          "type": "bool"
+        },
+        {
+          "name": "debt_on_auction",
+          "type": "u128"
+        },
+        {
+          "name": "total_debt_auctioned",
+          "type": "u128"
+        },
+        {
+          "name": "surplus_live",
+          "type": "bool"
+        },
+        {
+          "name": "debt_live",
+          "type": "bool"
+        },
+        {
+          "name": "last_surplus_end_ms",
+          "type": "u64"
+        },
+        {
+          "name": "total_protocol_burned",
+          "type": "u128"
+        },
+        {
+          "name": "total_protocol_minted",
+          "type": "u128"
+        },
+        {
+          "name": "total_surplus_lots_out",
+          "type": "u128"
+        },
+        {
+          "name": "total_surplus_returned",
+          "type": "u128"
+        },
+        {
+          "name": "last_debt_end_ms",
+          "type": "u64",
+          "docs": "When the last debt auction ended (close or final take), ms; 0 before the first one (ADR-039)."
+        },
+        {
+          "name": "pending",
+          "type": {
+            "option": {
+              "defined": "SystemPending"
+            }
+          },
+          "docs": "System Read-block scratch (row 9 on): set by `System`, cleared by `Proceed`, so `None` in\nevery committed state."
+        },
+        {
+          "name": "ext",
+          "type": {
+            "defined": "AccountingExt"
+          },
+          "docs": "The mint bucket (spec 3.7); the default until a bucketed debt take."
+        }
+      ]
+    },
+    {
+      "name": "Actor",
+      "kind": "struct",
+      "fields": [
+        {
+          "name": "account_id",
+          "type": "account_id",
+          "docs": "The account."
+        },
+        {
+          "name": "program_account_id",
+          "type": "account_id",
+          "docs": "The program, by the address it is deployed at."
+        }
+      ]
+    },
+    {
+      "name": "AuctionPhase",
+      "kind": "enum",
+      "variants": [
+        {
+          "name": "AwaitingSeize"
+        },
+        {
+          "name": "Auctioning"
+        },
+        {
+          "name": "Settled"
+        }
+      ]
+    },
+    {
+      "name": "AuctionScratch",
+      "kind": "enum",
+      "variants": [
+        {
+          "name": "Quote",
+          "fields": [
+            {
+              "name": "0",
+              "type": {
+                "defined": "QuoteCtx"
+              }
+            }
+          ]
+        },
+        {
+          "name": "VaultRead",
+          "fields": [
+            {
+              "name": "vault",
+              "type": {
+                "defined": "Actor"
+              }
+            },
+            {
+              "name": "definition",
+              "type": "account_id"
+            },
+            {
+              "name": "at_least",
+              "type": "u128"
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "name": "AuctionState",
+      "kind": "struct",
+      "fields": [
+        {
+          "name": "tag",
+          "type": {
+            "array": [
+              "u8",
+              8
+            ]
+          }
+        },
+        {
+          "name": "config",
+          "type": "account_id"
+        },
+        {
+          "name": "position",
+          "type": "account_id",
+          "docs": "The requested position, as the liquidation named it."
+        },
+        {
+          "name": "nonce",
+          "type": "u64"
+        },
+        {
+          "name": "host",
+          "type": {
+            "defined": "Actor"
+          },
+          "docs": "The host params actor bound at `Open`; `Seized` is accepted only from\n`Actor(position, host.program_account_id)`."
+        },
+        {
+          "name": "token",
+          "type": "account_id",
+          "docs": "The token program `T`, the collateral definition and the stablecoin definition, bound at\n`Open` by the config: the vault is `(pda(E, [\"VAULT\", auction]), T)`, the bid's `BidCtx`\nis accepted only from `collateral_actor(E, config, collateral_def)`."
+        },
+        {
+          "name": "collateral_def",
+          "type": "account_id"
+        },
+        {
+          "name": "stable_def",
+          "type": "account_id"
+        },
+        {
+          "name": "phase",
+          "type": {
+            "defined": "AuctionPhase"
+          }
+        },
+        {
+          "name": "owner",
+          "type": "account_id"
+        },
+        {
+          "name": "keeper",
+          "type": "account_id"
+        },
+        {
+          "name": "collateral_seized",
+          "type": "u128"
+        },
+        {
+          "name": "collateral_sold",
+          "type": "u128"
+        },
+        {
+          "name": "collateral_left",
+          "type": "u128"
+        },
+        {
+          "name": "keeper_reward",
+          "type": "u128"
+        },
+        {
+          "name": "leftover_claimable",
+          "type": "u128"
+        },
+        {
+          "name": "leftover_claimed",
+          "type": "u128"
+        },
+        {
+          "name": "debt_principal",
+          "type": "u128"
+        },
+        {
+          "name": "amount_to_raise",
+          "type": "u128"
+        },
+        {
+          "name": "reserved_amount",
+          "type": "u128"
+        },
+        {
+          "name": "debt_raised",
+          "type": "u128"
+        },
+        {
+          "name": "penalty_raised",
+          "type": "u128"
+        },
+        {
+          "name": "start_ms",
+          "type": "u64"
+        },
+        {
+          "name": "schedule",
+          "type": {
+            "vec": {
+              "defined": "SchedulePointRec"
+            }
+          }
+        },
+        {
+          "name": "type_paused_total_at_start",
+          "type": "u64"
+        },
+        {
+          "name": "scratch",
+          "type": {
+            "option": {
+              "defined": "AuctionScratch"
+            }
+          },
+          "docs": "Liquidation scratch (design note §4.3 a): the quote inputs between `Open` and `Seized`,\nthen the vault check between `Seized` and its `StateReply`. Cleared before the `Finish`\nsentinel, so it is `None` in every committed state."
+        },
+        {
+          "name": "stale_cap_ray",
+          "type": "u128",
+          "docs": "The D4 stale floor (spec §3.2.4), set at `Seized`; 0 while D4 is off. Appended last."
+        }
+      ]
+    },
+    {
+      "name": "BidRequestRec",
+      "kind": "struct",
+      "fields": [
+        {
+          "name": "bidder",
+          "type": "account_id",
+          "docs": "Pays from its own holding `(bidder, T)`; must sign."
+        },
+        {
+          "name": "collateral_to",
+          "type": "account_id",
+          "docs": "Is paid the collateral, to its holding."
+        },
+        {
+          "name": "position",
+          "type": "account_id"
+        },
+        {
+          "name": "nonce",
+          "type": "u64"
+        },
+        {
+          "name": "max_debt_in",
+          "type": "u128"
+        },
+        {
+          "name": "min_collateral_out",
+          "type": "u128"
+        }
+      ]
+    },
+    {
+      "name": "CollateralArgs",
+      "kind": "struct",
+      "fields": [
+        {
+          "name": "oracle_scale",
+          "type": "u8"
+        },
+        {
+          "name": "max_oracle_age_ms",
+          "type": "u64"
+        },
+        {
+          "name": "max_conf_bps",
+          "type": "u32"
+        },
+        {
+          "name": "band_lo_bps",
+          "type": "u32"
+        },
+        {
+          "name": "band_hi_bps",
+          "type": "u32"
+        },
+        {
+          "name": "penalty_bps",
+          "type": "u32"
+        },
+        {
+          "name": "tip",
+          "type": "u128"
+        },
+        {
+          "name": "chip_bps",
+          "type": "u32"
+        },
+        {
+          "name": "reward_cap",
+          "type": "u128"
+        },
+        {
+          "name": "debt_floor",
+          "type": "u128"
+        },
+        {
+          "name": "min_bid",
+          "type": "u128"
+        },
+        {
+          "name": "type_cap",
+          "type": "u128"
+        },
+        {
+          "name": "schedule",
+          "type": {
+            "vec": "u32"
+          }
+        },
+        {
+          "name": "admin_paused",
+          "type": "bool"
+        }
+      ]
+    },
+    {
+      "name": "CollateralChange",
+      "kind": "struct",
+      "fields": [
+        {
+          "name": "args",
+          "type": {
+            "defined": "CollateralArgs"
+          }
+        },
+        {
+          "name": "risk",
+          "type": {
+            "defined": "RiskArgs"
+          }
+        }
+      ]
+    },
+    {
+      "name": "CollateralExt",
+      "kind": "struct",
+      "fields": [
+        {
+          "name": "risk",
+          "type": {
+            "defined": "RiskArgs"
+          },
+          "docs": "The validated risk parameters of the last `SetCollateral`."
+        },
+        {
+          "name": "pause_level",
+          "type": "u8",
+          "docs": "The type's pause level (spec §3.2.1), 0..=3; `admin_paused` counts as 3."
+        },
+        {
+          "name": "ring",
+          "type": {
+            "defined": "TwapRing"
+          },
+          "docs": "The TWAP observation ring (spec §3.1.1)."
+        },
+        {
+          "name": "last_good_ts_ms",
+          "type": {
+            "option": "u64"
+          },
+          "docs": "The reading timestamp (clamped to `now`) of the newest valid observation (ruling R10-10)."
+        },
+        {
+          "name": "feed_invalid_since_ms",
+          "type": {
+            "option": "u64"
+          },
+          "docs": "When the current feed outage began, if one has been observed since the last valid\nreading."
+        },
+        {
+          "name": "grace_until_ms",
+          "type": "u64",
+          "docs": "`Liquidate` waits while `now_ms < grace_until_ms` (ADR-075, ruling R10-12); 0 = never."
+        },
+        {
+          "name": "ledger",
+          "type": {
+            "option": {
+              "defined": "TypeLedger"
+            }
+          },
+          "docs": "The per-type deficit ledger (spec §3.7) and pending slot (§3.8). `None` until the first\nshortfall or queued change, and again once both are empty: the quote copy and an\nuntouched type carry one byte for it (`for_quote` strips it)."
+        }
+      ]
+    },
+    {
+      "name": "CollateralPendingOp",
+      "kind": "enum",
+      "variants": [
+        {
+          "name": "Apply",
+          "fields": [
+            {
+              "name": "now_ms",
+              "type": "u64"
+            },
+            {
+              "name": "global_cap",
+              "type": "u128"
+            }
+          ]
+        },
+        {
+          "name": "Cancel"
+        }
+      ]
+    },
+    {
+      "name": "CollateralState",
+      "kind": "struct",
+      "fields": [
+        {
+          "name": "tag",
+          "type": {
+            "array": [
+              "u8",
+              8
+            ]
+          }
+        },
+        {
+          "name": "config",
+          "type": "account_id"
+        },
+        {
+          "name": "collateral_definition_id",
+          "type": "account_id"
+        },
+        {
+          "name": "oracle_scale",
+          "type": "u8",
+          "docs": "0 = Ray, 1 = Q64x64."
+        },
+        {
+          "name": "max_oracle_age_ms",
+          "type": "u64"
+        },
+        {
+          "name": "max_conf_bps",
+          "type": "u16"
+        },
+        {
+          "name": "band_lo_bps",
+          "type": "u16"
+        },
+        {
+          "name": "band_hi_bps",
+          "type": "u16"
+        },
+        {
+          "name": "penalty_bps",
+          "type": "u16"
+        },
+        {
+          "name": "tip",
+          "type": "u128"
+        },
+        {
+          "name": "chip_bps",
+          "type": "u16"
+        },
+        {
+          "name": "reward_cap",
+          "type": "u128"
+        },
+        {
+          "name": "debt_floor",
+          "type": "u128"
+        },
+        {
+          "name": "min_bid",
+          "type": "u128"
+        },
+        {
+          "name": "type_cap",
+          "type": "u128"
+        },
+        {
+          "name": "type_reserved",
+          "type": "u128"
+        },
+        {
+          "name": "schedule",
+          "type": {
+            "vec": {
+              "defined": "SchedulePointRec"
+            }
+          }
+        },
+        {
+          "name": "admin_paused",
+          "type": "bool"
+        },
+        {
+          "name": "paused_since_ms",
+          "type": {
+            "option": "u64"
+          }
+        },
+        {
+          "name": "paused_total_ms",
+          "type": "u64"
+        },
+        {
+          "name": "last_seen_oracle_ts",
+          "type": {
+            "option": "u64"
+          }
+        },
+        {
+          "name": "ctx",
+          "type": {
+            "defined": "ObserveCtx"
+          },
+          "docs": "The config's actors and slack the Observe block uses, copied by the config when it relays\n`SetCollateral` (all fixed at `Init`)."
+        },
+        {
+          "name": "pending",
+          "type": {
+            "option": {
+              "defined": "PendingObserve"
+            }
+          },
+          "docs": "Observe-block scratch (design note §4.1): the pending reads and what follows them. Set by\nthe handler that starts an observation, filled by the replies, consumed and cleared by the\n`Proceed` sentinel, so it is `None` in every committed state."
+        },
+        {
+          "name": "ext",
+          "type": {
+            "defined": "CollateralExt"
+          },
+          "docs": "Tier 2 per-type state (spec §3.0), appended last."
+        }
+      ]
+    },
+    {
+      "name": "ConfigChange",
+      "kind": "enum",
+      "variants": [
+        {
+          "name": "Engine",
+          "fields": [
+            {
+              "name": "0",
+              "type": {
+                "defined": "EngineChange"
+              }
+            }
+          ]
+        },
+        {
+          "name": "Slack",
+          "fields": [
+            {
+              "name": "slack_ms",
+              "type": "u64"
+            },
+            {
+              "name": "clock_granularity_ms",
+              "type": "u64"
+            }
+          ]
+        },
+        {
+          "name": "PauseLevel",
+          "fields": [
+            {
+              "name": "level",
+              "type": "u8"
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "name": "ConfigExt",
+      "kind": "struct",
+      "fields": [
+        {
+          "name": "system_level",
+          "type": "u8",
+          "docs": "The system pause level (spec §3.2.1): 0 = none."
+        },
+        {
+          "name": "engine",
+          "type": {
+            "defined": "EngineExtArgs"
+          },
+          "docs": "The validated engine parameters of the last `Init` or `SetEngineParams` (R10-1)."
+        },
+        {
+          "name": "pending_change",
+          "type": {
+            "option": {
+              "defined": "PendingConfigChange"
+            }
+          },
+          "docs": "The config's pending slot (spec §3.8): a loosening change waiting `loosen_delay_ms`."
+        }
+      ]
+    },
+    {
+      "name": "ConfigState",
+      "kind": "struct",
+      "fields": [
+        {
+          "name": "tag",
+          "type": {
+            "array": [
+              "u8",
+              8
+            ]
+          }
+        },
+        {
+          "name": "salt",
+          "type": "u64"
+        },
+        {
+          "name": "admin",
+          "type": "account_id"
+        },
+        {
+          "name": "host",
+          "type": {
+            "defined": "Actor"
+          },
+          "docs": "The host actor the config reads and freezes: on the mock kind its params actor\n`(params, H)`."
+        },
+        {
+          "name": "token",
+          "type": "account_id",
+          "docs": "The token program's address `T`."
+        },
+        {
+          "name": "stablecoin_definition_id",
+          "type": "account_id"
+        },
+        {
+          "name": "oracle",
+          "type": {
+            "defined": "Actor"
+          },
+          "docs": "The oracle actor read for collateral prices."
+        },
+        {
+          "name": "clock",
+          "type": {
+            "defined": "Actor"
+          },
+          "docs": "The clock actor the config and its collateral actor read (`ReadTimestamp`, ADR-083)."
+        },
+        {
+          "name": "slack_ms",
+          "type": "u64",
+          "docs": "Slack of the claimed `now` against the clock, ms."
+        },
+        {
+          "name": "protocol_token",
+          "type": {
+            "option": "account_id"
+          }
+        },
+        {
+          "name": "protocol_token_ref_price",
+          "type": "u128"
+        },
+        {
+          "name": "protocol_token_oracle",
+          "type": {
+            "option": {
+              "defined": "Actor"
+            }
+          }
+        },
+        {
+          "name": "ref_oracle_max_age_ms",
+          "type": "u64"
+        },
+        {
+          "name": "global_cap",
+          "type": "u128"
+        },
+        {
+          "name": "global_reserved",
+          "type": "u128"
+        },
+        {
+          "name": "freeze_on_bad_debt",
+          "type": "bool"
+        },
+        {
+          "name": "bad_debt_freeze_threshold",
+          "type": "u128"
+        },
+        {
+          "name": "system",
+          "type": {
+            "defined": "SystemParamsRec"
+          }
+        },
+        {
+          "name": "pending_read",
+          "type": {
+            "option": {
+              "defined": "Actor"
+            }
+          },
+          "docs": "Read-block scratch (design note §4.1): the actor whose `StateReply` the config awaits.\nSet by the handler that sends the `ReadState`, cleared by the reply, and asserted `None`\nby the `Proceed` sentinel, so it is `None` in every committed state."
+        },
+        {
+          "name": "pending_genesis",
+          "type": {
+            "option": {
+              "defined": "ProtocolGenesis"
+            }
+          },
+          "docs": "`Init` scratch: the protocol token's genesis, from `Init` (which sends nothing) to\n`InitReads` (which creates the definition and clears it), so `None` in every committed\nstate."
+        },
+        {
+          "name": "collateral_def",
+          "type": {
+            "option": "account_id"
+          },
+          "docs": "The config's one collateral type (ruling R-F3), recorded by its first `SetCollateral`;\n`SetEngineParams` checks this type's cap against a new global cap."
+        },
+        {
+          "name": "pending_host_read",
+          "type": "bool",
+          "docs": "`Init` scratch (ADR-065): the config awaits the host's `StateReply` and checks its\nparameters against its own. Set by `Init`, cleared by the reply, and refused by the\n`Proceed` sentinel, so it is `false` in every committed state. Appended last, so the\nlayout of the fields before it is unchanged."
+        },
+        {
+          "name": "ext",
+          "type": {
+            "defined": "ConfigExt"
+          },
+          "docs": "Tier 2 engine-level state (spec §3.0)."
+        },
+        {
+          "name": "clock_granularity_ms",
+          "type": "u64",
+          "docs": "The step the clock's timestamp is read at, ms, `1..=slack_ms + 1` (ruling R13-2)."
+        },
+        {
+          "name": "pending_clock",
+          "type": {
+            "option": "u64"
+          },
+          "docs": "Clock-read scratch (ruling R13-4): a system root's claim, awaiting the clock's reply.\nSet by the root, cleared by the reply, refused by the `Proceed` sentinel (6078), so\n`None` in every committed state."
+        },
+        {
+          "name": "host_kind",
+          "type": {
+            "defined": "HostKind"
+          },
+          "docs": "Which program `host` is (Plan 16 step 5). Appended last."
+        }
+      ]
+    },
+    {
+      "name": "DebtAuctionState",
+      "kind": "struct",
+      "fields": [
+        {
+          "name": "tag",
+          "type": {
+            "array": [
+              "u8",
+              8
+            ]
+          }
+        },
+        {
+          "name": "config",
+          "type": "account_id"
+        },
+        {
+          "name": "nonce",
+          "type": "u64"
+        },
+        {
+          "name": "lot_left",
+          "type": "u128"
+        },
+        {
+          "name": "start_amount",
+          "type": "u128"
+        },
+        {
+          "name": "start_ms",
+          "type": "u64"
+        },
+        {
+          "name": "phase",
+          "type": {
+            "defined": "SystemPhase"
+          }
+        }
+      ]
+    },
+    {
+      "name": "EngineChange",
+      "kind": "struct",
+      "fields": [
+        {
+          "name": "params",
+          "type": {
+            "defined": "EngineParamsArgs"
+          }
+        },
+        {
+          "name": "ref_oracle",
+          "type": {
+            "option": {
+              "defined": "Actor"
+            }
+          }
+        },
+        {
+          "name": "ext",
+          "type": {
+            "defined": "EngineExtArgs"
+          }
+        }
+      ]
+    },
+    {
+      "name": "EngineExtArgs",
+      "kind": "struct",
+      "fields": [
+        {
+          "name": "ref_conf_bps",
+          "type": "u16"
+        },
+        {
+          "name": "ref_clamp_bps",
+          "type": "u16"
+        },
+        {
+          "name": "debt_relist_delay_ms",
+          "type": "u64"
+        },
+        {
+          "name": "ref_sanity_lo_bps",
+          "type": "u32"
+        },
+        {
+          "name": "ref_sanity_hi_bps",
+          "type": "u32"
+        },
+        {
+          "name": "ref_scale",
+          "type": "u8",
+          "docs": "How the reference oracle is read: our own oracle's number as RAY (0) or `Q64.64` (1), or\nthe standard price read ([`REF_SCALE_STANDARD`])."
+        },
+        {
+          "name": "mint_bucket_cap",
+          "type": "u128",
+          "docs": "The mint bucket's capacity (spec 3.7), protocol-token units; 0 = no cap."
+        },
+        {
+          "name": "mint_bucket_period_ms",
+          "type": "u64",
+          "docs": "The time a drained mint bucket takes to refill, ms; 0 only while the cap is 0."
+        },
+        {
+          "name": "loosen_delay_ms",
+          "type": "u64",
+          "docs": "How long a loosening change waits before it applies, ms; 0 = at once."
+        }
+      ]
+    },
+    {
+      "name": "EngineParamsArgs",
+      "kind": "struct",
+      "fields": [
+        {
+          "name": "global_cap",
+          "type": "u128"
+        },
+        {
+          "name": "freeze_on_bad_debt",
+          "type": "bool"
+        },
+        {
+          "name": "bad_debt_freeze_threshold",
+          "type": "u128"
+        },
+        {
+          "name": "protocol_token_enabled",
+          "type": "bool"
+        },
+        {
+          "name": "protocol_token_ref_price",
+          "type": "u128"
+        },
+        {
+          "name": "ref_oracle_enabled",
+          "type": "bool"
+        },
+        {
+          "name": "ref_oracle_max_age_ms",
+          "type": "u64"
+        },
+        {
+          "name": "surplus_buffer_target",
+          "type": "u128"
+        },
+        {
+          "name": "surplus_lot",
+          "type": "u128"
+        },
+        {
+          "name": "surplus_delay_ms",
+          "type": "u64"
+        },
+        {
+          "name": "surplus_premium_bps",
+          "type": "u32"
+        },
+        {
+          "name": "surplus_max_discount_bps",
+          "type": "u32"
+        },
+        {
+          "name": "debt_lot",
+          "type": "u128"
+        },
+        {
+          "name": "debt_initial_discount_bps",
+          "type": "u32"
+        },
+        {
+          "name": "debt_growth",
+          "type": {
+            "vec": "u32"
+          }
+        },
+        {
+          "name": "surplus_decay",
+          "type": {
+            "vec": "u32"
+          }
+        },
+        {
+          "name": "max_mint_per_auction",
+          "type": "u128"
+        },
+        {
+          "name": "min_take",
+          "type": "u128"
+        },
+        {
+          "name": "system_ttl_ms",
+          "type": "u64"
+        }
+      ]
+    },
+    {
+      "name": "HostKind",
+      "kind": "enum",
+      "variants": [
+        {
+          "name": "Mock"
+        },
+        {
+          "name": "UpstreamStablecoin"
+        }
+      ]
+    },
+    {
+      "name": "HostSeen",
+      "kind": "struct",
+      "fields": [
+        {
+          "name": "stable_def",
+          "type": "account_id"
+        }
+      ]
+    },
+    {
+      "name": "LiquidationRecordState",
+      "kind": "struct",
+      "fields": [
+        {
+          "name": "tag",
+          "type": {
+            "array": [
+              "u8",
+              8
+            ]
+          }
+        },
+        {
+          "name": "position",
+          "type": "account_id"
+        },
+        {
+          "name": "count",
+          "type": "u64"
+        }
+      ]
+    },
+    {
+      "name": "ObserveCtx",
+      "kind": "struct",
+      "fields": [
+        {
+          "name": "host",
+          "type": {
+            "defined": "Actor"
+          }
+        },
+        {
+          "name": "oracle",
+          "type": {
+            "defined": "Actor"
+          }
+        },
+        {
+          "name": "clock",
+          "type": {
+            "defined": "Actor"
+          }
+        },
+        {
+          "name": "slack_ms",
+          "type": "u64"
+        },
+        {
+          "name": "clock_granularity_ms",
+          "type": "u64",
+          "docs": "The config's `clock_granularity_ms` (ruling R13-2)."
+        },
+        {
+          "name": "host_kind",
+          "type": {
+            "defined": "HostKind"
+          },
+          "docs": "The config's `host_kind` (Plan 16 step 5), appended last."
+        }
+      ]
+    },
+    {
+      "name": "ObserveThen",
+      "kind": "enum",
+      "variants": [
+        {
+          "name": "Record"
+        },
+        {
+          "name": "Liquidate",
+          "fields": [
+            {
+              "name": "keeper",
+              "type": "account_id"
+            },
+            {
+              "name": "position",
+              "type": "account_id"
+            },
+            {
+              "name": "nonce",
+              "type": "u64"
+            }
+          ]
+        },
+        {
+          "name": "Bid",
+          "fields": [
+            {
+              "name": "0",
+              "type": {
+                "defined": "BidRequestRec"
+              }
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "name": "OracleReadingRec",
+      "kind": "struct",
+      "fields": [
+        {
+          "name": "price_raw",
+          "type": "u128"
+        },
+        {
+          "name": "confidence_raw",
+          "type": "u128"
+        },
+        {
+          "name": "timestamp_ms",
+          "type": "u64"
+        }
+      ]
+    },
+    {
+      "name": "PendingCollateralChange",
+      "kind": "struct",
+      "fields": [
+        {
+          "name": "change",
+          "type": {
+            "defined": "CollateralChange"
+          }
+        },
+        {
+          "name": "eta_ms",
+          "type": "u64",
+          "docs": "Due once a clock-checked claim reaches it: the queueing claim plus the slack then in\nforce plus `loosen_delay_ms`."
+        }
+      ]
+    },
+    {
+      "name": "PendingConfigChange",
+      "kind": "struct",
+      "fields": [
+        {
+          "name": "change",
+          "type": {
+            "defined": "ConfigChange"
+          }
+        },
+        {
+          "name": "eta_ms",
+          "type": "u64",
+          "docs": "Due once a clock-checked claim reaches it: the queueing claim plus the slack then in\nforce plus `loosen_delay_ms`."
+        }
+      ]
+    },
+    {
+      "name": "PendingObserve",
+      "kind": "struct",
+      "fields": [
+        {
+          "name": "now_ms",
+          "type": "u64"
+        },
+        {
+          "name": "redemption_ray",
+          "type": {
+            "option": "u128"
+          },
+          "docs": "The host's redemption price, once its reply is in."
+        },
+        {
+          "name": "reading",
+          "type": {
+            "option": {
+              "defined": "OracleReadingRec"
+            }
+          },
+          "docs": "The oracle's publication, once its reply is in."
+        },
+        {
+          "name": "then",
+          "type": {
+            "defined": "ObserveThen"
+          }
+        },
+        {
+          "name": "min_cr_ray",
+          "type": {
+            "option": "u128"
+          },
+          "docs": "The host's minimum collateral ratio, once its reply is in (Plan 11)."
+        },
+        {
+          "name": "clock_ok",
+          "type": "bool",
+          "docs": "Whether the clock's reply is in and the claim `now_ms` held against it (ruling R13-4);\n`Proceed` refuses without it (6078)."
+        },
+        {
+          "name": "host_seen",
+          "type": {
+            "option": {
+              "defined": "HostSeen"
+            }
+          },
+          "docs": "What else the host's reply told, on a host kind that needs it (Plan 16 step 5); `None`\non the mock. Appended last. Boxed so that the mock kind, which never has one, does not\ncarry the room for it through every move of a collateral state (measured: about 4,400\ncycles per observation, `v04/CYCLES.md`, 2026-12-21); the bytes on the wire are those\nof the value itself."
+        }
+      ]
+    },
+    {
+      "name": "PendingTarget",
+      "kind": "enum",
+      "variants": [
+        {
+          "name": "Config"
+        },
+        {
+          "name": "Collateral"
+        }
+      ]
+    },
+    {
+      "name": "ProbeKind",
+      "kind": "enum",
+      "variants": [
+        {
+          "name": "Config"
+        },
+        {
+          "name": "Collateral"
+        },
+        {
+          "name": "Auction"
+        },
+        {
+          "name": "Surplus"
+        },
+        {
+          "name": "Debt"
+        }
+      ]
+    },
+    {
+      "name": "ProtocolGenesis",
+      "kind": "struct",
+      "fields": [
+        {
+          "name": "to",
+          "type": "account_id"
+        },
+        {
+          "name": "supply",
+          "type": "u128"
+        }
+      ]
+    },
+    {
+      "name": "QuoteCtx",
+      "kind": "struct",
+      "fields": [
+        {
+          "name": "price_ray",
+          "type": "u128"
+        },
+        {
+          "name": "global_cap",
+          "type": "u128"
+        },
+        {
+          "name": "global_reserved",
+          "type": "u128"
+        },
+        {
+          "name": "collateral",
+          "type": {
+            "defined": "CollateralState"
+          }
+        },
+        {
+          "name": "min_cr_ray",
+          "type": "u128",
+          "docs": "The host's minimum collateral ratio, in RAY, as observed with the price (Plan 11)."
+        }
+      ]
+    },
+    {
+      "name": "RefReading",
+      "kind": "enum",
+      "variants": [
+        {
+          "name": "Valid",
+          "fields": [
+            {
+              "name": "0",
+              "type": {
+                "defined": "OracleReadingRec"
+              }
+            }
+          ]
+        },
+        {
+          "name": "Undecodable"
+        }
+      ]
+    },
+    {
+      "name": "RiskArgs",
+      "kind": "struct",
+      "fields": [
+        {
+          "name": "twap_window_ms",
+          "type": "u64"
+        },
+        {
+          "name": "twap_min_spacing_ms",
+          "type": "u64"
+        },
+        {
+          "name": "twap_min_obs",
+          "type": "u8"
+        },
+        {
+          "name": "max_spot_twap_dev_bps",
+          "type": "u16"
+        },
+        {
+          "name": "stale_bid_max_age_ms",
+          "type": "u64"
+        },
+        {
+          "name": "sanity_lo_bps",
+          "type": "u32"
+        },
+        {
+          "name": "sanity_hi_bps",
+          "type": "u32"
+        },
+        {
+          "name": "feed_min_raw",
+          "type": "u128"
+        },
+        {
+          "name": "feed_max_raw",
+          "type": "u128"
+        },
+        {
+          "name": "grace_ms",
+          "type": "u64"
+        },
+        {
+          "name": "grace_min_gap_ms",
+          "type": "u64"
+        },
+        {
+          "name": "health_slope_bps",
+          "type": "u16"
+        },
+        {
+          "name": "health_floor_bps",
+          "type": "u16"
+        },
+        {
+          "name": "max_liquidation_debt",
+          "type": "u128"
+        }
+      ]
+    },
+    {
+      "name": "Sample",
+      "kind": "struct",
+      "fields": [
+        {
+          "name": "ts_ms",
+          "type": "u64"
+        },
+        {
+          "name": "price_ray",
+          "type": "u128"
+        }
+      ]
+    },
+    {
+      "name": "SchedulePointRec",
+      "kind": "struct",
+      "fields": [
+        {
+          "name": "elapsed_ms",
+          "type": "u64"
+        },
+        {
+          "name": "discount_bps",
+          "type": "u16"
+        }
+      ]
+    },
+    {
+      "name": "SurplusAuctionState",
+      "kind": "struct",
+      "fields": [
+        {
+          "name": "tag",
+          "type": {
+            "array": [
+              "u8",
+              8
+            ]
+          }
+        },
+        {
+          "name": "config",
+          "type": "account_id"
+        },
+        {
+          "name": "nonce",
+          "type": "u64"
+        },
+        {
+          "name": "lot_left",
+          "type": "u128"
+        },
+        {
+          "name": "start_ms",
+          "type": "u64"
+        },
+        {
+          "name": "ref_ray",
+          "type": "u128",
+          "docs": "The reference price snapshotted at start, RAY."
+        },
+        {
+          "name": "phase",
+          "type": {
+            "defined": "SystemPhase"
+          }
+        },
+        {
+          "name": "close",
+          "type": {
+            "option": {
+              "defined": "SurplusCloseRec"
+            }
+          }
+        }
+      ]
+    },
+    {
+      "name": "SurplusCloseRec",
+      "kind": "struct",
+      "fields": [
+        {
+          "name": "vault",
+          "type": {
+            "defined": "Actor"
+          },
+          "docs": "The vault's stablecoin holding, the one actor whose reply counts."
+        },
+        {
+          "name": "amount",
+          "type": {
+            "option": "u128"
+          },
+          "docs": "The vault's balance, once its reply is in."
+        },
+        {
+          "name": "buffer",
+          "type": "account_id",
+          "docs": "The buffer account the remainder returns to."
+        },
+        {
+          "name": "stable_def",
+          "type": "account_id"
+        },
+        {
+          "name": "now_ms",
+          "type": "u64",
+          "docs": "The close's clock claim, reported to the accounting as the auction's end."
+        }
+      ]
+    },
+    {
+      "name": "SystemCtx",
+      "kind": "struct",
+      "fields": [
+        {
+          "name": "config",
+          "type": "account_id",
+          "docs": "The config's account `K`; the accounting accepts `System` only from `(config, E)`."
+        },
+        {
+          "name": "token",
+          "type": "account_id",
+          "docs": "The token program `T`."
+        },
+        {
+          "name": "stable_def",
+          "type": "account_id"
+        },
+        {
+          "name": "protocol_token",
+          "type": {
+            "option": "account_id"
+          }
+        },
+        {
+          "name": "ref_oracle",
+          "type": {
+            "option": {
+              "defined": "Actor"
+            }
+          },
+          "docs": "The reference oracle, if one is configured, read in the format `ext.ref_scale` names."
+        },
+        {
+          "name": "ref_price_ray",
+          "type": "u128",
+          "docs": "The admin reference price of the protocol token, RAY."
+        },
+        {
+          "name": "ref_max_age_ms",
+          "type": "u64"
+        },
+        {
+          "name": "slack_ms",
+          "type": "u64"
+        },
+        {
+          "name": "freeze_on_bad_debt",
+          "type": "bool"
+        },
+        {
+          "name": "bad_debt_freeze_threshold",
+          "type": "u128"
+        },
+        {
+          "name": "system",
+          "type": {
+            "defined": "SystemParamsRec"
+          }
+        },
+        {
+          "name": "ext",
+          "type": {
+            "defined": "EngineExtArgs"
+          },
+          "docs": "The engine's reference-oracle and relist parameters (Plan 10 ruling R10-6)."
+        },
+        {
+          "name": "clock_granularity_ms",
+          "type": "u64",
+          "docs": "The config's `clock_granularity_ms` (ruling R13-2), appended last."
+        }
+      ]
+    },
+    {
+      "name": "SystemOp",
+      "kind": "enum",
+      "variants": [
+        {
+          "name": "SettleDebt",
+          "fields": [
+            {
+              "name": "amount",
+              "type": "u128"
+            }
+          ]
+        },
+        {
+          "name": "StartSurplus",
+          "fields": [
+            {
+              "name": "nonce",
+              "type": "u64"
+            }
+          ]
+        },
+        {
+          "name": "StartDebt",
+          "fields": [
+            {
+              "name": "nonce",
+              "type": "u64"
+            }
+          ]
+        },
+        {
+          "name": "CheckSolvency"
+        }
+      ]
+    },
+    {
+      "name": "SystemParamsRec",
+      "kind": "struct",
+      "fields": [
+        {
+          "name": "surplus_buffer_target",
+          "type": "u128"
+        },
+        {
+          "name": "surplus_lot",
+          "type": "u128"
+        },
+        {
+          "name": "surplus_delay_ms",
+          "type": "u64"
+        },
+        {
+          "name": "surplus_premium_bps",
+          "type": "u16"
+        },
+        {
+          "name": "surplus_max_discount_bps",
+          "type": "u16"
+        },
+        {
+          "name": "debt_lot",
+          "type": "u128"
+        },
+        {
+          "name": "debt_initial_discount_bps",
+          "type": "u16"
+        },
+        {
+          "name": "debt_growth",
+          "type": {
+            "vec": {
+              "defined": "SchedulePointRec"
+            }
+          }
+        },
+        {
+          "name": "surplus_decay",
+          "type": {
+            "vec": {
+              "defined": "SchedulePointRec"
+            }
+          }
+        },
+        {
+          "name": "max_mint_per_auction",
+          "type": "u128"
+        },
+        {
+          "name": "min_take",
+          "type": "u128"
+        },
+        {
+          "name": "system_ttl_ms",
+          "type": "u64"
+        }
+      ]
+    },
+    {
+      "name": "SystemPending",
+      "kind": "struct",
+      "fields": [
+        {
+          "name": "op",
+          "type": {
+            "defined": "SystemOp"
+          }
+        },
+        {
+          "name": "now_ms",
+          "type": "u64",
+          "docs": "The caller's clock claim (checked by `K`, ADR-083); 0 for `SettleDebt`, which claims no\ntime."
+        },
+        {
+          "name": "ctx",
+          "type": {
+            "defined": "SystemCtx"
+          }
+        },
+        {
+          "name": "buffer",
+          "type": {
+            "option": "u128"
+          },
+          "docs": "The buffer's stablecoin balance, once its reply is in."
+        },
+        {
+          "name": "reference",
+          "type": {
+            "option": {
+              "defined": "RefReading"
+            }
+          },
+          "docs": "The reference oracle's reading, once its reply is in."
+        }
+      ]
+    },
+    {
+      "name": "SystemPhase",
+      "kind": "enum",
+      "variants": [
+        {
+          "name": "Live"
+        },
+        {
+          "name": "Ended"
+        }
+      ]
+    },
+    {
+      "name": "TwapRing",
+      "kind": "struct",
+      "fields": [
+        {
+          "name": "samples",
+          "type": {
+            "vec": {
+              "defined": "Sample"
+            }
+          }
+        },
+        {
+          "name": "last_conf_bps",
+          "type": "u16"
+        }
+      ]
+    },
+    {
+      "name": "TypeLedger",
+      "kind": "struct",
+      "fields": [
+        {
+          "name": "deficit_booked",
+          "type": "u128",
+          "docs": "The cumulative shortfall booked against this type, in stablecoin units."
+        },
+        {
+          "name": "pending_change",
+          "type": {
+            "option": {
+              "defined": "PendingCollateralChange"
+            }
+          },
+          "docs": "The type's pending slot: a loosening `SetCollateral` waiting `loosen_delay_ms`."
+        }
+      ]
+    }
+  ]
+}

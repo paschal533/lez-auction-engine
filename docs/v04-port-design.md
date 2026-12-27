@@ -518,7 +518,7 @@ moves to transaction-status polling (ADR-053 already polls `txStatus` through `l
 | 12 | Replace the mock host with upstream's port (or our own, §5 option A) | 1 wk after upstream; 3-4 wk alone | in progress (Plan 16, spike S13): upstream ported on 2026-12-04, without a liquidation instruction |
 | 13 | Reproducible guests, ImageIDs, immutable deploys, DEPLOYMENTS.md (ADR-047), real proofs (ADR-045) | 3-5 d | after 12 |
 | 14 | Deploy and test on public testnet 0.4 (S1) | 2-3 d | partial: one `slice` auction settled on 2026-12-19 ([testnet-v04.md](architecture/testnet-v04.md)); `system` and `tier2` not run there |
-| 15 | SPEL IDL and client (U1) | 1-2 wk | not started; SPEL v0.8.1 (2026-12-04) supports v0.4.1 and has retired its guest framework, so the `actor_entrypoint!` guest stays |
+| 15 | SPEL IDL and client (U1) | 1-2 wk | IDL done (ADR-097); our own SDK is the client. SPEL v0.8.1 (2026-12-04) supports v0.4.1 and has retired its guest framework, so the `actor_entrypoint!` guest stays |
 
 Rough total: 9-13 weeks; tasks 0-10 (about 7-9 weeks) need no upstream release.
 

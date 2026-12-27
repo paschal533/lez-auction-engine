@@ -16,6 +16,7 @@ numbers go in the documents it links to, so that few lines have to change.
 | A version of LEZ, risc0, Rust, SPEL or a Logos program | "Dependencies" and the LEZ badge in the README, [dependencies.md](dependencies.md), [ci.md](architecture/ci.md) |
 | A new decision | An entry in [design-log.md](design-log.md). If it adds or changes a protection, also "How a liquidation works" in the README and [overview.md](architecture/overview.md) |
 | Cycle costs | [v04/CYCLES.md](../v04/CYCLES.md) first, then the table in [evidence/README.md](evidence/README.md) and "Cost" in the README |
+| A message or a state of the 0.4 engine | `cargo run -p idl_gen` in `v04/`. A test in CI fails if the interface description drifts. |
 | A new refusal code | `python3 scripts/gen-refusal-codes.py`. CI fails if the page drifts. |
 | An audit, or the first Kani run | "What is missing" in the README, [evidence/README.md](evidence/README.md), [THREAT_MODEL.md](../THREAT_MODEL.md) |
 

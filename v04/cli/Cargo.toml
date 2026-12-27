@@ -1,0 +1,23 @@
+[package]
+name = "auction_cli"
+version = "0.2.0"
+edition.workspace = true
+license.workspace = true
+description = "The 0.4 command line tool: every command is a call to the auction_engine core module."
+
+[[bin]]
+name = "auction-cli"
+path = "src/main.rs"
+
+[lib]
+path = "src/lib.rs"
+
+[lints]
+workspace = true
+
+[dependencies]
+clap = { version = "4", features = ["derive", "env"] }
+serde_json = "1"
+
+[dev-dependencies]
+tempfile = "3"

@@ -1327,4 +1327,5 @@ the accrual was 8,192 ms younger, which was the worst for an engine that compoun
   were set on the old rows, so they now leave 752,376 and 661,465 of room, which is loose for a regression gate.
 - The mock kind's budgets were not changed and all hold.
 - **Not measured here:** a bid at the costliest gaps, a system auction with a standard reference price (`ref_scale` 2,
-  decision D7), the real averaging oracle as the collateral's price source, a sequencer, a real proof.
+  decision D7), the real averaging oracle as the collateral's price source, a real proof. A sequencer: the runs of
+  2026-12-26 print the cycles of every transaction, simulated just before it was sent (ADR-095 in `docs/design-log.md`).

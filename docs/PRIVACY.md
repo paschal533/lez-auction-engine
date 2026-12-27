@@ -34,6 +34,9 @@ PR #28 (ADR-091). How far each part is shown:
   empty, that both private accounts hold what the bid left them, and that a rescan of the wallet's key chain from
   genesis finds both.
 - **Real proofs:** On 2026-12-24 the whole private bid also ran with real proofs on a standalone sequencer with dev mode off (`E2E_PROOFS=real`), on a four-core Linux machine: nine proofs, three to set up and six of the flow, 10 to 20 minutes each, 2 h 12 min for the stage.
+- **With the patched Logos stablecoin:** both private bids ran on a standalone sequencer on 2026-12-26 with dev-mode
+  proofs (stages `logos-private` and `logos-direct`, ADR-095). What is public and what is hidden is the same, because the
+  private side touches the Logos token only. The real-proof runs above used our mock host.
 - **Not yet shown:** any of it on a public testnet. The
   live driver does not resume: its prover keeps the notes in memory only and it refuses the confirmation a
   resumed flow asks for, so a stopped live run cannot be continued. Its state file is a backup of `F`'s key and

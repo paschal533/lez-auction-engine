@@ -8,9 +8,10 @@
 # series gives when applied to the pinned commit, and its tracked files must be unmodified. A
 # missing or different clone is an error; this script never skips.
 #
-# Usage: upstream-host-tests.sh [--check-only] <lez-programs clone> [cargo test arguments...]
+# Usage: upstream-host-tests.sh [--check-only | --link-only] <lez-programs clone> [cargo test arguments...]
 #   --check-only  verify the clone and stop (no link, no build).
-# Exit: 0 the tests passed (or the clone is right, with --check-only); 1 the clone is not the pin
+#   --link-only   verify the clone, link it into the crate and stop (e2e.sh builds the crate itself).
+# Exit: 0 the tests passed (or the clone is right, with either option); 1 the clone is not the pin
 #       plus the series, or a patch does not apply; 2 usage, pin file or clone problem; otherwise
 #       cargo's own exit code.
 # Reads the clone only (its working tree, branches and remotes are not touched), no network.
@@ -22,10 +23,13 @@ repo="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd -P)"
 series="${SERIES_DIR:-$repo/patches/stablecoin-v04}"
 crate="$repo/v04/upstream_host_tests"
 
-check_only=0
-if [[ "${1:-}" == --check-only ]]; then check_only=1; shift; fi
+check_only=0 link_only=0
+case "${1:-}" in
+  --check-only) check_only=1; shift ;;
+  --link-only) link_only=1; shift ;;
+esac
 if [[ $# -lt 1 ]]; then
-  echo "usage: $0 [--check-only] <lez-programs clone> [cargo test arguments...]" >&2
+  echo "usage: $0 [--check-only | --link-only] <lez-programs clone> [cargo test arguments...]" >&2
   exit 2
 fi
 clone="$1"; shift
@@ -82,6 +86,7 @@ elif [[ -e "$link" ]]; then
 else
   ln -s "$clone" "$link"
 fi
+[[ "$link_only" == 0 ]] || exit 0
 
 cd "$crate"
 exec cargo test --locked "$@"

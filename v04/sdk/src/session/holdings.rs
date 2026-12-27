@@ -17,66 +17,100 @@ pub struct Bidder {
     pub collateral_to: AccountId,
 }
 
+/// `NewDefinition` at the definition's own actor of the token program `token`: `total_supply` of
+/// the token `name` goes to `holding`. Both accounts sign and both token actors are marked:
+/// upstream's token writes a definition, and its first holding, only where the account
+/// authorises it.
+///
+/// # Errors
+/// If the message does not encode.
+pub fn definition_plan(
+    token: AccountId,
+    definition: AccountId,
+    (name, total_supply): (&str, u128),
+    mint_authority: Option<AccountId>,
+    holding: AccountId,
+) -> Res<Plan> {
+    let (root, first) = (Actor::new(definition, token), Actor::new(holding, token));
+    let new = UpstreamTokenMsg::NewDefinition {
+        name: name.to_owned(),
+        total_supply,
+        mint_authority,
+        holding,
+    };
+    plan(root, vec![root, first], vec![root, first], vec![], &new)
+}
+
+/// `InitializeHolding` at `holder`'s own actor of the token program `token`, which becomes an
+/// empty holding of `definition` (the definition is asked, so it is declared); signed by
+/// `holder`, marking that actor.
+///
+/// # Errors
+/// If the message does not encode.
+pub fn holding_plan(token: AccountId, holder: AccountId, definition: AccountId) -> Res<Plan> {
+    let at = Actor::new(holder, token);
+    let init = UpstreamTokenMsg::InitializeHolding { definition };
+    let actors = vec![at, Actor::new(definition, token)];
+    plan(at, actors, vec![at], vec![], &init)
+}
+
+/// Makes sure `holder`'s own account is a holding of `definition` on the token program `token`,
+/// so that it can be paid: sends [`holding_plan`] unless it already is one.
+///
+/// # Errors
+/// If the sequencer or the send fails, or the account holds another token state.
+pub async fn ensure_holding(
+    live: &mut Live,
+    token: AccountId,
+    holder: &Signer,
+    definition: AccountId,
+) -> Res<()> {
+    let at = Actor::new(holder.account, token);
+    let state = live.raw_state(at).await?.filter(|bytes| !bytes.is_empty());
+    if let Some(bytes) = state {
+        return match borsh::from_slice::<TokenState>(&bytes) {
+            Ok(TokenState::Holding(held)) if held.definition_id == definition => Ok(()),
+            _ => Err(format!("{} already holds another token state", holder.account).into()),
+        };
+    }
+    let pl = holding_plan(token, holder.account, definition)?;
+    live.run("token: init holding", &pl).await
+}
+
 impl Setup {
-    /// `NewDefinition` at the definition's own token actor: `total_supply` of the token `name`
-    /// goes to `holding`. Both accounts sign and both token actors are marked: upstream's token
-    /// writes a definition, and its first holding, only where the account authorises it.
+    /// [`definition_plan`] on the session's token.
     ///
     /// # Errors
-    /// If the message does not encode.
+    /// As [`definition_plan`].
     pub fn definition_plan(
         &self,
         definition: AccountId,
-        (name, total_supply): (&str, u128),
+        named: (&str, u128),
         mint_authority: Option<AccountId>,
         holding: AccountId,
     ) -> Res<Plan> {
-        let t = self.p.token;
-        let (root, first) = (Actor::new(definition, t), Actor::new(holding, t));
-        let new = UpstreamTokenMsg::NewDefinition {
-            name: name.to_owned(),
-            total_supply,
-            mint_authority,
-            holding,
-        };
-        plan(root, vec![root, first], vec![root, first], vec![], &new)
+        definition_plan(self.p.token, definition, named, mint_authority, holding)
     }
 
-    /// `InitializeHolding` at `holder`'s own token actor, which becomes an empty holding of
-    /// `definition` (the definition is asked, so it is declared); signed by `holder`, marking
-    /// that actor.
+    /// [`holding_plan`] on the session's token.
     ///
     /// # Errors
-    /// If the message does not encode.
+    /// As [`holding_plan`].
     pub fn holding_plan(&self, holder: AccountId, definition: AccountId) -> Res<Plan> {
-        let t = self.p.token;
-        let at = Actor::new(holder, t);
-        let init = UpstreamTokenMsg::InitializeHolding { definition };
-        let actors = vec![at, Actor::new(definition, t)];
-        plan(at, actors, vec![at], vec![], &init)
+        holding_plan(self.p.token, holder, definition)
     }
 
-    /// Makes sure `holder`'s own account is a holding of `definition`, so that it can be paid:
-    /// sends [`Setup::holding_plan`] unless it already is one.
+    /// [`ensure_holding`] on the session's token.
     ///
     /// # Errors
-    /// If the sequencer or the send fails, or the account holds another token state.
+    /// As [`ensure_holding`].
     pub async fn ensure_holding(
         &self,
         live: &mut Live,
         holder: &Signer,
         definition: AccountId,
     ) -> Res<()> {
-        let at = Actor::new(holder.account, self.p.token);
-        let state = live.raw_state(at).await?.filter(|bytes| !bytes.is_empty());
-        if let Some(bytes) = state {
-            return match borsh::from_slice::<TokenState>(&bytes) {
-                Ok(TokenState::Holding(held)) if held.definition_id == definition => Ok(()),
-                _ => Err(format!("{} already holds another token state", holder.account).into()),
-            };
-        }
-        let pl = self.holding_plan(holder.account, definition)?;
-        live.run("token: init holding", &pl).await
+        ensure_holding(live, self.p.token, holder, definition).await
     }
 
     /// The signer of `owner`'s stablecoin holding: an account of its own, since `owner`'s

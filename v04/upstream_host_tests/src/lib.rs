@@ -12,6 +12,7 @@
 //! admin bind the engine's config actor as the liquidation engine.
 
 pub mod engine;
+pub mod live;
 pub mod stable;
 
 use engine_core::{

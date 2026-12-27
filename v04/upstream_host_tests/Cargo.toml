@@ -36,7 +36,9 @@ risk_core = { path = "../risk_core", features = ["borsh", "presets"] }
 auction_engine_params = { path = "../params", features = ["borsh"] }
 # The SDK's plans are sent to the real stablecoin here (`tests/sdk_plans.rs`): the one place they
 # can be, since the `v04` workspace cannot hold the stablecoin.
-sdk = { path = "../sdk" }
+sdk = { path = "../sdk", features = ["session"] }
+# The examples' async main (`examples/`, run by `v04/scripts/e2e.sh logos`).
+tokio = { version = "1.54.1", features = ["rt-multi-thread", "macros", "time"] }
 # The same sources as `v04/Cargo.toml` names.
 lee = { git = "https://github.com/logos-blockchain/logos-execution-zone.git", tag = "v0.4.1", features = ["test-utils"] }
 lee_core = { git = "https://github.com/logos-blockchain/logos-execution-zone.git", tag = "v0.4.1", features = ["host"] }
@@ -44,6 +46,9 @@ clock_core = { git = "https://github.com/logos-blockchain/logos-execution-zone.g
 upstream_token_core = { git = "https://github.com/logos-blockchain/lez-programs.git", rev = "1bcbaa2c3e58be66fc38f98f601664aa01a3d481", package = "token_core" }
 upstream_token_methods = { git = "https://github.com/logos-blockchain/lez-programs.git", rev = "1bcbaa2c3e58be66fc38f98f601664aa01a3d481", package = "token-methods" }
 borsh = { version = "1.5.7", features = ["derive"] }
+# What the SDK's private bid examples need (`examples/logos_private.rs` compiles them).
+common = { git = "https://github.com/logos-blockchain/logos-execution-zone.git", tag = "v0.4.1" }
+sequencer_service_rpc = { git = "https://github.com/logos-blockchain/logos-execution-zone.git", tag = "v0.4.1", features = ["client"] }
 
 # `v04/Cargo.toml`'s patches (LEZ v0.4.1's own), so both locks resolve LEZ alike.
 [patch.crates-io]

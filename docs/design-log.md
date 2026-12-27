@@ -2813,3 +2813,45 @@ ADR-093 rejected its option (C), one private transaction that bids, because the 
 Asked for by the owner on 2026-12-24. Amends ADR-093's option (C), which it now builds. ADR-093's flow stays as it is.
 
 ---
+
+## ADR-095: The Engine and the Patched Logos Stablecoin Run on a Sequencer, From Examples Outside the Workspace (Builds on ADR-092 to ADR-094)
+
+**Context**
+Until now the engine and the patched Logos 0.4 stablecoin had only met inside one process (ADR-092). The end-to-end runs on a sequencer used our mock host. The two differ in ways that matter: a sequencer deploys the programs under accounts of their own, moves the clock by itself, charges fees, and takes a transaction seconds after it was simulated. On 2026-12-26 the owner asked for work on the engine to go on, and this was the first item of the README's next steps. The predictions were written before anything ran.
+
+**Options**
+- (A) Teach the SDK's examples a second host kind. The patched stablecoin is not a dependency the `v04` workspace can have, because its commit exists in no public repository (ADR-092, D1).
+- (B) Examples in `v04/upstream_host_tests`, the crate that already builds that stablecoin, on the SDK's session. Chosen.
+- (C) A script around the wallet. It would build none of the plans the SDK builds, so it would test something else.
+
+**Decision**
+(B). The engine, the token, the patches and every deployed image stay as they were.
+- **Three examples, four stages.** `logos` is a collateral auction and the freeze, `logos_system` the debt and the surplus auction, `logos_private` either private bid. `v04/scripts/e2e.sh` has a stage for each, and `e2e.sh all` runs them after the mock host's.
+- **The private bids run the same code on both hosts.** What the two examples ask of a stablecoin is a trait (`v04/sdk/examples/private/host.rs`), which the mock host and the Logos stablecoin implement. The flow, the checks and the printed lines are shared.
+- **Each stage deploys its own stablecoin.** `Initialize` works once per deployment, and it has to be signed by the program's own account, whose key the wallet made when it deployed the program.
+- **Figures are compared with the chain.** Fees accrue between the simulation and the block, so no debt is a constant in these examples. Every step reads the state after the transaction and checks the supply, the vaults and the books against each other.
+- **The price source is `price_probe`**, the test guest that answers the standard `ReadPrice` with what its signer stored. The Logos averaging oracle is not used for the collateral yet.
+- **A CI job of its own**, `logos` in `v04-e2e.yml`, because it builds a second crate and the first job is long already.
+
+**What this does not show**
+- A liquidation that a crash causes. This stablecoin judges a position by its redemption price, so the examples make positions unsafe with the admin's minimum ratio. A fall in the market price alone does not open a position (ADR-089).
+- The averaged collateral price, a public testnet, and real proofs of a private bid with this stablecoin. The private side of both bids touches the Logos token only, so the circuits are those of the real-proof runs in ADR-093 and ADR-094, but that was not run here.
+- A move of the price time stamp for a bid proved ahead. `session::private::Moment` rewrites the time stamp of our own oracle only. On another oracle the last price published before the proof must still be under `max_oracle_age_ms` old at the bid's moment. With a real proof of about 30 minutes and the hour these examples allow, that holds.
+
+**Evidence**
+All on 2026-12-26, on one Linux machine with four cores, against a standalone LEZ v0.4.1 sequencer at its usual 15 s blocks. Public transactions carry no proof. For the first two stages the sequencer ran with `RISC0_DEV_MODE=0`, for the private ones in dev mode.
+- `logos`: 14 minutes. The liquidation accrued the stability fee first, so the auction carried 3,000,009 of debt for 3,000,000 borrowed. It raised that and a penalty of 300,001 for 3,369,950 of collateral, the keeper held its reward, the vault held the rest, and the owner claimed 5,630,000. A second config without a protocol token then sold a lot that raised 19,604 less than its debt. `CheckSolvency` froze new debt at the stablecoin, a borrower was refused in simulation, and the freeze authority lifted it.
+- `logos-system`: 14 minutes. No coin was donated. A shortfall of 19,606 was booked, `CheckSolvency` did not freeze because a protocol token exists, a debt auction burned 500 coin for 325 new protocol tokens, `SettleDebt` paid the other 19,106 from a real penalty, and a surplus auction sold 500 coin for 200 protocol tokens. The protocol supply ended at 10,125, which is 10,000 plus 325 less 200, and the buffer at 280,396.
+- `logos-private`: 13 minutes. The bid paid 100,000 and received 102,087, the one-time account ended empty, and a rescan of the wallet found both private accounts.
+- `logos-direct`: 15 minutes. Two bids, each proved for a moment 90 seconds ahead, refused by the prover while it was early, and landed. They paid 100,000 each and received 102,365 and 102,692, and the second proof claimed the first payout. No transaction names the bidder.
+- All four also passed on a sequencer with 2 s blocks, which is how they were developed.
+- Trying to break it: the stablecoin without our patches is refused at the engine's `Init`; a second run of a stage on one sequencer is refused at its first transaction, and one with a new run tag passes; a private bid whose moment comes after the last price is too old is refused with `PriceFeedStale` before anything is sent; a sequencer killed in the middle makes the stage fail. These ran at 2 s blocks.
+- The deploy limits: the patched stablecoin is 482,164 bytes in memory and 4 segments to load, against limits of 4 MiB and 8.
+- Cycles: `Liquidate` 1,089,858 with a fee to accrue and 1,017,076 without, the partial `Bid` 510,814, the final one 642,146. All are simulated just before the send, and near the in-process rows of `v04/CYCLES.md`.
+- The SDK's own `private` and `direct` stages passed again on the mock host after their code moved.
+- Not run: hosted CI, a public testnet, real proofs with this stablecoin, the averaging oracle.
+
+**Status**
+Asked for by the owner on 2026-12-26. Builds on ADR-092, ADR-093 and ADR-094.
+
+---

@@ -9,7 +9,7 @@ is behind each protection. The [design note](../v04-port-design.md) has the full
 <p align="center">
   <picture>
     <source media="(prefers-color-scheme: dark)" srcset="../assets/architecture-dark.svg">
-    <img src="../assets/architecture-light.svg" width="100%" alt="Architecture. The 0.4 SDK drives the 0.4 engine. The command line tool and the Basecamp app drive the v0.2.4 engine. Both engines use the auction_core crate, and the 0.4 engine also uses risk_core. The engines talk to the stablecoin, the price oracle, the token program and the clock.">
+    <img src="../assets/architecture-light.svg" width="100%" alt="Architecture. The 0.4 SDK and the command line tool drive the 0.4 engine. The Basecamp app drives the v0.2.4 engine. Both engines use the auction_core crate, and the 0.4 engine also uses risk_core. The engines talk to the stablecoin, the price oracle, the token program and the clock.">
   </picture>
 </p>
 

@@ -1,15 +1,16 @@
-# The 0.4 client: `auction_ffi` and the core module
+# The 0.4 clients: `auction_ffi`, the core module and `auction-cli`
 
-How a program outside the engine reads it and sends to it on LEZ 0.4. Two parts, both in this repository. The command
-line tool and the Basecamp app still use the v0.2.4 versions of them ([basecamp-app.md](basecamp-app.md)).
+How a program outside the engine reads it and sends to it on LEZ 0.4. Three parts, all in this repository. The Basecamp
+app still uses the v0.2.4 versions of the first two ([basecamp-app.md](basecamp-app.md)).
 
 | Part | What it is |
 |---|---|
 | [`v04/auction_ffi`](../../v04/auction_ffi) | A Rust library behind a C interface. It reads the chain, works out quotes and builds transactions. It never signs and never sees a key. |
 | [`v04/module`](../../v04/module) | A Logos core module in C++. It asks the library for a plan, has the Logos wallet module (`lez_core` 0.8.1 with its signing fix) sign and send it, and follows it until it is in a block or lost. |
+| [`v04/cli`](../../v04/cli/README.md) | The command line tool. Every command is a call to the module through `logosctl`. It has no formula of its own. |
 
-Both keep the names, functions and replies of the v0.2.4 pair, so the tool and the app can move by reading the new
-fields. Decision: ADR-098 in the [design log](../design-log.md).
+The library and the module keep the names, functions and replies of the v0.2.4 pair, so that the app can move by reading
+the new fields. Decision: ADR-098 in the [design log](../design-log.md).
 
 ## What it can do
 

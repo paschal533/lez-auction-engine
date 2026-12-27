@@ -31,7 +31,7 @@ It is a working engine under development and has not been audited. Don't use it 
 ## Where it stands
 
 There are two engines in this repository. The 0.4 engine is the main one and runs on LEZ v0.4.1. The earlier v0.2.4
-engine is kept because the command line tool and the Basecamp app still use it. This table shows the furthest each part
+engine is kept because the Basecamp app still uses it. This table shows the furthest each part
 has run.
 
 | | 0.4 engine, our test stablecoin | 0.4 engine, Logos stablecoin | v0.2.4 engine, Logos stablecoin |
@@ -40,7 +40,7 @@ has run.
 | **Surplus and debt auctions** | Local sequencer in CI | Local sequencer | Public legacy testnet |
 | **Freeze on new debt** | Tests in CI | Local sequencer | Public legacy testnet |
 | **Private bids** | Local sequencer, once with real proofs | Local sequencer, with test proofs | Not built |
-| **Command line tool** | Not moved yet | Not moved yet | Public legacy testnet |
+| **Command line tool** | Local sequencer | Not run yet | Public legacy testnet |
 | **Basecamp app** | Not moved yet | Not moved yet | Local test network |
 
 Four things to know when reading it.
@@ -117,7 +117,7 @@ nothing. Neither has run on the public testnet. Liquidating or settling from a p
 The app has screens for live auctions, positions at risk, settled auctions, system auctions and developer tools. It sits
 on its own [core module](modules/auction_engine) and installs from `.lgx` packages. A
 [scripted run](apps/auctions/tests/story.mjs) takes it through 172 steps, from a liquidation to a debt auction and the
-freeze, and compares its figures with the command line tool ([record](docs/architecture/basecamp-app.md)).
+freeze, and compares its figures with the v0.2.4 command line tool ([record](docs/architecture/basecamp-app.md)).
 
 <details>
 <summary>Positions at risk</summary>
@@ -133,7 +133,7 @@ freeze, and compares its figures with the command line tool ([record](docs/archi
 <p align="center">
   <picture>
     <source media="(prefers-color-scheme: dark)" srcset="docs/assets/architecture-dark.svg">
-    <img src="docs/assets/architecture-light.svg" width="100%" alt="Architecture. The 0.4 SDK drives the 0.4 engine. The command line tool and the Basecamp app drive the v0.2.4 engine. Both engines use the auction_core crate, and the 0.4 engine also uses risk_core. The engines talk to the stablecoin, the price oracle, the token program and the clock.">
+    <img src="docs/assets/architecture-light.svg" width="100%" alt="Architecture. The 0.4 SDK and the command line tool drive the 0.4 engine. The Basecamp app drives the v0.2.4 engine. Both engines use the auction_core crate, and the 0.4 engine also uses risk_core. The engines talk to the stablecoin, the price oracle, the token program and the clock.">
   </picture>
 </p>
 
@@ -148,8 +148,8 @@ state. One instruction is one transaction, so a refusal undoes all of it.
 ## What is missing
 
 - **An independent audit.** The [October review](docs/security/redteam-2026-10.md) was internal and covered v0.2.4 only.
-- **The app and command line tool on 0.4.** They still run on the v0.2.4 engine. The [core module](docs/architecture/client-v04.md)
-  they will use has moved.
+- **The Basecamp app on 0.4.** It still runs on the v0.2.4 engine. The [core module](docs/architecture/client-v04.md) it
+  will use has moved, and the command line tool runs on that module.
 - **More of the 0.4 engine on the public testnet.** Only one collateral auction has run there. The surplus and debt
   auctions, the freeze on new debt, the protections above and private bids have not, and the program addresses are not
   published yet.
@@ -177,7 +177,7 @@ state. One instruction is one transaction, so a refusal undoes all of it.
    the price is late.
 3. Run the surplus auction, the debt auction and the protections on the public testnet, and publish the program
    addresses.
-4. Move the command line tool and the app to 0.4.
+4. Move the app to 0.4.
 5. Build private liquidation and settlement, and make the proofs faster.
 6. Test two collateral types and many auctions at once on 0.4.
 7. Build the liquidator bot and support an existing protocol token.
@@ -231,7 +231,7 @@ The table is counted from the source, and CI fails if it goes out of date.
 <!-- test-counts:begin -->
 | Area | Tests |
 |---|---:|
-| 0.4 engine (v04/) | 1107 |
+| 0.4 engine (v04/) | 1126 |
 | v0.2.4 programs | 851 |
 | Shared crates | 353 |
 | CLI | 87 |
@@ -239,7 +239,7 @@ The table is counted from the source, and CI fails if it goes out of date.
 | Basecamp QML | 165 |
 | Core module C++ | 105 |
 | Python tooling | 118 |
-| **Total** | 2794 |
+| **Total** | 2813 |
 <!-- test-counts:end -->
 
 424 of the v0.2.4 tests are Logos's own and came with the programs we vendored. The eight Kani proofs are counted here
@@ -259,7 +259,7 @@ case we could build used 18.5 %. Every row is in [v04/CYCLES.md](v04/CYCLES.md).
 
 ## Dependencies
 
-| | 0.4 engine | v0.2.4 engine, app and command line tool |
+| | 0.4 engine and command line tool | v0.2.4 engine and app |
 |---|---|---|
 | **LEZ** | `v0.4.1` | `v0.2.4` |
 | **Rust** | 1.98.1 | 1.94.0 |
@@ -275,13 +275,13 @@ interface is isolated.
 
 | Path | What it holds |
 |---|---|
-| [`v04/`](v04) | The 0.4 engine, with its decision code, programs, tests, SDK and core module |
+| [`v04/`](v04) | The 0.4 engine, with its decision code, programs, tests, SDK, core module and command line tool |
 | [`crates/auction_core`](crates/auction_core) | The decision code that both engines share |
 | [`crates/`](crates) | Also the v0.2.4 SDK, the engine parameters and the library the app's module links |
 | [`programs/`](programs) | The v0.2.4 engine, the vendored Logos programs and their tests |
 | [`patches/`](patches) | The liquidation hooks for the Logos stablecoin, one series for each version |
 | [`apps/auctions`](apps/auctions), [`modules/auction_engine`](modules/auction_engine) | The Basecamp app and its core module |
-| [`cli/`](cli) | The command line tool, `auction-cli` |
+| [`cli/`](cli) | The v0.2.4 command line tool, which the v0.2.4 demo runs on |
 | [`fuzz/`](fuzz), [`tools/`](tools) | Fuzz targets, the Python model and the interface generator |
 | [`scripts/`](scripts) | The demo, the CI helpers and the checkers |
 | [`spikes/`](spikes) | Small experiments that settled platform questions before the code was written |
@@ -294,7 +294,7 @@ interface is isolated.
   [refusal codes](docs/architecture/refusal-codes.md), [design log](docs/design-log.md)
 - **Clients.** [0.4 SDK](v04/README.md), [0.4 core module](docs/architecture/client-v04.md),
   [0.4 interface description](v04/idl_gen/README.md), [v0.2.4 SDK](docs/architecture/sdk.md),
-  [command line tool](cli/README.md), [Basecamp app](docs/architecture/basecamp-app.md)
+  [command line tool](v04/cli/README.md), [Basecamp app](docs/architecture/basecamp-app.md)
 - **Running it.** [Demo](DEMO.md), [local network](docs/architecture/localnet.md),
   [0.4 testnet](docs/architecture/testnet-v04.md), [legacy testnet](docs/architecture/testnet-legacy.md),
   [deployments](DEPLOYMENTS.md), [CI](docs/architecture/ci.md)

@@ -1,4 +1,6 @@
-# auction-cli
+# auction-cli for the v0.2.4 engine
+
+The command line tool for the 0.4 engine is in [v04/cli](../v04/cli/README.md).
 
 Command-line client of the RFP-014 auction engine (spec §6.6), built on `auction_sdk` (own encoders; not spel-cli, which at our pin `1ef0500f` mis-encodes stablecoin instructions, spec §3.2; fixed upstream after SPEL v0.7.0). LEZ v0.2.4, public transactions only.
 

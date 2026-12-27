@@ -11,10 +11,10 @@ numbers go in the documents it links to, so that few lines have to change.
 | Something runs somewhere new, such as a sequencer, CI or the public testnet | "Where it stands" and "What is missing" in the README, [evidence/README.md](evidence/README.md), [rfp-014-status.md](rfp-014-status.md), the notes in [REQUIREMENTS.md](../REQUIREMENTS.md) |
 | A public testnet run | The same, and [DEPLOYMENTS.md](../DEPLOYMENTS.md) with the program addresses, and [testnet-v04.md](architecture/testnet-v04.md) with blocks and transactions |
 | Private bids | "Private bids" in the README, [PRIVACY.md](PRIVACY.md), the private bid sections of [v04/README.md](../v04/README.md) and [THREAT_MODEL.md](../THREAT_MODEL.md) |
-| The app or the command line tool moves to 0.4 | "Where it stands", "The Basecamp app" and "Dependencies" in the README, new screenshots, the architecture picture, [basecamp-app.md](architecture/basecamp-app.md) |
+| The app moves to 0.4 | "Where it stands", "The Basecamp app" and "Dependencies" in the README, new screenshots, the architecture picture, [basecamp-app.md](architecture/basecamp-app.md) |
 | Logos adds a liquidation instruction, or takes our hooks | "Where it stands" in the README, [dependencies.md](dependencies.md), the README in [`patches/stablecoin-v04`](../patches/stablecoin-v04) |
 | A version of LEZ, risc0, Rust, SPEL or a Logos program | "Dependencies" and the LEZ badge in the README, [dependencies.md](dependencies.md), [ci.md](architecture/ci.md) |
-| A function or a reply of the 0.4 library or module | [client-v04.md](architecture/client-v04.md). For the C header, `UPDATE_HEADER=1 cargo test -p auction_ffi --test abi` in `v04/` |
+| A function or a reply of the 0.4 library or module | [client-v04.md](architecture/client-v04.md), and [v04/cli/README.md](../v04/cli/README.md) if a command changes. For the C header, `UPDATE_HEADER=1 cargo test -p auction_ffi --test abi` in `v04/` |
 | A new decision | An entry in [design-log.md](design-log.md). If it adds or changes a protection, also "How a liquidation works" in the README and [overview.md](architecture/overview.md) |
 | Cycle costs | [v04/CYCLES.md](../v04/CYCLES.md) first, then the table in [evidence/README.md](evidence/README.md) and "Cost" in the README |
 | A message or a state of the 0.4 engine | `cargo run -p idl_gen` in `v04/`. A test in CI fails if the interface description drifts. |

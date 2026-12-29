@@ -198,7 +198,7 @@ def private_bids(theme):
 def architecture(theme):
     p = Picture(theme, 596, "Architecture",
                 "Clients on top, engines in the middle and shared decision code at the bottom. The 0.4 SDK, with "
-                "private bids, drives the 0.4 engine. The command line tool and the Basecamp app drive the v0.2.4 "
+                "private bids, and the command line tool drive the 0.4 engine. The Basecamp app drives the v0.2.4 "
                 "engine. Both engines use auction_core. The 0.4 engine also uses risk_core. The "
                 "engines talk to the stablecoin, the price oracle, the token program and the clock.")
     for y, words in ((46, "CLIENTS"), (192, "ENGINES"), (416, "DECISIONS")):
@@ -206,12 +206,12 @@ def architecture(theme):
     # The dashed box holds both engines
     p.rect(20, 202, 856, 178, "bg", "line", 14, True)
     # Clients
-    p.card(32, 60, 400, 90, "0.4 SDK", ["Plans, simulates, sends, confirms, bids privately"], "violet", 16)
-    p.card(464, 60, 176, 90, "auction-cli", ["Command line"], None, 16)
-    p.card(656, 60, 208, 90, "Basecamp app", ["Screens and module"], None, 16)
-    p.arrow([(232, 150), (232, 212)])
-    p.arrow([(552, 150), (552, 212)])
-    p.arrow([(760, 150), (760, 212)])
+    p.card(32, 60, 192, 90, "0.4 SDK", ["Also bids privately"], "violet", 16)
+    p.card(240, 60, 192, 90, "auction-cli", ["On the core module"], "violet", 16)
+    p.card(464, 60, 400, 90, "Basecamp app", ["Screens and module"], None, 16)
+    p.arrow([(128, 150), (128, 212)])
+    p.arrow([(336, 150), (336, 212)])
+    p.arrow([(664, 150), (664, 212)])
     # Engines
     p.rect(32, 212, 400, 156, "teal_bg", "teal")
     p.text(50, 244, "0.4 engine", 19, "teal", 600)
@@ -221,7 +221,7 @@ def architecture(theme):
         p.text(x + 88, y + 26, words, 17, "text", 400, "middle")
     p.rect(464, 212, 400, 156)
     p.text(482, 244, "v0.2.4 engine", 19, "text", 600)
-    p.lines(482, 276, ["One program with 17 instructions.", "The app and the command line tool", "still run on this one."], 17)
+    p.lines(482, 276, ["One program with 17 instructions.", "The Basecamp app still runs on", "this one."], 17)
     # Outside programs
     p.rect(912, 60, 256, 320)
     p.text(930, 92, "Programs they use", 19, "text", 600)

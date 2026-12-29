@@ -28,7 +28,7 @@ permissions:
 jobs:
   v04:
     runs-on: ubuntu-22.04
-    timeout-minutes: 180
+    timeout-minutes: 240
     env:
       CARGO_BUILD_JOBS: "2"
     defaults:

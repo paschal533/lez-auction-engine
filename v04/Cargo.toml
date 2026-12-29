@@ -13,6 +13,7 @@ members = [
     "idl_gen",
     "idl_gen/lee_shapes",
     "sdk",
+    "auction_ffi",
 ]
 # Guests build for riscv32im-risc0-zkvm-elf through risc0_build, as in LEZ's examples.
 # `upstream_host_tests` has its own lock: it needs the patched stablecoin from a local lez-programs
@@ -24,7 +25,7 @@ edition = "2024"
 license = "MIT OR Apache-2.0"
 
 [workspace.dependencies]
-lee = { git = "https://github.com/logos-blockchain/logos-execution-zone.git", tag = "v0.4.1", features = ["test-utils"] }
+lee = { git = "https://github.com/logos-blockchain/logos-execution-zone.git", tag = "v0.4.1" }
 lee_core = { git = "https://github.com/logos-blockchain/logos-execution-zone.git", tag = "v0.4.1", features = ["host"] }
 clock_core = { git = "https://github.com/logos-blockchain/logos-execution-zone.git", tag = "v0.4.1" }
 # `artifacts` embeds LEZ's prebuilt system program ELFs (artifacts/lez/programs/*.bin at the tag).
@@ -41,6 +42,7 @@ token_core = { path = "programs/token_core" }
 # our own `token_core` keeps its name until the port retires it (Plan 16, T5-1).
 upstream_token_core = { git = "https://github.com/logos-blockchain/lez-programs.git", rev = "1bcbaa2c3e58be66fc38f98f601664aa01a3d481", package = "token_core" }
 upstream_token_methods = { git = "https://github.com/logos-blockchain/lez-programs.git", rev = "1bcbaa2c3e58be66fc38f98f601664aa01a3d481", package = "token-methods" }
+program_loader_core = { git = "https://github.com/logos-blockchain/logos-execution-zone.git", tag = "v0.4.1" }
 harness = { path = "harness" }
 sdk = { path = "sdk" }
 # The sequencer client side, for the SDK's live half.

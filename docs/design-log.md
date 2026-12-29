@@ -2946,3 +2946,47 @@ On 2026-12-27, on one Linux machine.
 Asked for by the owner on 2026-12-27. The engine was not changed.
 
 ---
+
+## ADR-098: The 0.4 Clients Share One Library and One Core Module, and the Module Sends Through `lez_core` 0.8.1 (Amends ADR-052, ADR-053 and ADR-055 for 0.4)
+
+**Context**
+The command line tool and the Basecamp app still drive the v0.2.4 engine. RFP-014 asks for a core module and for a command line tool on top of it. The 0.4 SDK could plan and send with LEZ's own wallet crate, and could find auctions, but it had no quotes for a client, no positions at risk and nothing a Logos module can call.
+
+`lez_core` 0.8.1 is the version on LEZ v0.4.1, and 0.8.2 moved on to a later LEZ. Its first commits send without any account's signature, which the engine refuses, and `5abb440` has the fix, so the module pins that commit. The send call takes the message as bytes, names the account that pays, simulates the transaction, sets the fee and signs.
+
+**Options**
+- (A) Point the v0.2.4 library at the 0.4 SDK behind a switch. The two LEZ releases cannot be in one build, and every type differs.
+- (B) A second library and module under `v04/`, with the names, functions and replies of the first pair. The old pair stays until the tool and the app have moved. Chosen.
+- (C) Let the module sign with LEZ's wallet crate, as the SDK's examples do. Then a second program would open the user's wallet, and Basecamp's own wallet module would not know.
+
+**Decision**
+(B). `v04/auction_ffi` plans and `v04/module` sends.
+- **The same seven functions.** `version`, `view`, `prepare`, `tx_begin`, `tx_poll`, `tx_end` and `free`, with the same envelopes (ADR-055). Fields that only make sense on one engine differ.
+- **The engine's own arithmetic.** Quotes and refusals come from `engine_core` and `risk_core`, the code the programs run. There is no second copy of a formula in the client.
+- **Pinned code.** On 0.4 an account's owner can replace a program's code. The deployment file can pin the image id of the engine, the host and the token, and the library reads each program's header and compares it before it quotes or plans.
+- **Positions at risk** come from reading blocks for the host's opening messages (`sdk::scan`), then the live state of each position.
+- **Who pays.** The account that acts, unless the request names another. A payer that is not part of the action signs for the fee only.
+- **An account is opened first.** On the Logos token an account holds one token. Where the account to be paid is new, the plan starts with a transaction that opens it.
+- **A result the wallet cannot vouch for is never resent.** `lez_core` returns numbered errors. Four of them (no key, not enough money, the payer cannot pay, the simulation refused it) mean nothing left the machine, and the lock is released. Any other failure ends as `unknown`, with the read that shows what happened.
+- **A third way to end.** On 0.4 a transaction can be in a block, be charged and still not have acted. The library reads the receipt and reports `reverted`.
+
+**What this does not cover**
+- Positions of the Logos stablecoin. The library reads that engine's settings and auctions but does not judge its positions, because it would have to work out the stablecoin's accrued fee first.
+- A price sent along with the transaction. `lez_core` cannot carry it, so the price has to be published before.
+- Private bids. They need the prover, which stays in the SDK.
+
+**Evidence**
+On 2026-12-27, on one Linux machine and a local LEZ v0.4.1 sequencer in dev mode, with no real proofs.
+- The module, built with Nix, was driven through `logosctl` with `lez_core` signing (`v04/module/tests/live.py`): an empty lot and the debt auction for it, a price move, a liquidation, two bids, the owner's claim and a surplus auction. It passed on three fresh networks. What moved is compared with what each quote had said.
+- Requests that must fail did, and nothing was sent: a safe position, a bid below its bound, somebody else's leftover, a second claim, and a surplus auction with debt outstanding. The last one was refused by the wallet's own simulation, with the engine's reason passed on.
+- The library is tested against the real programs in process (`v04/auction_ffi/tests`), and the module's own logic against mocks of the library and the wallet, faults included.
+- The build with `lez_core` 0.8.1 before its signing fix was refused by the engine at the first liquidation. The mocks could not have shown that.
+- `lee`'s `test-utils` feature moved from the workspace to the harness, because LEZ refuses to compile it into a release build.
+
+**What was not run**
+- A public testnet, a real proof, and the module inside Basecamp.
+
+**Status**
+Asked for by the owner on 2026-12-27. The engine was not changed. The command line tool and the app follow in their own changes.
+
+---

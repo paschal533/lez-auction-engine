@@ -21,13 +21,13 @@ older October text to tests and stays as the evidence index.
 | 09 Each operation from a public or private account | Partly | The bid has a private path on the Logos token (ADR-093), and a second one that bids in one transaction proved ahead (ADR-094). Each has run with development-mode proofs and once with real ones on a local sequencer. With the patched Logos stablecoin both have run with development-mode proofs only (ADR-095). Liquidation and settlement have none. Positions stay on public owner accounts, as RFP-013 decides, so liquidation can always reach them. |
 | 10 A test for every item | Partly | Every item marked done above has tests. |
 | 11 Independent audit | Not started | The [October review](security/redteam-2026-10.md) was internal and covered v0.2.4. |
-| 12 Liquidator bot on the core module | Not started | The 0.4 SDK can find auctions, but not positions at risk. |
+| 12 Liquidator bot on the core module | Not started | The 0.4 core module lists positions at risk on the mock host, not yet on the Logos stablecoin. |
 
 ## Standard deliverables
 
 | Item | Status | Where it stands |
 |---|---|---|
-| 01 Core module | Partly | Exists for v0.2.4 (`modules/auction_engine`). |
+| 01 Core module | Partly | Exists for v0.2.4 (`modules/auction_engine`) and for 0.4 ([`v04/module`](architecture/client-v04.md), ADR-098). Neither is in a module catalogue. |
 | 02 Mini-app as a ui module | Partly | Exists for v0.2.4 (`apps/auctions`), installs from `.lgx` packages. |
 | 03 Published in a catalogue | Not started | |
 | 04 CLI on the core module | Partly | `auction-cli` exists for v0.2.4 and uses the SDK, not the core module. |

@@ -1,5 +1,6 @@
 //! Discovery by block scan (ADR-066): a keeper finds the auctions, positions, surplus auctions
-//! and debt auctions of a config from the chain's blocks. There are no events to subscribe to
+//! and debt auctions of a config from the chain's blocks, and with a [`HostTarget`] the positions
+//! opened at the config's host, before anyone liquidates them. There are no events to subscribe to
 //! (a standalone sequencer never finalizes) and no account-listing RPC, so the scan reads the
 //! transactions of each block, keeps the root calls that name our config, and persists a
 //! [`Cursor`]. What it finds are candidates; the caller confirms each by reading its state.
@@ -16,7 +17,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use borsh::{BorshDeserialize, BorshSerialize};
 use lee::{AccountId, Actor};
 
-use crate::SdkError;
+use crate::{HostKind, SdkError};
 pub use collect::collect;
 use cursor::{chain_anchor, on_this_chain, rewind_target};
 pub use live::live_auctions;
@@ -66,6 +67,15 @@ pub trait BlockSource {
 pub struct ScanTargets {
     pub engine: AccountId,
     pub config: AccountId,
+    /// The config's host, whose open positions the scan also collects; `None` leaves them out.
+    pub host: Option<HostTarget>,
+}
+
+/// The bound host as a scan sees it: which program it is, and the actor the config names.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct HostTarget {
+    pub kind: HostKind,
+    pub actor: Actor,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -95,6 +105,12 @@ pub struct Found {
     pub surplus: BTreeSet<u64>,
     /// Debt auction nonces.
     pub debt: BTreeSet<u64>,
+    /// Positions someone opened at the host, whether or not they were ever liquidated: the
+    /// candidates a liquidator checks. Empty without [`ScanTargets::host`].
+    pub opened: BTreeSet<AccountId>,
+    /// The applied bids of each auction, by transaction hash, so a block scanned twice counts
+    /// once. A private bid whose proof calls the engine names no public root and is not here.
+    pub bids: BTreeMap<(AccountId, u64), BTreeSet<[u8; 32]>>,
 }
 
 /// Where a scan stopped, which chain it was on, and what it found.

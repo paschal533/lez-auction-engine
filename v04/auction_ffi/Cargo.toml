@@ -1,0 +1,50 @@
+[package]
+name = "auction_ffi"
+version = "0.2.0"
+edition.workspace = true
+license.workspace = true
+description = "What the 0.4 clients read, quote and plan, behind a C ABI: JSON in, JSON out, never signs."
+build = "build.rs"
+
+[lib]
+crate-type = ["cdylib", "rlib"]
+
+[lints]
+workspace = true
+
+[dependencies]
+sdk.workspace = true
+engine_core.workspace = true
+auction_engine_params.workspace = true
+risk_core.workspace = true
+auction_core = { path = "../../crates/auction_core" }
+mock_host_core.workspace = true
+oracle_core.workspace = true
+upstream_token_core.workspace = true
+clock_core.workspace = true
+program_loader_core.workspace = true
+lee.workspace = true
+lee_core.workspace = true
+common.workspace = true
+sequencer_service_rpc.workspace = true
+borsh.workspace = true
+tokio = { workspace = true, features = ["rt", "time"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+hex = "0.4"
+
+[features]
+# The live session behind `examples/localnet.rs`.
+localnet = ["sdk/session"]
+
+[build-dependencies]
+cbindgen = { version = "0.28", default-features = false }
+
+[dev-dependencies]
+harness.workspace = true
+tempfile = "3"
+hex = "0.4"
+
+[[example]]
+name = "localnet"
+required-features = ["localnet"]

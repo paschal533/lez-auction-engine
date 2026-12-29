@@ -373,6 +373,7 @@ async fn scan_check(live: &Live, d: &Deployment) -> Res<()> {
     let targets = ScanTargets {
         engine: d.engine,
         config: d.config.account_id,
+        host: None,
     };
     let settings = ScanSettings::default();
     let first = scan(&live.client, &Cursor::default(), &targets, &settings).await?;
